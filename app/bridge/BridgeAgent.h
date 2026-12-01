@@ -157,8 +157,8 @@ struct AgentSettings
     std::int64_t duplicateIdentityRetryMaxNs = 4'000'000'000LL;
     // Tests only: the domain's timers (not operator knobs) and its correlation base.
     std::function<void(domain::bridge::BridgeSettings &)> tweakDomain;
-    // The epoch-ms clock of O3 (default: the system clock) and the 1 ms park of the invoker (default: sleep 1 ms).
-    std::function<std::int64_t()> epochMs;
+    // The epoch-us clock of O3 (default: the system clock) and the 1 ms park of the invoker (default: sleep 1 ms).
+    std::function<std::int64_t()> epochUs;
     std::function<void()> park;
 };
 
@@ -208,9 +208,9 @@ bool currentIdle(S &s)
     }
 }
 
-inline std::int64_t systemEpochMs()
+inline std::int64_t systemEpochUs()
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 }
@@ -248,9 +248,9 @@ public:
         m_backoff(m_settings.reconnectBackoffInitialNs, m_settings.reconnectBackoffMaxNs),
         m_negctlSink(m_domain)
     {
-        if (!m_settings.epochMs)
+        if (!m_settings.epochUs)
         {
-            m_settings.epochMs = &detail::systemEpochMs;
+            m_settings.epochUs = &detail::systemEpochUs;
         }
         m_tap.bind(&m_domain);
         if (const std::string error = m_registrar.validateSettings(); !error.empty())
@@ -600,7 +600,7 @@ public:
         {
             return;
         }
-        m_offerEpochMs = m_settings.epochMs();
+        m_offerEpochUs = m_settings.epochUs();
         sbe_adapter::bridge_codec::BridgeCodec::visitTrades(frame, length, &BridgeAgent::onTradeOffered, this);
     }
 
@@ -681,10 +681,10 @@ private:
         return r;
     }
 
-    static void onTradeOffered(void *context, std::int64_t tradeId, std::int64_t meTimestampMs)
+    static void onTradeOffered(void *context, std::int64_t tradeId, std::int64_t meTimeUs)
     {
         auto *self = static_cast<BridgeAgent *>(context);
-        recordForwardLatency(self->m_forward, self->m_counters.clockAnomalies, self->m_offerEpochMs, meTimestampMs);
+        recordForwardLatency(self->m_forward, self->m_counters.clockAnomalies, self->m_offerEpochUs, meTimeUs);
         self->m_ackMap.onOffered(tradeId, self->m_nowNs);
     }
 
@@ -1484,7 +1484,7 @@ private:
     TimePoint m_now{};
     TimePoint m_startedAt{};
     std::int64_t m_lastInvokeNs = 0;
-    std::int64_t m_offerEpochMs = 0;
+    std::int64_t m_offerEpochUs = 0;
     std::int64_t m_lastConsumed = -1;
     std::int64_t m_lastSyncCursor = 0; // a sync cursor move (confirm / lane_ahead fence) is progress for /ready
     TimePoint m_syncCursorChangedAt{};

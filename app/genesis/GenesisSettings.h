@@ -21,6 +21,11 @@
 //   GENESIS_DRIVER_TIMEOUT_MS          default 10000 (the Aeron default), 3000..60000
 //   GENESIS_CORE_INGRESS               required, "id=host:port,..." (the core members)
 //   GENESIS_ME_INGRESS                 required, "id=host:port,..." (the ME members)
+//   GENESIS_CORE_NODE_ENDPOINTS        required, "id=host:port,..." (each core member's node endpoint: /health), the
+//                                      member ids of GENESIS_CORE_INGRESS
+//   GENESIS_ME_NODE_ENDPOINTS          required, the same for the ME members
+//   GENESIS_NODE_ENDPOINT_TIMEOUT_MS   default 5000, 100..60000: one member's /health read (every phase verb reads every
+//                                      member first and refuses unless each cluster runs one build)
 //   GENESIS_RESPONSE_CHANNEL           required, e.g. aeron:udp?endpoint=10.0.0.5:0 (each session takes its own port)
 //   GENESIS_INGRESS_CHANNEL            default aeron:udp (the client appends the member endpoint)
 //   GENESIS_CORE_ADMIN_CREDENTIAL      required, keyId:ADMIN:secretHex (the core key table)
@@ -54,6 +59,7 @@ inline constexpr std::int64_t DEFAULT_ME_EPOCH_TIMEOUT_MS = 30'000;
 inline constexpr std::int64_t DEFAULT_GATE_OPEN_RETRIES = 600;
 inline constexpr std::int64_t DEFAULT_GATE_OPEN_RETRY_INTERVAL_MS = 100;
 inline constexpr std::int64_t DEFAULT_JOURNAL_ARM_TIMEOUT_MS = 30'000;
+inline constexpr std::int64_t DEFAULT_NODE_ENDPOINT_TIMEOUT_MS = 5'000;
 inline constexpr const char *DEFAULT_INGRESS_CHANNEL = "aeron:udp";
 
 // The waits of the phases (the runner reads only these).
@@ -76,6 +82,9 @@ struct GenesisSettings
     std::int64_t driverTimeoutMs = DEFAULT_DRIVER_TIMEOUT_MS;
     std::string coreIngress;
     std::string meIngress;
+    std::string coreNodeEndpoints;
+    std::string meNodeEndpoints;
+    std::int64_t nodeEndpointTimeoutMs = DEFAULT_NODE_ENDPOINT_TIMEOUT_MS;
     std::string responseChannel;
     std::string ingressChannel = DEFAULT_INGRESS_CHANNEL;
     client::CoreCredentials coreAdmin;

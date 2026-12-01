@@ -97,7 +97,7 @@ CT_PAIR(MeJournalTrade, Trade, makerUserId, makerUserId, 44, 60);
 CT_PAIR(MeJournalTrade, Trade, price, price, 52, 68);
 CT_PAIR(MeJournalTrade, Trade, quantity, quantity, 60, 76);
 CT_PAIR(MeJournalTrade, Trade, takerIsBuy, takerIsBuy, 68, 84);
-CT_PAIR(MeJournalTrade, Trade, meTimestamp, timestamp, 69, 85);
+CT_PAIR(MeJournalTrade, Trade, meTimestampUs, clusterTimeUs, 69, 85);
 CT_PAIR(MeJournalTrade, Trade, takerOmsOrderId, takerOmsOrderId, 77, 93);
 CT_PAIR(MeJournalTrade, Trade, makerOmsOrderId, makerOmsOrderId, 85, 101);
 CT_PAIR(MeJournalTrade, Trade, meEpoch, meEpoch, 93, 8);
@@ -114,7 +114,7 @@ CT_PAIR(MeJournalTradeBatch::Trades, Trade, makerUserId, makerUserId, 44, 60);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, price, price, 52, 68);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, quantity, quantity, 60, 76);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, takerIsBuy, takerIsBuy, 68, 84);
-CT_PAIR(MeJournalTradeBatch::Trades, Trade, meTimestamp, timestamp, 69, 85);
+CT_PAIR(MeJournalTradeBatch::Trades, Trade, meTimestampUs, clusterTimeUs, 69, 85);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, takerOmsOrderId, takerOmsOrderId, 77, 93);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, makerOmsOrderId, makerOmsOrderId, 85, 101);
 CT_PAIR(MeJournalTradeBatch::Trades, Trade, meEpoch, meEpoch, 93, 8);
@@ -125,7 +125,7 @@ CT_PAIR(MeJournalTerminal, Terminal, orderId, orderId, 8, 24);
 CT_PAIR(MeJournalTerminal, Terminal, userId, userId, 16, 32);
 CT_PAIR(MeJournalTerminal, Terminal, marketId, marketId, 24, 40);
 CT_PAIR(MeJournalTerminal, Terminal, status, status, 28, 44);
-CT_PAIR(MeJournalTerminal, Terminal, meTimestamp, timestamp, 29, 45);
+CT_PAIR(MeJournalTerminal, Terminal, meTimestampUs, clusterTimeUs, 29, 45);
 CT_PAIR(MeJournalTerminal, Terminal, omsOrderId, omsOrderId, 37, 53);
 CT_PAIR(MeJournalTerminal, Terminal, meEpoch, meEpoch, 45, 8);
 CT_PAIR(MeJournalTerminal, Terminal, journalSeq, journalSeq, 53, 0);
@@ -145,7 +145,7 @@ CT_PAIR(MeCommandOutcome, CommandOutcome, commandKind, commandKind, 76, 92);
 CT_PAIR(MeCommandOutcome, CommandOutcome, orderType, orderType, 77, 93);
 CT_PAIR(MeCommandOutcome, CommandOutcome, orderSide, orderSide, 78, 94);
 CT_PAIR(MeCommandOutcome, CommandOutcome, appliedPosition, appliedPosition, 79, 95);
-CT_PAIR(MeCommandOutcome, CommandOutcome, meTimestamp, timestamp, 87, 103);
+CT_PAIR(MeCommandOutcome, CommandOutcome, meTimestampUs, clusterTimeUs, 87, 103);
 CT_PAIR(MeCommandOutcome, CommandOutcome, orderId, orderId, 95, 111);
 CT_PAIR(MeCommandOutcome, CommandOutcome, status, status, 103, 119);
 CT_PAIR(MeCommandOutcome, CommandOutcome, reason, reason, 107, 123);
@@ -239,7 +239,7 @@ void tradeRow(const std::uint8_t *record, Out &e) noexcept
         .price(d.price)
         .quantity(d.quantity)
         .takerIsBuy(raw<money::BoolFlag>(d.takerIsBuyRaw))
-        .meTimestamp(d.timestamp)
+        .meTimestampUs(d.clusterTimeUs)
         .takerOmsOrderId(p.takerOmsOrderId)
         .makerOmsOrderId(p.makerOmsOrderId)
         .meEpoch(d.meEpoch)
@@ -321,7 +321,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
                 .userId(d.userId())
                 .marketId(d.marketId())
                 .status(raw<money::OrderStatus>(d.statusRaw()))
-                .meTimestamp(d.timestamp())
+                .meTimestampUs(d.clusterTimeUs())
                 .omsOrderId(d.omsOrderId())
                 .meEpoch(d.meEpoch())
                 .journalSeq(head ? d.egressSeq() : d.journalSeq())
@@ -349,7 +349,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
                 .orderType(d.orderType())
                 .orderSide(d.orderSide())
                 .appliedPosition(d.appliedPosition())
-                .meTimestamp(d.timestamp())
+                .meTimestampUs(d.clusterTimeUs())
                 .orderId(d.orderId())
                 .status(d.status())
                 .reason(d.reason())
@@ -562,10 +562,10 @@ static_assert(money::SettlementApplied::sbeTemplateId() == T_SETTLEMENT_APPLIED)
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::INVALID) == CORE_REJECT_INVALID);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNAUTHORIZED_CLASS) == CORE_REJECT_UNAUTHORIZED_CLASS);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNREGISTERED_SESSION) == CORE_REJECT_UNREGISTERED_SESSION);
-// the 61 root block and the 62 entry carry tradeId and meTimestamp at the same offsets (pins every field)
+// the 61 root block and the 62 entry carry tradeId and meTimestampUs at the same offsets (pins every field)
 static_assert(money::MeJournalTrade::tradeIdEncodingOffset() == money::MeJournalTradeBatch::Trades::tradeIdEncodingOffset());
-static_assert(money::MeJournalTrade::meTimestampEncodingOffset() ==
-    money::MeJournalTradeBatch::Trades::meTimestampEncodingOffset());
+static_assert(money::MeJournalTrade::meTimestampUsEncodingOffset() ==
+    money::MeJournalTradeBatch::Trades::meTimestampUsEncodingOffset());
 
 namespace {
 
@@ -631,7 +631,7 @@ std::size_t BridgeCodec::visitTrades(const std::uint8_t *frame, std::size_t leng
         return 0;
     }
     constexpr std::size_t ID = money::MeJournalTrade::tradeIdEncodingOffset();
-    constexpr std::size_t TS = money::MeJournalTrade::meTimestampEncodingOffset();
+    constexpr std::size_t TS = money::MeJournalTrade::meTimestampUsEncodingOffset();
     constexpr std::size_t BLOCK = money::MeJournalTrade::sbeBlockLength();
     const std::uint16_t templateId = le16(frame + 2);
     if (bridge::T_ME_JOURNAL_TRADE == templateId)

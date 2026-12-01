@@ -3,6 +3,7 @@
 #include <charconv>
 #include <limits>
 
+#include "cluster_tools/client/IngressEndpoints.h"
 #include "cluster_tools/runtime/DriverTimeout.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
@@ -64,6 +65,36 @@ std::int64_t integer(const EnvGetter &getenv, const char *key, std::int64_t fall
         return fallback;
     }
     return out;
+}
+
+// A node endpoint list must name exactly the members of the ingress list it belongs to.
+void nodeEndpoints(const char *key, const std::string &spec, const char *ingressKey, const std::string &ingress,
+    std::vector<std::string> &e)
+{
+    if (spec.empty())
+    {
+        return;
+    }
+    const client::ParsedEndpoints nodes = client::parseIngressEndpoints(spec);
+    if (!nodes.ok())
+    {
+        e.push_back(std::string(key) + ": " + nodes.error);
+        return;
+    }
+    const client::ParsedEndpoints members = client::parseIngressEndpoints(ingress);
+    if (!members.ok())
+    {
+        return; // the ingress key reports its own problem
+    }
+    bool same = nodes.members.size() == members.members.size();
+    for (const client::IngressMember &m : members.members)
+    {
+        same = same && nullptr != nodes.find(m.id);
+    }
+    if (!same)
+    {
+        e.push_back(std::string(key) + " must name exactly the members of " + ingressKey + ", got '" + spec + "'");
+    }
 }
 
 client::CoreCredentials credential(const EnvGetter &getenv, const char *key, client::SessionClass cls,
@@ -195,6 +226,14 @@ SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, c
 
     s.coreIngress = required(getenv, "GENESIS_CORE_INGRESS", e, "the core members, id=host:port,...");
     s.meIngress = required(getenv, "GENESIS_ME_INGRESS", e, "the ME members, id=host:port,...");
+    s.coreNodeEndpoints = required(getenv, "GENESIS_CORE_NODE_ENDPOINTS", e,
+        "each core member's node endpoint (/health), id=host:port,...");
+    nodeEndpoints("GENESIS_CORE_NODE_ENDPOINTS", s.coreNodeEndpoints, "GENESIS_CORE_INGRESS", s.coreIngress, e);
+    s.meNodeEndpoints = required(getenv, "GENESIS_ME_NODE_ENDPOINTS", e,
+        "each ME member's node endpoint (/health), id=host:port,...");
+    nodeEndpoints("GENESIS_ME_NODE_ENDPOINTS", s.meNodeEndpoints, "GENESIS_ME_INGRESS", s.meIngress, e);
+    s.nodeEndpointTimeoutMs = integer(getenv, "GENESIS_NODE_ENDPOINT_TIMEOUT_MS", DEFAULT_NODE_ENDPOINT_TIMEOUT_MS, 100,
+        60'000, e);
     s.responseChannel = required(getenv, "GENESIS_RESPONSE_CHANNEL", e,
         "the egress channel the clusters answer on, e.g. aeron:udp?endpoint=10.0.0.5:0");
     if (const std::string v = trimmed(getenv("GENESIS_INGRESS_CHANNEL")); !v.empty())

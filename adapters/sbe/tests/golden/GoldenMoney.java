@@ -156,7 +156,7 @@ public final class GoldenMoney {
                 .gateState(com.openexchange.core.infrastructure.generated.GateState.SUSPENDED)
                 .gateReason(com.openexchange.core.infrastructure.generated.GateReason.BRIDGE_HALT)
                 .circuitBreaker(com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
-                .atMs(1_700_000_000_777L)
+                .atUs(1_700_000_000_777_000L)
                 .logPosition(0x4142434445464748L);
         admission.gateReasons().clear().bridgeHalt(true).meCapacity(true);
         print("JAVA_ADMISSION_STATE_V7", buf, header.encodedLength() + admission.encodedLength());
@@ -171,7 +171,7 @@ public final class GoldenMoney {
                     .wrapAndApplyHeader(buf, 0, header)
                     .correlationId(0x6501L + i).requestIdHigh(0L).requestIdLow(0L).userId(0L).orderId(0L).marketId(0)
                     .refTemplateId(65).reason(reasons[i]).meReason((short) 255).detail(-1L)
-                    .rejectedAtMs(1_700_000_000_888L);
+                    .rejectedAtUs(1_700_000_000_888_000L);
             print(names[i], buf, header.encodedLength() + reject.encodedLength());
         }
 
@@ -277,7 +277,7 @@ public final class GoldenMoney {
                 .reason(com.openexchange.core.infrastructure.generated.CoreRejectReason.UNREGISTERED_SESSION)
                 .meReason((short) 255)
                 .detail(0L)
-                .rejectedAtMs(0x1112131415161718L);
+                .rejectedAtUs(0x1112131415161718L);
         print("JAVA_ORDER_REJECT_61_UNREGISTERED", buf, header.encodedLength() + unregistered.encodedLength());
 
         final var invalid = new com.openexchange.core.infrastructure.generated.OrderRejectEncoder()
@@ -288,7 +288,7 @@ public final class GoldenMoney {
                 .reason(com.openexchange.core.infrastructure.generated.CoreRejectReason.INVALID)
                 .meReason((short) 255)
                 .detail(7L)
-                .rejectedAtMs(0x3132333435363738L);
+                .rejectedAtUs(0x3132333435363738L);
         print("JAVA_ORDER_REJECT_7_INVALID", buf, header.encodedLength() + invalid.encodedLength());
 
         final var applied = new com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder()

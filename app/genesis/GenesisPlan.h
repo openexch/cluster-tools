@@ -26,26 +26,27 @@
 //     "funding": [{userId, assetId, amount, requestIdHigh, requestIdLow}]
 //   }
 //
-// The core ladder is fixed: CoreConfig 1, 2, 3 (configVersion = behaviorVersion = n, the genesisId, the core tables),
-// then, after the phases, one more CoreConfig at ACTIVATION_BEHAVIOR with the same tables. The ME record is the one
-// the cut's genesis block names: behaviour 2, maxWireVersion 12. InitTradeHighWater is never part of a genesis: a key
-// that names it anywhere in the document is refused with INIT_TRADE_HIGH_WATER_REFUSAL.
+// The core genesis is one CoreConfig: configVersion CORE_GENESIS_CONFIG_VERSION at CORE_GENESIS_BEHAVIOR (the only
+// behaviour the core runs, ADOPTed directly on a virgin ledger) with the genesisId and the core tables. The ME record
+// is behaviour 2 (the only behaviour the ME runs) at maxWireVersion 13 (order schema 13, the ME's wire floor).
+// InitTradeHighWater is never part of a genesis: a key that names it anywhere in the document is refused with
+// INIT_TRADE_HIGH_WATER_REFUSAL.
 
 namespace cluster_tools { namespace app { namespace genesis {
 
 inline constexpr const char *INIT_TRADE_HIGH_WATER_REFUSAL = "InitTradeHighWater is not part of a genesis";
 
-inline constexpr std::uint32_t CORE_LADDER_TOP = 3;       // CoreConfig 1 -> 2 -> 3
-inline constexpr std::uint32_t ACTIVATION_BEHAVIOR = 4;   // the step after the phases
-inline constexpr std::int64_t ME_GENESIS_BEHAVIOR = 2;
-inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 12;
+inline constexpr std::uint32_t CORE_GENESIS_CONFIG_VERSION = 1; // the one CoreConfig of a genesis
+inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // ADOPTed directly: the core runs behaviour 4 only
+inline constexpr std::int64_t ME_GENESIS_BEHAVIOR = 2;          // the ME runs behaviour 2 only
+inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 13;         // order schema 13: the ME drops every earlier header
 
 // The limits record defaults: the core's genesis record (CoreLimitsSet description) with the demo request cap.
 inline constexpr std::uint32_t DEFAULT_LIMITS_VERSION = 1;
 inline constexpr std::int64_t DEFAULT_REQUEST_TTL_MS = 900'000;
 inline constexpr std::int32_t DEFAULT_REQUEST_PER_USER_CAP = 2048;
 inline constexpr std::int32_t DEFAULT_ORDER_EVENT_RING_CAPACITY = 65'536;
-inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 12'859'183; // CoreLimitsSet: the core refuses above
+inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v11): the core refuses above
 
 struct CoreMarket
 {

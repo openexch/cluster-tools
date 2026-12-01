@@ -22,14 +22,15 @@
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
 //   arm_money_journal  ADMIN SetMoneyJournal on; done when the feed report says journalEnabled
-//   core_genesis       CoreConfig 1 -> 2 -> 3, then the ADMIN OPEN of the global gate (retried until the bridge's
-//                      bind of the ME epoch is in the log); done at config >= 3 with the plan's genesisId and the gate OPEN
+//   core_genesis       CoreConfig 1 at behaviour 4 (ADOPTed directly on the virgin ledger), then the ADMIN OPEN of the
+//                      global gate (retried until the bridge's bind of the ME epoch is in the log); done at config 1,
+//                      behaviour 4, the plan's genesisId and the gate OPEN
 //   configure_risk     a RiskConfigSet per plan row, then CoreLimitsSet; done when every row and the limits record read
 //                      back equal to the plan
 //   fund               the TOOL deposits; done when the balances equal the funding table exactly and nothing is held
 //   verify_funded      a check, not a state: the funded balances, no hold, no order, the journal armed, the gate OPEN
-//   activate           CoreConfig at behaviour 4 with the gate open, then the activation record; done when the core
-//                      reads behaviour 4 and the record names this genesisId
+//   activate           sends nothing: checks the genesis record and the funded state, then writes the activation record;
+//                      done when the core reads the genesis record and the record names this genesisId
 // A cluster is EMPTY when nothing above has happened and no money, order or feed fact exists. A verb runs only on the
 // exact prefix its phase expects (the prefix rule); a partial or foreign state is refused, and its recovery is wipe and
 // redo.
@@ -38,6 +39,7 @@ namespace cluster_tools { namespace app { namespace genesis {
 
 inline constexpr const char *NOT_EMPTY_REFUSAL = "cluster is not empty: genesis refused";
 inline constexpr const char *NOT_A_PREFIX_REFUSAL = "genesis state is not a prefix of the plan";
+inline constexpr const char *MIXED_BUILD_REFUSAL = "the members do not run one build: genesis refused";
 
 enum class Phase : std::uint8_t
 {
@@ -165,6 +167,24 @@ struct Refusal
 
 // `prefixCheck` / `emptinessCheck` false only in a seamed test build (the negative controls).
 Refusal admit(Phase phase, const Assessment &assessment, bool emptinessCheck = true, bool prefixCheck = true);
+
+// One member's build as its node endpoint reports it (cluster-kit NodeEndpoint: the /health body ends with
+// "version=<v> build=<sha>"). `problem` is set when the member could not be read (no answer, no 200, no build token).
+struct MemberBuild
+{
+    std::string cluster;      // "core" or "ME"
+    std::int32_t memberId = -1;
+    std::string endpoint;     // host:port of the member's node endpoint
+    std::string build;        // the build= token, "unknown" when the member's jar carries no Build-Sha
+    std::string problem;
+};
+
+// The value of the build= token of a node endpoint body; empty when the body has none.
+std::string buildToken(const std::string &body);
+
+// A genesis is run by members of a single build: within each cluster every listed member answered and names the same
+// known build (not "unknown"). Empty = holds. Otherwise the reason, naming every member and its build or problem.
+std::string buildRefusal(const std::vector<MemberBuild> &members);
 
 // The check of verify_funded on the observed state (empty = passes).
 std::string fundedCheck(const GenesisPlan &plan, const Observed &observed);

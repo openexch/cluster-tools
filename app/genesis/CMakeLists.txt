@@ -16,7 +16,7 @@
 #   a 3-node core, a 3-node ME with its journal, ct-bridge, the tool in both driver modes, the engines on their embedded
 #   driver and, in one leg, on external aeronmd; CT_IT_DRIVER_PROPERTIES names the pinned driver.properties)
 
-set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp)
+set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp MemberHealth.cpp)
 
 add_library(ct_genesis_pure STATIC ${CT_GENESIS_PURE_SOURCES})
 target_link_libraries(ct_genesis_pure PUBLIC ct_app_common ct_client_core ct_domain)
@@ -29,7 +29,7 @@ target_compile_options(ct_genesis_pure_seamed PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)
     add_executable(ct_genesis_pure_tests tests/GenesisPureTest.cpp)
-    target_link_libraries(ct_genesis_pure_tests PRIVATE ct_genesis_pure)
+    target_link_libraries(ct_genesis_pure_tests PRIVATE ct_genesis_pure Threads::Threads)
     target_include_directories(ct_genesis_pure_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
     target_compile_definitions(ct_genesis_pure_tests PRIVATE
         CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json")

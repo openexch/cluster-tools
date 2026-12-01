@@ -6,7 +6,7 @@
 #include <vector>
 
 // Settings of one cluster session (one ClusterClient). Defaults mirror
-// io.aeron.cluster.client.AeronCluster.Context 1.53.1 where Aeron has one, and the
+// io.aeron.cluster.client.AeronCluster.Context 1.54.3 where Aeron has one, and the
 // where it decided (keepalive 1 s). Endpoints, response channel
 // and credentials have NO default: validate() refuses to start without them.
 
@@ -55,7 +55,7 @@ struct ClientSettings
     bool disableKeepAliveForTest = false;
 
     // AWAIT_NEW_LEADER deadline; 0 = 2 x the leaderHeartbeatTimeout the leader reported on
-    // connect (AeronCluster 1.53.1 concludeConnect), i.e. 2 s on both engines.
+    // connect (AeronCluster 1.54.3 concludeConnect), i.e. 2 s on both engines.
     std::int64_t newLeaderTimeoutNs = 0;
 
     // Bytes of the encoded SessionConnectRequest scratch (credentials + channel + client info).

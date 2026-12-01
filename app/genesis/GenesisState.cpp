@@ -189,10 +189,13 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
         l.detail = "the core records genesisId " + str(c.genesisId) + ", the plan names " + str(plan.genesisId);
         return l;
     }
-    if (c.configVersion < CORE_LADDER_TOP)
+    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != CORE_GENESIS_BEHAVIOR)
     {
-        l.status = PhaseStatus::PARTIAL;
-        l.detail = "CoreConfig " + str(c.configVersion) + " of " + str(CORE_LADDER_TOP) + " recorded";
+        // a genesis records exactly one CoreConfig; anything else is a later config or another tool's
+        l.status = PhaseStatus::FOREIGN;
+        l.detail = "the core records CoreConfig " + str(c.configVersion) + " at behaviour " + str(c.behaviorVersion) +
+            ", the genesis record is CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
+            str(CORE_GENESIS_BEHAVIOR);
         return l;
     }
     if (activated || GATE_OPEN == c.gateState)
@@ -318,27 +321,18 @@ PhaseLine activateLine(const GenesisPlan &plan, const Observed &o, bool activate
     {
         return { Phase::ACTIVATE, PhaseStatus::DONE, "behaviour 4, activation record of genesis " + str(a.genesisId) };
     }
-    if (c.configVersion > ACTIVATION_BEHAVIOR)
-    {
-        return { Phase::ACTIVATE, PhaseStatus::FOREIGN, "the core records config version " + str(c.configVersion) };
-    }
-    if (c.configVersion == ACTIVATION_BEHAVIOR)
-    {
-        if (c.behaviorVersion != ACTIVATION_BEHAVIOR || c.genesisId != plan.genesisId)
-        {
-            return { Phase::ACTIVATE, PhaseStatus::FOREIGN,
-                "config version 4 at behaviour " + str(c.behaviorVersion) + ", genesisId " + str(c.genesisId) };
-        }
-        std::string why = !a.problem.empty() ? "the activation record is unreadable: " + a.problem :
-            a.present ? "the activation record names genesis " + str(a.genesisId) : "no activation record";
-        return { Phase::ACTIVATE, PhaseStatus::PARTIAL, "behaviour 4 recorded, " + why };
-    }
     if (a.present && a.genesisId == plan.genesisId)
     {
-        return { Phase::ACTIVATE, PhaseStatus::FOREIGN,
-            "an activation record of genesis " + str(a.genesisId) + " exists but the core is at config " + str(c.configVersion) };
+        return { Phase::ACTIVATE, PhaseStatus::FOREIGN, "an activation record of genesis " + str(a.genesisId) +
+            " exists but the clusters do not hold its genesis record (core config " + str(c.configVersion) +
+            " behaviour " + str(c.behaviorVersion) + ", ME epoch " + str(o.meEpoch) + ")" };
     }
-    return { Phase::ACTIVATE, PhaseStatus::NOT_STARTED, "config version " + str(c.configVersion) };
+    // an unreadable record or one of another genesis is a leftover: activate overwrites it (the record is written from
+    // replicated state only), so it judges nothing
+    return { Phase::ACTIVATE, PhaseStatus::NOT_STARTED, !a.problem.empty() ?
+        "the activation record is unreadable (activate rewrites it): " + a.problem :
+        a.present ? "the activation record names genesis " + str(a.genesisId) + " (activate rewrites it)" :
+                    std::string("no activation record") };
 }
 
 std::size_t indexOf(Phase p)
@@ -364,7 +358,7 @@ Assessment assess(const GenesisPlan &plan, const Observed &o)
 {
     Assessment a;
     const CoreObserved &c = o.core;
-    const bool activated = c.configVersion == ACTIVATION_BEHAVIOR && c.behaviorVersion == ACTIVATION_BEHAVIOR &&
+    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == CORE_GENESIS_BEHAVIOR &&
         c.genesisId == plan.genesisId && o.activation.present && o.activation.genesisId == plan.genesisId &&
         o.meEpoch == plan.genesisId;
 
@@ -467,18 +461,70 @@ Assessment assess(const GenesisPlan &plan, const Observed &o)
         a.next = Phase::VERIFY_FUNDED;
         return a;
     }
-    if (PhaseStatus::PARTIAL == activate.status && PhaseStatus::CHECK_PASSES == a.lines[indexOf(Phase::VERIFY_FUNDED)].status)
-    {
-        // behaviour 4 is recorded and the record is missing: the record is written from replicated state, so activate
-        // continues (its CoreConfig is a DUPLICATE)
-        a.overall = Overall::PREFIX;
-        a.lastComplete = Phase::VERIFY_FUNDED;
-        a.next = Phase::ACTIVATE;
-        return a;
-    }
     a.overall = Overall::NOT_A_PREFIX;
     a.detail = std::string("activate is ") + statusName(activate.status) + ": " + activate.detail;
     return a;
+}
+
+std::string buildToken(const std::string &body)
+{
+    std::size_t at = 0;
+    while (std::string::npos != (at = body.find("build=", at)))
+    {
+        if (0 == at || ' ' == body[at - 1] || '\n' == body[at - 1] || '\t' == body[at - 1])
+        {
+            const std::size_t from = at + 6;
+            const std::size_t to = body.find_first_of(" \t\r\n", from);
+            return body.substr(from, std::string::npos == to ? std::string::npos : to - from);
+        }
+        at += 6;
+    }
+    return {};
+}
+
+std::string buildRefusal(const std::vector<MemberBuild> &members)
+{
+    std::map<std::string, std::vector<const MemberBuild *>> byCluster;
+    for (const MemberBuild &m : members)
+    {
+        byCluster[m.cluster].push_back(&m);
+    }
+    std::string why;
+    for (const auto &[cluster, list] : byCluster)
+    {
+        std::string first;
+        bool one = true;
+        bool readable = true;
+        for (const MemberBuild *m : list)
+        {
+            if (!m->problem.empty() || m->build.empty() || "unknown" == m->build)
+            {
+                readable = false;
+            }
+            else if (first.empty())
+            {
+                first = m->build;
+            }
+            else if (first != m->build)
+            {
+                one = false;
+            }
+        }
+        if (readable && one)
+        {
+            continue;
+        }
+        std::string text = cluster + (readable ? " members run different builds:" : " members do not all name a build:");
+        for (const MemberBuild *m : list)
+        {
+            text += " member " + str(m->memberId) + " (" + m->endpoint + ") ";
+            text += !m->problem.empty() ? m->problem : m->build.empty() ? std::string("no build") : "build " + m->build;
+            text += ";";
+        }
+        text.pop_back();
+        why += (why.empty() ? "" : "; ") + text;
+    }
+    return why;
 }
 
 Refusal admit(Phase phase, const Assessment &a, bool emptinessCheck, bool prefixCheck)

@@ -115,7 +115,7 @@ bridge_consumed_position_age_ms 3
 # HELP bridge_last_forward_age_ms Time since the last forward (-1: none)
 # TYPE bridge_last_forward_age_ms gauge
 bridge_last_forward_age_ms 4
-# HELP bridge_forward_latency_ms Journal trade timestamp (ME leader clock) to the offer returning OK, ms (CROSS-HOST clocks: supporting evidence only)
+# HELP bridge_forward_latency_ms Journal trade cluster time (ME leader clock, microseconds) to the offer returning OK, ms (CROSS-HOST clocks: supporting evidence only)
 # TYPE bridge_forward_latency_ms histogram
 bridge_forward_latency_ms_bucket{le="1"} 0
 bridge_forward_latency_ms_bucket{le="2"} 0

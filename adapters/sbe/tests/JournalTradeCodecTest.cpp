@@ -45,7 +45,7 @@ void checkPublic(const jc::TradeRecord &t)
     CHECK(t.price == 12345678901234LL);
     CHECK(t.quantity == 123456789LL);
     CHECK(t.takerIsBuyRaw == 1);
-    CHECK(t.timestamp == 1700000000123LL);
+    CHECK(t.clusterTimeUs == 1700000000123000LL); // epoch microseconds (ME journal v2)
 }
 
 }
@@ -93,7 +93,8 @@ TEST_CASE("JournalTradeCodecTest.anythingButAWholeRecordOneIsRefusedAndNothingIs
         { "block 108", 0, 108 },
         { "template 2", 2, 2 },
         { "schema 1", 4, 1 },
-        { "version 2", 6, 2 },
+        { "version 1", 6, 1 },
+        { "version 3", 6, 3 },
     };
     for (const Case &c : cases)
     {

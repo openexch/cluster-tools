@@ -166,7 +166,7 @@ TEST_CASE("IdleModeTest.strategyPhases")
 
 TEST_CASE("IdleModeTest.driverMappingIsAeronsNames")
 {
-    // aeron_idle_strategy_table (aeron-client/src/main/c/aeron_agent.c, Aeron 1.53.1)
+    // aeron_idle_strategy_table (aeron-client/src/main/c/aeron_agent.c, Aeron 1.54.3)
     CHECK(std::string(driverIdleFor(IdleMode::BUSY_SPIN).strategy) == "spin");
     CHECK(nullptr == driverIdleFor(IdleMode::BUSY_SPIN).initArgs);
     CHECK(std::string(driverIdleFor(IdleMode::BACKOFF).strategy) == "backoff");

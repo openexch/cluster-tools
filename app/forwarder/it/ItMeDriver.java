@@ -3,7 +3,7 @@
 // ItMeDriver.java ...), split from ItCoreDriver because the two jars pin different Aeron versions (assumption 3).
 //
 //   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity>
-//       ME ADMIN: EngineConfig FRESH, behaviour 2, the given genesisId and commandLedgerCapacity, maxWireVersion 12,
+//       ME ADMIN: EngineConfig FRESH, behaviour 2, the given genesisId and commandLedgerCapacity, maxWireVersion 13,
 //       market 1 (the one the T1 load trades); then waits for a ClusterHeartbeat carrying meEpoch = genesisId.
 //   epoch <aeronDir> <ingress>
 //       prints "EPOCH <meEpoch>" from the first ClusterHeartbeat with a non-zero epoch (an ADMIN session).
@@ -263,7 +263,7 @@ public final class ItMeDriver {
             final EngineConfigEncoder e = new EngineConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
                     .configVersion(1L).impl(EngineImpl.ARRAY).bookCapacity(65_536L).maxMatchesPerOrder(10_000L)
                     .maxOrdersPerLevel(0L).behaviorVersion(2L).commandLedgerCapacity(capacity).genesisId(genesisId)
-                    .maxWireVersion(12);
+                    .maxWireVersion(13);
             final EngineConfigEncoder.MarketsEncoder m = e.marketsCount(SYMBOLS.length);
             for (int i = 0; i < SYMBOLS.length; i++) {
                 m.next().marketId(i + 1).minPrice(1_000_000L).maxPrice(10_000_000_000L).tickSize(1_000_000L).symbol(SYMBOLS[i]);

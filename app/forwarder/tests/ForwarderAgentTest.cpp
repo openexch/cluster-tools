@@ -1,5 +1,5 @@
 // ForwarderAgent<ClusterClient<FakeTransport>, ClusterClient<FakeTransport>> with a
-// manual clock. Every frame the agent sees is a real money-schema v10 / order-schema v12 encoding; every frame
+// manual clock. Every frame the agent sees is a real money-schema v11 / order-schema v13 encoding; every frame
 // it offers is decoded back.
 #include "doctest/doctest.h"
 
@@ -598,11 +598,20 @@ TEST_CASE("ForwarderAgentTest.exitSeams")
         CHECK(std::string(r.agent.stopReason().code) == "F9_MONEY_VERSION");
         CHECK(r.meOffers().empty());
     }
-    SUBCASE("ME version 11 frame: 78")
+    SUBCASE("ME frame of the previous order version (MATCH_VERSION - 1): 78")
     {
         Rig r;
         r.bringUp();
-        r.me_(heartbeat(EPOCH, 11));
+        r.me_(heartbeat(EPOCH, static_cast<std::uint16_t>(codec::MATCH_VERSION - 1)));
+        r.cycles(3);
+        CHECK(r.agent.stopReason().exitCode == 78);
+        CHECK(std::string(r.agent.stopReason().code) == "F9_ME_VERSION");
+    }
+    SUBCASE("ME frame of the next order version (MATCH_VERSION + 1): 78")
+    {
+        Rig r;
+        r.bringUp();
+        r.me_(heartbeat(EPOCH, static_cast<std::uint16_t>(codec::MATCH_VERSION + 1)));
         r.cycles(3);
         CHECK(r.agent.stopReason().exitCode == 78);
         CHECK(std::string(r.agent.stopReason().code) == "F9_ME_VERSION");

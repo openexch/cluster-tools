@@ -41,7 +41,7 @@
 # cluster_tools_WITH_AERON and, WITH_AERON, cluster_tools_MONEY_SCHEMA_VERSION / _SHA256: a consumer checks them
 # against its own lock and refuses a package built from another commit or schema.
 #
-# Never installed: the binaries (ct-forwarder, ct-bridge, switch-behavior, ct-journal-tail), the test builds and the
+# Never installed: the binaries (ct-forwarder, ct-bridge, ct-genesis, ct-journal-tail), the test builds and the
 # session stub. The binaries ship through publish.yml.
 
 include(CMakePackageConfigHelpers)

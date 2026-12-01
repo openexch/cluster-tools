@@ -40,7 +40,7 @@ void readTrade(const std::uint8_t *record, TradeRecord &out, TradeParties *parti
     out.price = d.price();
     out.quantity = d.quantity();
     out.takerIsBuyRaw = d.takerIsBuyRaw();
-    out.timestamp = d.timestamp();
+    out.clusterTimeUs = d.clusterTimeUs();
     if (nullptr != parties)
     {
         parties->egressSeq = d.egressSeq();

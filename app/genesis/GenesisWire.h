@@ -37,10 +37,10 @@ inline constexpr std::uint16_t T_DEPOSIT = 1;
 inline constexpr std::uint16_t T_SET_MONEY_JOURNAL = 32;
 inline constexpr std::uint16_t T_INIT_TRADE_HIGH_WATER = 30; // never encoded by this tool
 
-// CoreConfig.maxWireVersion (money v10, id 5): the wire ceiling every CoreConfig of the ladder carries. The core records
-// it at ADOPT and only lets it rise; it refuses a CoreConfig whose ceiling is outside [10, 65534] as INVALID, and a
-// DUPLICATE needs the same ceiling, so CoreConfig 1 to 4 all send this one value. 10 is the core's wire floor.
-inline constexpr std::uint16_t CORE_MAX_WIRE_VERSION = 10;
+// CoreConfig.maxWireVersion (money v10, id 5): the wire ceiling the genesis CoreConfig carries. The core records it at
+// ADOPT and only lets it rise, and a DUPLICATE needs the same ceiling. The genesis ADOPTs the wire of this build:
+// money schema 11 (a clean genesis leaves no frame of an earlier version to accept).
+inline constexpr std::uint16_t CORE_MAX_WIRE_VERSION = 11;
 
 // ---- encode (core) ----
 Bytes setMoneyJournal(std::int64_t correlationId, bool enabled);
@@ -57,7 +57,7 @@ Bytes requestHoldSnapshot(std::int64_t correlationId);
 Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId);
 
 // ---- encode (ME) ----
-// The EngineConfig of the plan (match template 8, wire v12), or an empty vector with `error`.
+// The EngineConfig of the plan (match template 8, wire v13), or an empty vector with `error`.
 Bytes engineConfig(const GenesisPlan &plan, std::string &error);
 
 // ---- decode ----

@@ -144,7 +144,7 @@ inline Bytes admission(std::int32_t marketId, std::uint8_t state, std::uint32_t 
         .gateState(0 == state ? money::GateState::OPEN : money::GateState::SUSPENDED)
         .gateReason(money::GateReason::ADMIN)
         .circuitBreaker(money::BoolFlag::FALSE)
-        .atMs(1).logPosition(2);
+        .atUs(1).logPosition(2);
     std::memcpy(b.data() + 8 + 23, &reasons, 4);
     b.resize(8 + e.encodedLength());
     return b;
@@ -166,17 +166,17 @@ inline Bytes orderReject(std::int64_t correlationId, std::uint16_t refTemplateId
     money::OrderReject e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
         .correlationId(correlationId).requestIdHigh(0).requestIdLow(0).userId(0).orderId(0).marketId(0)
-        .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtMs(0);
+        .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtUs(0);
     b.resize(8 + e.encodedLength());
     return b;
 }
 
-// ---- ME frames (order-schema v12)
-inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = 12)
+// ---- ME frames (order-schema v13)
+inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = me::MessageHeader::sbeSchemaVersion())
 {
     Bytes b(64);
     me::ClusterHeartbeat e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).nodeId(0).timestamp(1).meEpoch(meEpoch);
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).nodeId(0).sentAtUs(1).meEpoch(meEpoch);
     b.resize(8 + e.encodedLength());
     std::memcpy(b.data() + 6, &version, 2);
     return b;
@@ -184,12 +184,12 @@ inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = 12)
 
 inline Bytes meOther(std::uint16_t templateId)
 {
-    Bytes b = header(16, templateId, 1, 12);
+    Bytes b = header(16, templateId, 1, me::MessageHeader::sbeSchemaVersion());
     b.resize(24, 0);
     return b;
 }
 
-// ---- ME book egress (order-schema v12, the match pin's own generated encoders)
+// ---- ME book egress (order-schema v13, the match pin's own generated encoders)
 struct Level
 {
     std::int64_t price = 0;
@@ -200,10 +200,10 @@ struct Level
 inline Bytes bookSnapshot(std::int32_t market, std::int64_t version, const std::vector<Level> &bids,
     const std::vector<Level> &asks)
 {
-    Bytes b(8 + 36 + 4 + 20 * 40 + 4 + 20 * 40 + 64);
+    Bytes b(8 + 44 + 4 + 20 * 40 + 4 + 20 * 40 + 64);
     me::BookSnapshot e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-        .marketId(market).timestamp(1).bidVersion(version).askVersion(version).bookVersion(version);
+        .marketId(market).sentAtUs(1).bidVersion(version).askVersion(version).bookVersion(version).clusterTimeUs(1);
     auto &bg = e.bidsCount(static_cast<std::uint16_t>(bids.size()));
     for (const Level &l : bids)
     {
@@ -229,10 +229,11 @@ struct Change
 
 inline Bytes bookDelta(std::int32_t market, std::int64_t from, std::int64_t version, const std::vector<Change> &changes)
 {
-    Bytes b(8 + 44 + 4 + 22 * 80 + 64);
+    Bytes b(8 + 52 + 4 + 22 * 80 + 64);
     me::BookDelta e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-        .marketId(market).timestamp(1).bidVersion(version).askVersion(version).bookVersion(version).fromVersion(from);
+        .marketId(market).sentAtUs(1).bidVersion(version).askVersion(version).bookVersion(version).fromVersion(from)
+        .clusterTimeUs(1);
     auto &g = e.changesCount(static_cast<std::uint16_t>(changes.size()));
     for (const Change &c : changes)
     {
@@ -254,7 +255,7 @@ inline Bytes tradeBatch(std::int32_t market, std::int64_t tradeId, std::int64_t 
 {
     Bytes b(8 + 12 + 4 + 128 + 64);
     me::TradeExecutionBatch e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).marketId(market).timestamp(1);
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).marketId(market).sentAtUs(1);
     e.tradesCount(1).next().tradeId(tradeId).price(price).quantity(1);
     b.resize(8 + e.encodedLength());
     return b;

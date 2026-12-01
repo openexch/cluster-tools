@@ -47,6 +47,8 @@ static_assert(money::Deposit::sbeTemplateId() == T_DEPOSIT);
 static_assert(money::SetMoneyJournal::sbeTemplateId() == T_SET_MONEY_JOURNAL);
 static_assert(money::MessageHeader::sbeSchemaId() == 2);
 static_assert(money::MessageHeader::sbeSchemaVersion() >= 10); // CoreConfig.maxWireVersion (v10), CoreConfigReport.genesisId (v9)
+// The ME genesis records the order wire this tool is generated from as its ceiling.
+static_assert(me::MessageHeader::sbeSchemaVersion() == ME_MAX_WIRE_VERSION);
 // The ceiling the genesis records is the wire this tool speaks: a later schema bump decides the ceiling again.
 static_assert(money::MessageHeader::sbeSchemaVersion() == CORE_MAX_WIRE_VERSION);
 static_assert(money::CoreConfig::maxWireVersionSinceVersion() == 10);

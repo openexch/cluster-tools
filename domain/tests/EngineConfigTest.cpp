@@ -41,10 +41,10 @@ EngineConfig validArray()
     config.bookCapacity = 131072;
     config.maxMatchesPerOrder = 10000;
     config.maxOrdersPerLevel = 0;
-    config.behaviorVersion = 1;
+    config.behaviorVersion = 2;
     config.commandLedgerCapacity = 100000;
     config.genesisId = 0x0102030405060708LL;
-    config.maxWireVersion = 12;
+    config.maxWireVersion = 13;
     config.markets = { btc(), eth() };
     return config;
 }
@@ -60,7 +60,7 @@ EngineConfig validDirect()
     config.behaviorVersion = 2;
     config.commandLedgerCapacity = 1;
     config.genesisId = 1; // the lower bound of [1, 2^63-1]
-    config.maxWireVersion = 11;
+    config.maxWireVersion = 13;
     config.markets = { btc() };
     return config;
 }
@@ -92,17 +92,16 @@ TEST_CASE("configVersion must be a positive uint32 (tool-side rule)")
     CHECK_FALSE(invalidReason(config).empty());
 }
 
-TEST_CASE("behaviorVersion must be in [1, UINT32_MAX] (tool-side)")
+TEST_CASE("behaviorVersion must be exactly 2 (tool-side)")
 {
     EngineConfig config = validArray();
-    config.behaviorVersion = 0;
-    CHECK(invalidReason(config).find("behaviorVersion=0") == 0);
-    config.behaviorVersion = -1;
-    CHECK_FALSE(invalidReason(config).empty());
-    config.behaviorVersion = 4294967295LL;
+    config.behaviorVersion = 2;
     CHECK(invalidReason(config) == "");
-    config.behaviorVersion = 4294967296LL;
-    CHECK(invalidReason(config).find("behaviorVersion=") == 0);
+    for (const std::int64_t v : { 0LL, -1LL, 1LL, 3LL, 4294967295LL, 4294967296LL })
+    {
+        config.behaviorVersion = v;
+        CHECK(invalidReason(config).find("behaviorVersion=" + std::to_string(v) + " must be 2") == 0);
+    }
 }
 
 TEST_CASE("commandLedgerCapacity must be in [1, UINT32_MAX] (tool-side)")
@@ -136,19 +135,16 @@ TEST_CASE("genesisId must be at least 1 and at most 2^63-1 (tool-side since 2026
     CHECK(invalidReason(config).find("genesisId=-9223372036854775808 must be in [1, 2^63-1]") == 0);
 }
 
-TEST_CASE("maxWireVersion must be in [11, 12] (tool-side)")
+TEST_CASE("maxWireVersion must be exactly 13 (tool-side)")
 {
     EngineConfig config = validArray();
-    config.maxWireVersion = 0; // what a pre-12 frame decodes as; never a valid ceiling to send
-    CHECK(invalidReason(config).find("maxWireVersion=0") == 0);
-    config.maxWireVersion = 10;
-    CHECK_FALSE(invalidReason(config).empty());
-    config.maxWireVersion = 11;
-    CHECK(invalidReason(config) == "");
-    config.maxWireVersion = 12;
-    CHECK(invalidReason(config) == "");
     config.maxWireVersion = 13;
-    CHECK(invalidReason(config).find("maxWireVersion=13") == 0);
+    CHECK(invalidReason(config) == "");
+    for (const std::int64_t v : { 0LL, 11LL, 12LL, 14LL, 65534LL })
+    {
+        config.maxWireVersion = v;
+        CHECK(invalidReason(config).find("maxWireVersion=" + std::to_string(v) + " must be 13") == 0);
+    }
 }
 
 TEST_CASE("impl must be array or direct")

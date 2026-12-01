@@ -5,7 +5,7 @@
 // ItMeDriver.java.
 //
 //   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity> <users>
-//       ADMIN CoreConfig 1 -> 2 -> 3 (behaviour 3, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
+//       ADMIN CoreConfig 1 at behaviour 4 (the genesis ADOPT, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
 //       MeEngineConfig 68 (journalSeq 1, meEpoch = genesisId: the only feed record the T1 run needs, see below);
 //       ADMIN OPEN GLOBAL (retried until the bind is in the log); TOOL deposits (USD) for users 1..N.
 //       With a 6th argument "via-bridge" the BRIDGE session and its 68 are skipped: the ME's own FRESH record
@@ -209,11 +209,12 @@ public final class ItCoreDriver {
     private static void genesis(final String aeronDir, final String ingress, final long genesisId, final int ledgerCapacity,
                                 final int users, final boolean viaBridge) throws Exception {
         try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
-            for (long v = 1; v <= 3; v++) {
+            { // the genesis record: behaviour 4 ADOPTed directly on the virgin ledger
+                final long v = 1;
                 final long corr = 0x7000 + v;
                 final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                        .correlationId(corr).configVersion(v).behaviorVersion(v).genesisId(genesisId)
-                        .maxWireVersion(10); // money v10: the wire ceiling, [10, 65534] or the core refuses it INVALID
+                        .correlationId(corr).configVersion(v).behaviorVersion(4).genesisId(genesisId)
+                        .maxWireVersion(11); // money v11: the wire ceiling of this build
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
@@ -226,7 +227,7 @@ public final class ItCoreDriver {
                 admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                 final int result = admin.awaitAck(70, corr).result();
                 System.out.println("CoreConfig " + v + " result " + result);
-                if (result != 0 && result != 1 && result != 3) { // ACCEPTED, DUPLICATE, ADOPTED
+                if (result != 3) { // ADOPTED
                     throw new IllegalStateException("CoreConfig " + v + " refused");
                 }
             }
@@ -254,7 +255,7 @@ public final class ItCoreDriver {
                 bridge.register(0x8001, SessionClass.BRIDGE, false, 0);
                 final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(bridge.out, 0, bridge.header)
                         .egressSeq(1).journalSeq(1).meEpoch(genesisId).configVersion(1).behaviorVersion(2)
-                        .ledgerCapacity(ledgerCapacity).maxWireVersion(12).decision(ConfigDecision.FRESH);
+                        .ledgerCapacity(ledgerCapacity).maxWireVersion(13).decision(ConfigDecision.FRESH);
                 bridge.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                 boolean opened = false;
                 Ack last = null;
@@ -310,7 +311,7 @@ public final class ItCoreDriver {
                         .correlationId(i).userId(user).clientOrderIdHigh(tag).clientOrderIdLow(i + 1)
                         .requestIdHigh(0xC000 + tag).requestIdLow(i + 1).marketId(1).side(Side.BUY)
                         .orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(price).quantity(ONE).budget(0)
-                        .stopPrice(0).trailingDelta(0).displayQty(0).expiresAtMs(0);
+                        .stopPrice(0).trailingDelta(0).displayQty(0).expiresAtUs(0);
                 gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
             }
             final long until = System.currentTimeMillis() + 1_000;

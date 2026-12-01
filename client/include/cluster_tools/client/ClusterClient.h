@@ -26,7 +26,7 @@
 
 // ClusterClient - the production Aeron Cluster session client.
 //
-// A non-blocking state machine mirroring io.aeron.cluster.client.AeronCluster 1.53.1
+// A non-blocking state machine mirroring io.aeron.cluster.client.AeronCluster 1.54.3
 // (AsyncConnect + the CONNECTED / AWAIT_NEW_LEADER_CONNECTION / AWAIT_NEW_LEADER /
 // PENDING_CLOSE states), driven entirely by the owner's duty cycle:
 //
@@ -61,7 +61,7 @@ namespace cluster_tools { namespace client {
 struct EgressMessage
 {
     std::int64_t clusterSessionId = -1;
-    // The leadership term the service stamped on this frame's SessionMessageHeader (Aeron 1.53.1
+    // The leadership term the service stamped on this frame's SessionMessageHeader (Aeron 1.54.3
     // ClusteredServiceAgent sets it from every NewLeadershipTermEvent and from recovery). rule S:
     // an owner that frames replies by arrival order drops a frame of another term than leadershipTermId().
     std::int64_t leadershipTermId = -1;

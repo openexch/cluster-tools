@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fetches and VERIFIES the pinned third-party inputs named in dependencies.lock:
-# the Aeron 1.53.1 source tarball, sbe-tool 1.40.1 and agrona 2.5.0. Nothing is trusted
+# the Aeron 1.54.3 source tarball, sbe-tool 1.40.1 and agrona 2.5.0. Nothing is trusted
 # by name or by version string: every file is checked against the lock's sha256 before
 # it is used, and a file already in the cache is re-checked, not assumed.
 #
@@ -12,7 +12,7 @@
 #        $CT_ARTIFACT_BASE_URL/<feed_harness_url>, or a local build named by CT_FEED_HARNESS_JAR is accepted when its
 #        sha256 equals feed_harness_sha256 (the lock pins the jar by hash: one core, one jar)
 # Prints the cmake arguments to use on stdout, e.g.
-#   -DAERON_TARBALL=<cache>/aeron-1.53.1.tar.gz -DSBE_CLASSPATH=<cache>/sbe-tool-1.40.1.jar:<cache>/agrona-2.5.0.jar
+#   -DAERON_TARBALL=<cache>/aeron-1.54.3.tar.gz -DSBE_CLASSPATH=<cache>/sbe-tool-1.40.1.jar:<cache>/agrona-2.5.0.jar
 # The CMake configure re-hashes every one of them (cmake/VerifiedDependencies.cmake) and
 # extracts the Aeron tarball itself: this script only saves the download.
 #

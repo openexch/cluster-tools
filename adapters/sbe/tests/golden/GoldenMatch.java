@@ -46,19 +46,19 @@ public final class GoldenMatch {
                 .expectedOldRemaining(1_100_000_001L);
         print("JAVA_DURABLE_ORDER_COMMAND", buf, header.encodedLength() + command.encodedLength());
 
-        // ClusterHeartbeat v12: root block 9 -> 17 (meEpoch appended). Consumers decode with the
-        // frame's own blockLength + version.
+        // ClusterHeartbeat (v13 names: sentAtUs, epoch microseconds of the publisher's wall clock), root block 17
+        // (meEpoch). Consumers decode with the frame's own blockLength + version.
         final var heartbeat = new com.match.infrastructure.generated.ClusterHeartbeatEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .nodeId((short) 2)
-                .timestamp(1_700_000_000_123L)
+                .sentAtUs(1_700_000_000_123_456L)
                 .meEpoch(0x5152535455565758L);
         print("JAVA_CLUSTER_HEARTBEAT", buf, header.encodedLength() + heartbeat.encodedLength());
 
         final var statuses = new com.match.infrastructure.generated.OrderStatusBatchEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .marketId(7)
-                .timestamp(1_700_000_000_456L);
+                .sentAtUs(1_700_000_000_456_789L);
         final var orders = statuses.ordersCount(2);
         for (int i = 0; i < 2; i++) {
             orders.next()
@@ -73,12 +73,13 @@ public final class GoldenMatch {
                     .statusSeq(500L + i)
                     .rejectReason((short) 0)
                     .egressSeq(600L + i)
-                    .clusterTimestamp(1_700_000_000_000L + i);
+                    .clusterTimeUs(1_700_000_000_000_000L + i);
         }
         print("JAVA_ORDER_STATUS_BATCH", buf, header.encodedLength() + statuses.encodedLength());
 
-        // EngineConfig v12 (root block 17 -> 35): what cluster-tools' EngineConfigCodec must reproduce
-        // byte for byte (EngineConfigCodecTest). Markets in ascending marketId, as normalized().
+        // EngineConfig v13 (root block 35): what cluster-tools' EngineConfigCodec must reproduce byte for byte
+        // (EngineConfigCodecTest): the genesis record, behaviour 2 at wire ceiling 13. Markets in ascending marketId,
+        // as normalized().
         final var config = new com.match.infrastructure.generated.EngineConfigEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .configVersion(7L)
@@ -86,16 +87,16 @@ public final class GoldenMatch {
                 .bookCapacity(131_072L)
                 .maxMatchesPerOrder(10_000L)
                 .maxOrdersPerLevel(0L)
-                .behaviorVersion(3L)
+                .behaviorVersion(2L)
                 .commandLedgerCapacity(100_000L)
                 .genesisId(0x0102030405060708L)
-                .maxWireVersion(12);
+                .maxWireVersion(13);
         final var markets = config.marketsCount(2);
         markets.next().marketId(1).minPrice(5_000_000_000_000L).maxPrice(15_000_000_000_000L).tickSize(100_000_000L)
                 .symbol("BTC-USD");
         markets.next().marketId(2).minPrice(100_000_000_000L).maxPrice(1_000_000_000_000L).tickSize(50_000_000L)
                 .symbol("ETH-USD");
-        print("JAVA_ENGINE_CONFIG_V12", buf, header.encodedLength() + config.encodedLength());
+        print("JAVA_ENGINE_CONFIG_V13", buf, header.encodedLength() + config.encodedLength());
     }
 
     // ---- what the forwarder must put on the ME wire ----
@@ -183,9 +184,9 @@ public final class GoldenMatch {
         final var heartbeat = new com.match.infrastructure.generated.ClusterHeartbeatEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .nodeId((short) 1)
-                .timestamp(1_700_000_000_999L)
+                .sentAtUs(1_700_000_000_999_000L)
                 .meEpoch(0x0A1B2C3D4E5F6071L);
-        print("JAVA_CLUSTER_HEARTBEAT_V12", buf, header.encodedLength() + heartbeat.encodedLength());
+        print("JAVA_CLUSTER_HEARTBEAT_V13", buf, header.encodedLength() + heartbeat.encodedLength());
     }
 
     // ---- the book egress the stitcher decodes ----
@@ -195,8 +196,8 @@ public final class GoldenMatch {
     private static com.match.infrastructure.generated.BookSnapshotEncoder snapshot(final UnsafeBuffer buf, final int market,
                                                                                     final long version) {
         return new com.match.infrastructure.generated.BookSnapshotEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(market).timestamp(1_700_000_000_000L + version).bidVersion(version - 2).askVersion(version - 1)
-                .bookVersion(version);
+                .marketId(market).sentAtUs(1_700_000_000_000_000L + version).bidVersion(version - 2)
+                .askVersion(version - 1).bookVersion(version).clusterTimeUs(1_600_000_000_000_000L + version);
     }
 
     private static void book() {
@@ -228,8 +229,9 @@ public final class GoldenMatch {
 
         // 80 changes: per side 20 NEW (in front of the DELETEs, MP:911-948) then 20 DELETE
         final var d80 = new com.match.infrastructure.generated.BookDeltaEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).timestamp(1_700_000_000_555L).bidVersion(40).askVersion(41)
-                .bookVersion(0x0000_0200_0000_0050L).fromVersion(0x0000_0200_0000_0001L);
+                .marketId(3).sentAtUs(1_700_000_000_555_000L).bidVersion(40).askVersion(41)
+                .bookVersion(0x0000_0200_0000_0050L).fromVersion(0x0000_0200_0000_0001L)
+                .clusterTimeUs(1_699_999_999_555_000L);
         final var ch = d80.changesCount(80);
         for (final com.match.infrastructure.generated.OrderSide side : new com.match.infrastructure.generated.OrderSide[] {
                 com.match.infrastructure.generated.OrderSide.BID, com.match.infrastructure.generated.OrderSide.ASK }) {
@@ -247,8 +249,8 @@ public final class GoldenMatch {
 
         // raw enums: side 2 and updateType 3 do not exist; written raw at the encoding offsets (entry 1 of 2)
         final var raw = new com.match.infrastructure.generated.BookDeltaEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).timestamp(1_700_000_000_666L).bidVersion(1).askVersion(2)
-                .bookVersion(2_000L).fromVersion(1_000L);
+                .marketId(3).sentAtUs(1_700_000_000_666_000L).bidVersion(1).askVersion(2)
+                .bookVersion(2_000L).fromVersion(1_000L).clusterTimeUs(1_699_999_999_666_000L);
         final var rawCh = raw.changesCount(2);
         rawCh.next().price(1_499_000_000L).quantity(1L).orderCount(1)
                 .side(com.match.infrastructure.generated.OrderSide.BID)
@@ -266,14 +268,14 @@ public final class GoldenMatch {
 
         // 26: three trades, ids 41, 43, 42 (the max is not last), distinct prices
         final var tb = new com.match.infrastructure.generated.TradeExecutionBatchEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).timestamp(1_700_000_000_777L);
+                .marketId(3).sentAtUs(1_700_000_000_777_000L);
         final var trades = tb.tradesCount(3);
         final long[] ids = { 41L, 43L, 42L };
         for (int i = 0; i < 3; i++) {
             trades.next().tradeId(ids[i]).takerOrderId(9_000L + i).makerOrderId(9_100L + i).takerUserId(3_000L + i)
                     .makerUserId(3_100L + i).price(1_499_000_000L + 10L * i).quantity(50_000_000L + i)
                     .takerSide(com.match.infrastructure.generated.OrderSide.ASK).takerOmsOrderId(4_000L + i)
-                    .makerOmsOrderId(4_100L + i).egressSeq(600L + i).clusterTimestamp(1_700_000_000_000L + i);
+                    .makerOmsOrderId(4_100L + i).egressSeq(600L + i).clusterTimeUs(1_700_000_000_000_000L + i);
         }
         print("JAVA_TRADE_EXECUTION_BATCH_3", buf, BOOK_HEADER.encodedLength() + tb.encodedLength());
 

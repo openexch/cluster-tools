@@ -387,7 +387,7 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     p.gauge("bridge_consumed_position_age_ms", "Time since the consumed replay position last moved (-1: never)",
         s.consumedPositionAgeMs);
     p.gauge("bridge_last_forward_age_ms", "Time since the last forward (-1: none)", s.lastForwardAgeMs);
-    p.histogram("bridge_forward_latency_ms", "Journal trade timestamp (ME leader clock) to the offer returning OK, ms "
+    p.histogram("bridge_forward_latency_ms", "Journal trade cluster time (ME leader clock, microseconds) to the offer returning OK, ms "
         "(CROSS-HOST clocks: supporting evidence only)", s.forwardLatency);
     p.histogram("bridge_ack_latency_ms", "Offer returning OK to the SettlementApplied egress for that trade, ms", s.ackLatency);
     p.counter("bridge_clock_anomalies_total", "Forward-latency samples rejected as garbage (negative or > 1 h)", s.app.clockAnomalies);

@@ -486,6 +486,24 @@ int GenesisRunner::runPhase(Phase phase)
         m_out << refusal.line << "\n" << refusal.recovery << "\n";
         return EXIT_REFUSED;
     }
+    if (Phase::VERIFY_FUNDED != phase && m_options.buildCheck)
+    {
+        // a genesis is run by members of a single build: every member of each cluster names the same one
+        const std::vector<MemberBuild> builds =
+            m_options.memberBuilds ? m_options.memberBuilds() : std::vector<MemberBuild>{};
+        const std::string why = m_options.memberBuilds ? buildRefusal(builds) : "no member build reader";
+        if (!why.empty())
+        {
+            m_out << MIXED_BUILD_REFUSAL << ": " << why << "\n"
+                  << "recovery: run one build on every member of each cluster (each /health names it), then rerun "
+                  << phaseName(phase) << "\n";
+            return EXIT_REFUSED;
+        }
+        for (const MemberBuild &m : builds)
+        {
+            m_out << "ct-genesis: " << m.cluster << " member " << m.memberId << " build " << m.build << "\n";
+        }
+    }
     m_out << "ct-genesis: " << phaseName(phase) << " genesis " << m_plan.genesisId << " (state " << overallName(a.overall)
           << ")\n";
     int rc = EXIT_FAILED;
@@ -570,12 +588,14 @@ int GenesisRunner::phaseArmMoneyJournal()
 int GenesisRunner::phaseCoreGenesis()
 {
     std::string error;
-    for (std::uint32_t v = 1; v <= CORE_LADDER_TOP; ++v)
     {
+        // the genesis record: behaviour 4 ADOPTed directly on the virgin ledger
         CoreFrame ack;
         const std::int64_t corr = nextCorrelation();
-        const std::string what = "CoreConfig " + str(v);
-        if (!adminCommand(what.c_str(), wire::T_CORE_CONFIG, wire::coreConfig(corr, v, v, m_plan), corr, ack, error))
+        const std::string what = "CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
+            str(CORE_GENESIS_BEHAVIOR);
+        if (!adminCommand(what.c_str(), wire::T_CORE_CONFIG,
+                wire::coreConfig(corr, CORE_GENESIS_CONFIG_VERSION, CORE_GENESIS_BEHAVIOR, m_plan), corr, ack, error))
         {
             return fail(Phase::CORE_GENESIS, error);
         }
@@ -735,35 +755,19 @@ int GenesisRunner::phaseActivate()
     {
         return fail(Phase::ACTIVATE, error);
     }
-    if (o.core.configVersion < ACTIVATION_BEHAVIOR)
-    {
-        CoreFrame ack;
-        const std::int64_t corr = nextCorrelation();
-        if (!adminCommand("CoreConfig 4", wire::T_CORE_CONFIG,
-                wire::coreConfig(corr, ACTIVATION_BEHAVIOR, ACTIVATION_BEHAVIOR, m_plan), corr, ack, error))
-        {
-            return fail(Phase::ACTIVATE, error);
-        }
-        m_out << "ct-genesis: CoreConfig " << ACTIVATION_BEHAVIOR << " " << wire::adminResultName(ack.result) << "\n";
-        if (!adminOk(ack.result, false))
-        {
-            return fail(Phase::ACTIVATE, "CoreConfig 4 refused: " + ackText(ack));
-        }
-        if (!readState(o, error))
-        {
-            return fail(Phase::ACTIVATE, error);
-        }
-    }
-    if (o.core.configVersion != ACTIVATION_BEHAVIOR || o.core.behaviorVersion != ACTIVATION_BEHAVIOR ||
+    // nothing to send: core_genesis ADOPTed behaviour 4; activate checks the genesis record and the funded state on
+    // replicated state and writes the activation record
+    if (o.core.configVersion != CORE_GENESIS_CONFIG_VERSION || o.core.behaviorVersion != CORE_GENESIS_BEHAVIOR ||
         o.core.genesisId != m_plan.genesisId)
     {
-        return fail(Phase::ACTIVATE, "the core does not read behaviour 4 of genesis " + str(m_plan.genesisId) +
-            ": config " + str(o.core.configVersion) + " behaviour " + str(o.core.behaviorVersion) + " genesisId " +
-            str(o.core.genesisId));
+        return fail(Phase::ACTIVATE, "the core does not read the genesis record (config " +
+            str(CORE_GENESIS_CONFIG_VERSION) + ", behaviour " + str(CORE_GENESIS_BEHAVIOR) + ") of genesis " +
+            str(m_plan.genesisId) + ": config " + str(o.core.configVersion) + " behaviour " +
+            str(o.core.behaviorVersion) + " genesisId " + str(o.core.genesisId));
     }
     if (const std::string why = fundedCheck(m_plan, o); !why.empty())
     {
-        return fail(Phase::ACTIVATE, "the funded state does not hold at behaviour 4: " + why);
+        return fail(Phase::ACTIVATE, "the funded state does not hold: " + why);
     }
     if (!m_store.write(activationRecord(o), error))
     {

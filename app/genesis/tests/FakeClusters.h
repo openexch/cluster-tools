@@ -4,9 +4,11 @@
 // An in-process stand-in for the ME and the core as the genesis tool sees them: the replicated facts it reads (ME
 // epoch, journal flag, config ladder, gate, risk rows, limits record, balances) and the answers it waits for
 // (AdminAck, DepositAck, the reports and snapshot ends), encoded with the same generated codecs the engines' wire
-// uses. The rules are the ones the tool depends on, from the money schema's descriptions: CoreConfig records
-// version n+1 (equal = DUPLICATE, else STALE), the global OPEN is refused ME_LANE_INACTIVE until a bridge bound the
-// ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
+// uses. The rules are the ones the tool depends on, from the money schema's descriptions and core's
+// CoreConfigStateMachine: on a virgin ledger only behaviour 4 with a genesisId >= 1 is ADOPTED (anything else
+// REJECTED INVALID); after it an equal config is a DUPLICATE, a configVersion at or below the recorded one STALE, the
+// same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
+// ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
 // duplicate ack), SetMoneyJournal has no reply. A "kill" budget ends every link's sends after n commands (the
 // process died; the clusters keep what they applied).
 
@@ -142,7 +144,7 @@ inline Bytes orderReject(std::int64_t corr, std::uint16_t ref, std::uint8_t reas
         .reason(money::CoreRejectReason::get(reason))
         .meReason(255)
         .detail(0)
-        .rejectedAtMs(0);
+        .rejectedAtUs(0);
     b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
     return b;
 }
@@ -205,7 +207,7 @@ private:
     {
         Bytes b(64);
         mewire::ClusterHeartbeat m;
-        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).nodeId(0).timestamp(1).meEpoch(m_c.meEpoch);
+        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).nodeId(0).sentAtUs(1).meEpoch(m_c.meEpoch);
         b.resize(mewire::MessageHeader::encodedLength() + m.encodedLength());
         return b;
     }
@@ -261,9 +263,20 @@ private:
                     return;
                 }
                 std::uint8_t result = 4; // STALE
-                if (m.configVersion() == m_c.configVersion + 1)
+                const bool virgin = 0 == m_c.configVersion;
+                if (virgin && (4 != m.behaviorVersion() || m.genesisId() < 1))
                 {
-                    result = 0;
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, 0)); // REJECTED INVALID: ADOPT is behaviour 4
+                    return;
+                }
+                if (!virgin && m.genesisId() != m_c.genesisId)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, m_c.configVersion));
+                    return;
+                }
+                if (virgin || (m.configVersion() > m_c.configVersion && m.behaviorVersion() == m_c.behaviorVersion))
+                {
+                    result = virgin ? 3 : 0; // ADOPTED : ACCEPTED
                     m_c.configVersion = m.configVersion();
                     m_c.behaviorVersion = m.behaviorVersion();
                     m_c.genesisId = m.genesisId();
@@ -277,9 +290,15 @@ private:
                     }
                     m_c.assets = m.assets().count();
                 }
-                else if (m.configVersion() == m_c.configVersion)
+                else if (m.configVersion() == m_c.configVersion && m.behaviorVersion() == m_c.behaviorVersion &&
+                    m.maxWireVersion() == m_c.maxWireVersion)
                 {
-                    result = 1;
+                    result = 1; // DUPLICATE
+                }
+                else if (m.configVersion() > m_c.configVersion)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, m_c.configVersion)); // not one behaviour
+                    return;
                 }
                 m_inbox.push_back(adminAck(m.correlationId(), t, result, 0, m_c.configVersion));
                 return;
@@ -293,7 +312,7 @@ private:
                 {
                     m_c.bindIfBridged();
                 }
-                if (0 == m_c.feedMeEpoch || m_c.configVersion < 3)
+                if (0 == m_c.feedMeEpoch || 0 == m_c.configVersion)
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 41, 0)); // REJECTED ME_LANE_INACTIVE
                     return;
@@ -352,6 +371,11 @@ private:
             {
                 money::Deposit m;
                 in(m);
+                if (0 == m_c.configVersion)
+                {
+                    m_inbox.push_back(orderReject(m.correlationId(), t, 18)); // GATE_CLOSED: before the genesis
+                    return;
+                }
                 const bool duplicate = !m_c.requestIds.insert({ m.requestIdHigh(), m.requestIdLow() }).second;
                 if (!duplicate)
                 {

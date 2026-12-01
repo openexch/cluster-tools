@@ -20,7 +20,7 @@ inline constexpr std::int64_t OFFER_MAX_POSITION_EXCEEDED = -5;
 inline constexpr std::int64_t OFFER_TRANSPORT_ERROR = -100;
 
 // Cluster session protocol (aeron-cluster-codecs.xml schema 111), mirrored from
-// io.aeron.cluster.client.AeronCluster.Configuration (1.53.1): only the major is checked
+// io.aeron.cluster.client.AeronCluster.Configuration (1.54.3): only the major is checked
 // by the consensus module.
 inline constexpr std::int32_t PROTOCOL_SEMANTIC_VERSION = (0 << 16) | (3 << 8) | 0;
 

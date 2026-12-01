@@ -17,7 +17,7 @@
 # (forwarder.*); its integration run (app/forwarder/it/run-forwarder-it.sh) is local like the other integration runs.
 # The installed package is linked by a separate CMake project (package.consumer, tests/package-consumer), and the
 # test-only session stub (-DCT_SESSION_STUB=ON) runs its unit, negative-control and process tests (session_stub.*).
-# The patched Aeron C driver is proven by aeron_driver.elicit_setup_retry and its unpatched control.
+# The Aeron C driver keeps a failed setup-eliciting send retryable: aeron_driver.elicit_setup_retry.
 name: aeron
 
 on:
@@ -38,7 +38,6 @@ on:
       - 'app/journal-tail/**'
       - 'app/forwarder/**'
       - 'domain/forwarder/**'
-      - 'poc/**'
       - 'runtime/**'
       - 'tests/**'
       - 'third_party/**'
@@ -58,7 +57,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Aeron 1.53.1 needs cmake >= 3.30; pinned Kitware tarball, as publish.yml does.
+      # Aeron 1.54.3 needs cmake >= 3.30; pinned Kitware tarball, as publish.yml does.
       - name: Install cmake
         run: |
           set -euo pipefail
