@@ -32,6 +32,8 @@
 #include "com_match_infrastructure_generated/TradeExecutionBatch.h"
 #include "com_match_infrastructure_mejournal_generated/MessageHeader.h"
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
+#include "com_match_infrastructure_mejournal_generated/Terminal.h"
+#include "com_match_infrastructure_mejournal_generated/CommandOutcome.h"
 
 #include "golden/golden_frames.inc"
 
@@ -57,10 +59,10 @@ TEST_CASE("build info names the schemas this binary speaks")
     CHECK(money::MessageHeader::sbeSchemaId() == 2);
     CHECK(me::MessageHeader::sbeSchemaId() == 1);
     CHECK(journal::MessageHeader::sbeSchemaId() == 4);
-    // The pins of / dependencies.lock: money v10, order v12, ME journal v1.
-    CHECK(money::MessageHeader::sbeSchemaVersion() == 10);
-    CHECK(me::MessageHeader::sbeSchemaVersion() == 12);
-    CHECK(journal::MessageHeader::sbeSchemaVersion() == 1);
+    // The pins of / dependencies.lock: money v11, order v13, ME journal v2.
+    CHECK(money::MessageHeader::sbeSchemaVersion() == 11);
+    CHECK(me::MessageHeader::sbeSchemaVersion() == 13);
+    CHECK(journal::MessageHeader::sbeSchemaVersion() == 2);
 }
 
 TEST_CASE("v7/v12 block lengths: the layouts the engines encode")
@@ -234,19 +236,19 @@ TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals m
     mine.resize(me::MessageHeader::encodedLength() + command.encodedLength());
     CHECK(mine == JAVA_DURABLE_ORDER_COMMAND);
     me::MessageHeader meHeader(bytes(mine), 0, mine.size(), 0);
-    CHECK(meHeader.version() == 12); // this build speaks v12; the ME's floor for template 9 is 11
+    CHECK(meHeader.version() == 13); // this build speaks v13, the ME's wire floor
 }
 
-TEST_CASE("ClusterHeartbeat v12 (block 17) decodes with the frame's own blockLength and version")
+TEST_CASE("ClusterHeartbeat v13 (block 17, sentAtUs) decodes with the frame's own blockLength and version")
 {
     std::vector<std::uint8_t> golden = JAVA_CLUSTER_HEARTBEAT;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 21);
     CHECK(h.blockLength() == 17);
-    CHECK(h.version() == 12);
+    CHECK(h.version() == 13);
     me::ClusterHeartbeat hb(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(hb.nodeId() == 2);
-    CHECK(hb.timestamp() == 1'700'000'000'123LL);
+    CHECK(hb.sentAtUs() == 1'700'000'000'123'456LL);
     CHECK(hb.meEpochInActingVersion());
     CHECK(hb.meEpoch() == 0x5152535455565758LL);
 
@@ -254,29 +256,10 @@ TEST_CASE("ClusterHeartbeat v12 (block 17) decodes with the frame's own blockLen
     me::ClusterHeartbeat encoder;
     encoder.wrapAndApplyHeader(bytes(mine), 0, mine.size())
         .nodeId(2)
-        .timestamp(1'700'000'000'123LL)
+        .sentAtUs(1'700'000'000'123'456LL)
         .meEpoch(0x5152535455565758LL);
     mine.resize(me::MessageHeader::encodedLength() + encoder.encodedLength());
     CHECK(mine == golden);
-}
-
-TEST_CASE("ClusterHeartbeat from a pre-12 ME (block 9, version 11) still decodes: meEpoch is out of the acting version")
-{
-    // A frame an ME at order-schema v11 puts on egress: header block 9 / version 11, 9 bytes of body.
-    std::vector<std::uint8_t> frame = JAVA_CLUSTER_HEARTBEAT;
-    frame.resize(8 + 9);
-    frame[0] = 9;  // blockLength (LE)
-    frame[1] = 0;
-    frame[6] = 11; // version (LE)
-    frame[7] = 0;
-    me::MessageHeader h(bytes(frame), 0, frame.size(), 0);
-    CHECK(h.blockLength() == 9);
-    CHECK(h.version() == 11);
-    me::ClusterHeartbeat hb(bytes(frame), 8, frame.size(), h.blockLength(), h.version());
-    CHECK(hb.nodeId() == 2);
-    CHECK(hb.timestamp() == 1'700'000'000'123LL);
-    CHECK_FALSE(hb.meEpochInActingVersion());
-    CHECK(hb.meEpoch() == me::ClusterHeartbeat::meEpochNullValue());
 }
 
 TEST_CASE("OrderStatusBatch: Java golden decodes entry by entry through the generated codec")
@@ -284,10 +267,10 @@ TEST_CASE("OrderStatusBatch: Java golden decodes entry by entry through the gene
     std::vector<std::uint8_t> golden = JAVA_ORDER_STATUS_BATCH;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 24);
-    CHECK(h.version() == 12);
+    CHECK(h.version() == 13);
     me::OrderStatusBatch batch(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(batch.marketId() == 7);
-    CHECK(batch.timestamp() == 1'700'000'000'456LL);
+    CHECK(batch.sentAtUs() == 1'700'000'000'456'789LL);
     auto &orders = batch.orders();
     REQUIRE(orders.count() == 2);
     int i = 0;
@@ -305,17 +288,21 @@ TEST_CASE("OrderStatusBatch: Java golden decodes entry by entry through the gene
         CHECK(orders.statusSeq() == 500 + i);
         CHECK(orders.rejectReason() == 0);
         CHECK(orders.egressSeq() == 600 + i);
-        CHECK(orders.clusterTimestamp() == 1'700'000'000'000LL + i);
+        CHECK(orders.clusterTimeUs() == 1'700'000'000'000'000LL + i);
         i++;
     }
     CHECK(i == 2);
 }
 
-TEST_CASE("ME journal codecs are generated: schemaId 4 v1, templates 1..5")
+TEST_CASE("ME journal codecs are generated: schemaId 4 v2, templates 1..5")
 {
     CHECK(journal::Trade::sbeTemplateId() == 1);
     CHECK(journal::Trade::sbeSchemaId() == 4);
-    CHECK(journal::Trade::sbeSchemaVersion() == 1);
+    CHECK(journal::Trade::sbeSchemaVersion() == 2);
+    // v2: the cluster time is clusterTimeUs (epoch microseconds), at the offsets the v1 timestamp had
+    CHECK(journal::Trade::clusterTimeUsEncodingOffset() == 85);
+    CHECK(journal::Terminal::clusterTimeUsEncodingOffset() == 45);
+    CHECK(journal::CommandOutcome::clusterTimeUsEncodingOffset() == 103);
 }
 
 // ============================================================================================================
@@ -326,15 +313,19 @@ TEST_CASE("ME journal codecs are generated: schemaId 4 v1, templates 1..5")
 TEST_CASE("market-data floors: ids, block lengths and group headers of 22, 25, 26 and 60")
 {
     CHECK(me::BookSnapshot::sbeTemplateId() == 22);
-    CHECK(me::BookSnapshot::sbeBlockLength() == 36);
+    CHECK(me::BookSnapshot::sbeBlockLength() == 44); // v13: clusterTimeUs ends the root (36 -> 44)
     CHECK(me::BookSnapshot::bookVersionSinceVersion() == 4);
+    CHECK(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
+    CHECK(me::BookSnapshot::clusterTimeUsSinceVersion() == 13);
     CHECK(me::BookSnapshot::Bids::sbeBlockLength() == 20);
     CHECK(me::BookSnapshot::Asks::sbeBlockLength() == 20);
     CHECK(me::BookSnapshot::Bids::sbeHeaderSize() == 4);
     CHECK(me::BookSnapshot::Asks::sbeHeaderSize() == 4);
     CHECK(me::BookDelta::sbeTemplateId() == 25);
-    CHECK(me::BookDelta::sbeBlockLength() == 44);
+    CHECK(me::BookDelta::sbeBlockLength() == 52); // v13: clusterTimeUs ends the root (44 -> 52)
     CHECK(me::BookDelta::bookVersionSinceVersion() == 4);
+    CHECK(me::BookDelta::clusterTimeUsEncodingOffset() == 44);
+    CHECK(me::BookDelta::clusterTimeUsSinceVersion() == 13);
     CHECK(me::BookDelta::fromVersionSinceVersion() == 4);
     CHECK(me::BookDelta::Changes::sbeBlockLength() == 22);
     CHECK(me::BookDelta::Changes::sbeHeaderSize() == 4);
@@ -345,7 +336,7 @@ TEST_CASE("market-data floors: ids, block lengths and group headers of 22, 25, 2
     CHECK(money::MarketTick::sbeTemplateId() == 60);
     CHECK(money::MarketTick::sbeBlockLength() == 52);
     CHECK(money::MarketTick::sbeSchemaId() == 2);
-    CHECK(money::MarketTick::sbeSchemaVersion() == 10);
+    CHECK(money::MarketTick::sbeSchemaVersion() == 11);
 }
 
 TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
@@ -353,12 +344,13 @@ TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
     std::vector<std::uint8_t> golden = JAVA_BOOK_SNAPSHOT_20x20;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 22);
-    CHECK(h.blockLength() == 36);
-    CHECK(h.version() == 12);
+    CHECK(h.blockLength() == 44);
+    CHECK(h.version() == 13);
     me::BookSnapshot s(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(s.marketId() == 3);
-    CHECK(s.timestamp() == 1'700'000'000'000LL + 0x0000010203040506LL);
+    CHECK(s.sentAtUs() == 1'700'000'000'000'000LL + 0x0000010203040506LL);
     CHECK(s.bookVersion() == 0x0000010203040506LL);
+    CHECK(s.clusterTimeUs() == 1'600'000'000'000'000LL + 0x0000010203040506LL);
     auto &bids = s.bids();
     REQUIRE(bids.count() == 20);
     int i = 0;
@@ -389,11 +381,14 @@ TEST_CASE("BookDelta 80 changes: Java golden decodes through the generated codec
     std::vector<std::uint8_t> golden = JAVA_BOOK_DELTA_80;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 25);
-    CHECK(h.blockLength() == 44);
+    CHECK(h.blockLength() == 52);
+    CHECK(h.version() == 13);
     me::BookDelta d(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(d.marketId() == 3);
+    CHECK(d.sentAtUs() == 1'700'000'000'555'000LL);
     CHECK(d.bookVersion() == 0x0000020000000050LL);
     CHECK(d.fromVersion() == 0x0000020000000001LL);
+    CHECK(d.clusterTimeUs() == 1'699'999'999'555'000LL);
     auto &changes = d.changes();
     REQUIRE(changes.count() == 80);
     int n = 0, news = 0, deletes = 0;
@@ -413,7 +408,7 @@ TEST_CASE("BookDelta 80 changes: Java golden decodes through the generated codec
     CHECK(n == 80);
     CHECK(news == 40);
     CHECK(deletes == 40);
-    CHECK(golden.size() == 8 + 44 + 4 + 80 * 22);
+    CHECK(golden.size() == 8 + 52 + 4 + 80 * 22);
 }
 
 TEST_CASE("TradeExecutionBatch: Java golden decodes through the generated codec; the bad-group golden states 88")
@@ -424,7 +419,7 @@ TEST_CASE("TradeExecutionBatch: Java golden decodes through the generated codec;
     CHECK(h.blockLength() == 12);
     me::TradeExecutionBatch t(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(t.marketId() == 3);
-    CHECK(t.timestamp() == 1'700'000'000'777LL);
+    CHECK(t.sentAtUs() == 1'700'000'000'777'000LL);
     auto &trades = t.trades();
     REQUIRE(trades.count() == 3);
     const std::int64_t ids[3] = { 41, 43, 42 };
@@ -443,7 +438,7 @@ TEST_CASE("TradeExecutionBatch: Java golden decodes through the generated codec;
         CHECK(trades.takerOmsOrderId() == 4000 + i);
         CHECK(trades.makerOmsOrderId() == 4100 + i);
         CHECK(trades.egressSeq() == 600 + i);
-        CHECK(trades.clusterTimestamp() == 1'700'000'000'000LL + i);
+        CHECK(trades.clusterTimeUs() == 1'700'000'000'000'000LL + i);
         i++;
     }
     CHECK(i == 3);
@@ -463,7 +458,7 @@ TEST_CASE("MarketTick 60: Java golden decodes, C++ re-encodes byte-equal")
     CHECK(h.templateId() == 60);
     CHECK(h.blockLength() == 52);
     CHECK(h.schemaId() == 2);
-    CHECK(h.version() == 10);
+    CHECK(h.version() == 11);
     money::MarketTick t(bytes(golden), money::MessageHeader::encodedLength(), golden.size(), h.blockLength(), h.version());
     CHECK(t.marketId() == 3);
     CHECK(t.bookVersion() == 0x0102030405060708LL);

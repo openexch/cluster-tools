@@ -1,5 +1,5 @@
 // Archive integration scenarios: the archive side against a real Java Aeron
-// Archive (JournalArchiveFixture.java on the pinned aeron-all 1.53.1) over UDP, the C++ side on the
+// Archive (JournalArchiveFixture.java on the pinned aeron-all 1.54.3) over UDP, the C++ side on the
 // in-tree aeronmd in its own directory. One scenario per process run:
 //   ct_archive_it <scenario> <work-dir> <aeronmd> <aeron-all.jar> <fixture-classes> <fixture-dir>
 //                 <port-base> <ct-journal-tail> <ct-journal-tail-seamed>

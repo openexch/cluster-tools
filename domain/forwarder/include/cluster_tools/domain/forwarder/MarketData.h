@@ -30,9 +30,10 @@ inline constexpr std::uint8_t BOOK_UPDATE_UPDATE = 1;
 inline constexpr std::uint8_t BOOK_UPDATE_DELETE = 2;
 inline constexpr std::uint8_t BOOK_UPDATE_MAX = 2;   // a raw updateType above this is malformed
 
-// Smallest acceptable stated sizes (pinned by CodecLayoutTest against the generated codecs).
-inline constexpr std::uint16_t SNAPSHOT_BLOCK_MIN = 36;
-inline constexpr std::uint16_t DELTA_BLOCK_MIN = 44;
+// Smallest acceptable stated sizes (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated codecs).
+// Order schema v13 ends both book roots with clusterTimeUs (int64): 36 -> 44 and 44 -> 52.
+inline constexpr std::uint16_t SNAPSHOT_BLOCK_MIN = 44;
+inline constexpr std::uint16_t DELTA_BLOCK_MIN = 52;
 inline constexpr std::uint16_t TRADE_BLOCK_MIN = 12;
 inline constexpr std::uint16_t SNAPSHOT_ENTRY_MIN = 20;
 inline constexpr std::uint16_t DELTA_ENTRY_MIN = 22;

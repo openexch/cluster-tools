@@ -41,17 +41,18 @@ std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version)
 {
     const std::int64_t bids[][3] = { { 100, 5, 1 }, { 99, 3, 2 } };
     const std::int64_t asks[][3] = { { 101, 4, 1 } };
-    std::vector<std::uint8_t> b(8 + 36 + 4 + 2 * 20 + 4 + 1 * 20, 0);
-    put<std::uint16_t>(b, 0, 36);
+    std::vector<std::uint8_t> b(8 + 44 + 4 + 2 * 20 + 4 + 1 * 20, 0);
+    put<std::uint16_t>(b, 0, 44);
     put<std::uint16_t>(b, 2, fc::T_BOOK_SNAPSHOT);
     put<std::uint16_t>(b, 4, fc::MATCH_SCHEMA_ID);
     put<std::uint16_t>(b, 6, fc::MATCH_VERSION);
     put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 8 + 4, 1700000000000LL);
+    put<std::int64_t>(b, 8 + 4, 1700000000000000LL); // sentAtUs
     put<std::int64_t>(b, 8 + 12, version);
     put<std::int64_t>(b, 8 + 20, version);
     put<std::int64_t>(b, 8 + 28, version);
-    std::size_t at = 8 + 36;
+    put<std::int64_t>(b, 8 + 36, 1699999999000000LL); // clusterTimeUs (v13)
+    std::size_t at = 8 + 44;
     put<std::uint16_t>(b, at, 20);
     put<std::uint16_t>(b, at + 2, 2);
     at += 4;
@@ -75,7 +76,7 @@ std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version)
     return b;
 }
 
-// ME journal schema 4 v1, record 1: block 109 at the schema's offsets
+// ME journal schema 4 v2, record 1: block 109 at the schema's offsets
 std::vector<std::uint8_t> journalTrade()
 {
     std::vector<std::uint8_t> b(jc::TRADE_RECORD_LENGTH, 0);
@@ -92,7 +93,7 @@ std::vector<std::uint8_t> journalTrade()
     put<std::int64_t>(b, 8 + 68, 100);         // price
     put<std::int64_t>(b, 8 + 76, 4);           // quantity
     b[8 + 84] = 1;                             // takerIsBuy
-    put<std::int64_t>(b, 8 + 85, 1700000000123LL); // timestamp
+    put<std::int64_t>(b, 8 + 85, 1700000000123456LL); // clusterTimeUs
     return b;
 }
 
@@ -128,7 +129,7 @@ int main()
     jc::TradeRecord trade;
     expect(jc::decodeTrade(record.data(), record.size(), trade), "record 1 decodes");
     expect(trade.journalSeq == 41 && trade.meEpoch == 3 && trade.tradeId == 77 && trade.marketId == 2 &&
-            trade.price == 100 && trade.quantity == 4 && trade.takerIsBuyRaw == 1 && trade.timestamp == 1700000000123LL,
+            trade.price == 100 && trade.quantity == 4 && trade.takerIsBuyRaw == 1 && trade.clusterTimeUs == 1700000000123456LL,
         "record 1 carries its public fields");
     expect(!jc::decodeTrade(record.data(), record.size() - 1, trade), "a short record is refused");
 

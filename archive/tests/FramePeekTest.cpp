@@ -64,8 +64,11 @@ TEST_CASE("FramePeekTest.refusesEveryRow")
         putLe16(b, 4, 3); // schema 3 v1: a foreign schema (the core money journal)
         rows.push_back({ "schema 3 v1", b, 0xC0, Refusal::SCHEMA });
         Bytes c = makeFrame(TEMPLATE_TRADE, 1, 1);
-        putLe16(c, 6, 2);
-        rows.push_back({ "schema 4 v2", c, 0xC0, Refusal::SCHEMA });
+        putLe16(c, 6, 1);
+        rows.push_back({ "schema 4 v1 (the frozen millisecond journal)", c, 0xC0, Refusal::SCHEMA });
+        Bytes c3 = makeFrame(TEMPLATE_TRADE, 1, 1);
+        putLe16(c3, 6, 3);
+        rows.push_back({ "schema 4 v3", c3, 0xC0, Refusal::SCHEMA });
         Bytes d = makeFrame(TEMPLATE_TRADE, 1, 1);
         putLe16(d, 4, 1); // schema 1 (template 28 era)
         rows.push_back({ "schema 1", d, 0xC0, Refusal::SCHEMA });
@@ -211,8 +214,11 @@ TEST_CASE("FramePeekTest.everyMutationOfEveryFixtureRefusedOrPassedAsTheTableSay
         putLe16(b, 6, 0);
         expect("version 0", b, 0xC0, Refusal::SCHEMA);
         b = original;
-        putLe16(b, 6, 2);
-        expect("version 2", b, 0xC0, Refusal::SCHEMA);
+        putLe16(b, 6, 1);
+        expect("version 1", b, 0xC0, Refusal::SCHEMA);
+        b = original;
+        putLe16(b, 6, 3);
+        expect("version 3", b, 0xC0, Refusal::SCHEMA);
         // group dimensions (record 4 only)
         if (f.templateId == TEMPLATE_RELEASE)
         {

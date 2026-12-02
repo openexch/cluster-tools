@@ -46,24 +46,23 @@ jobs:
       ARTIFACT: cluster-tools
       # What a bare ubuntu 24.04 arm64 box needs to run the tool: the CLI itself
       # (aeron linked statically), the media driver, and BOTH shared libraries the
-      # driver needs — libaeron_driver.so (poc/README.md build footnotes) and
+      # driver needs — libaeron_driver.so (aeronmd links it dynamically) and
       # libaeron.so, which ldd on a bare box shows aeronmd and libaeron_driver.so
-      # also require (the poc never noticed: its LD_LIBRARY_PATH covered the whole
-      # aeron build tree). The box has no aeron libraries of its own; everything
+      # also require. The box has no aeron libraries of its own; everything
       # else must resolve to stock system libs, which the closure check enforces.
       # ct-forwarder, the production forwarder (exit 78 on a missing env is its start smoke below).
       # ct-bridge, the production settlement bridge (the embedded driver mode links aeron_driver_static from the
       # same verified tree: no new shared library; the same start smoke).
       # ct-genesis, the genesis tool (one verb per phase; the same strict env and embedded driver mode, the same
       # start smoke).
-      BINARIES: switch-behavior ct-forwarder ct-bridge ct-genesis aeronmd libaeron_driver.so libaeron.so
+      BINARIES: ct-forwarder ct-bridge ct-genesis aeronmd libaeron_driver.so libaeron.so
       # The external media driver's launch files: driver.properties (match's file at the commit the
       # lock pins, sha256-verified by scripts/stage-driver-properties.sh), this repo's two profile
       # overlays and its three idle overlays. The console launches every external driver as
       # `aeronmd driver.properties driver-<dev|prod>.properties [driver-idle-<busy_spin|backoff|sleep>.properties]`
       # from this set; nothing on the box reads a match checkout.
       DRIVER_FILES: driver.properties driver-dev.properties driver-prod.properties driver-idle-busy_spin.properties driver-idle-backoff.properties driver-idle-sleep.properties
-      FILES: switch-behavior ct-forwarder ct-bridge ct-genesis aeronmd libaeron_driver.so libaeron.so driver.properties driver-dev.properties driver-prod.properties driver-idle-busy_spin.properties driver-idle-backoff.properties driver-idle-sleep.properties
+      FILES: ct-forwarder ct-bridge ct-genesis aeronmd libaeron_driver.so libaeron.so driver.properties driver-dev.properties driver-prod.properties driver-idle-busy_spin.properties driver-idle-backoff.properties driver-idle-sleep.properties
       # Aeron, SBE and the wire schemas are NOT named here: dependencies.lock pins them and
       # scripts/fetch-deps.sh + scripts/fetch-schemas.sh fetch and sha256-verify them.
       CMAKE_VERSION: 3.31.6
@@ -78,8 +77,8 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Aeron 1.53.1 needs cmake >= 3.30 and ubuntu 24.04's apt ships 3.28. Same
-      # pinned Kitware tarball poc/Dockerfile.builder installs - deterministic,
+      # Aeron 1.54.3 needs cmake >= 3.30 and ubuntu 24.04's apt ships 3.28. Same
+      # pinned Kitware tarball every time - deterministic,
       # rather than trusting whatever the runner image happens to carry this week.
       - name: Install cmake
         run: |
@@ -227,14 +226,13 @@ jobs:
           if echo " ${FILES} " | grep -q 'ct_session_stub'; then
             echo "::error::FILES names the session stub"; exit 1
           fi
-          cp build/app/switch-behavior/switch-behavior dist/
           cp build/app/forwarder/ct-forwarder dist/
           cp build/app/bridge/ct-bridge dist/
           cp build/app/genesis/ct-genesis dist/
           cp "${AERONMD}" dist/aeronmd
           cp "${LIBDRIVER}" dist/libaeron_driver.so
           cp "${LIBAERON}" dist/libaeron.so
-          strip dist/switch-behavior dist/ct-forwarder dist/ct-bridge dist/ct-genesis dist/aeronmd
+          strip dist/ct-forwarder dist/ct-bridge dist/ct-genesis dist/aeronmd
           # --strip-unneeded for the shared libraries: keep the dynamic symbols
           # the loader resolves against, drop the rest.
           strip --strip-unneeded dist/libaeron_driver.so dist/libaeron.so
@@ -270,8 +268,7 @@ jobs:
               exit 1
             fi
           done
-          # And they actually start. switch-behavior: usage path exits 0.
-          ./switch-behavior --help >/dev/null
+          # And they actually start.
           # ct-forwarder: strict env: no environment = refuse to start with 78.
           rc=0
           env -i ./ct-forwarder >/dev/null 2>&1 || rc=$?

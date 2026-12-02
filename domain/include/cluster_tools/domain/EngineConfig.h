@@ -6,7 +6,7 @@
 #include <vector>
 
 // EngineConfig — the engine-creation config a `send-config` command puts on the wire
-// (match order-schema v12, template 8), as a pure domain value with deterministic
+// (match order-schema v13, template 8), as a pure domain value with deterministic
 // validation. This header knows nothing about JSON, SBE, or Aeron: parsing a config
 // file into this type is an input adapter's job, encoding it onto the wire is the SBE
 // adapter's job, and THIS is where the rules live.
@@ -30,12 +30,12 @@
 // TOOL-SIDE rules too: S1 of the engine records whatever arrives, S2 adds its structural
 // rules, and this tool refuses before the wire what S2 will:
 //
-//   behaviorVersion         >= 1 (and fits a uint32)
+//   behaviorVersion         exactly 2 (the only behaviour the ME runs; 1 is retired)
 //   commandLedgerCapacity   in [1, UINT32_MAX]
 //   genesisId               in [1, 2^63-1] (the operator's random nonce; meEpoch := genesisId, and 0
 //                           is "never set" on the int64 wire field; the tool requires the
 //                           key and never generates one)
-//   maxWireVersion          in [11, 12] (the recorded ingress ceiling)
+//   maxWireVersion          exactly 13 (the recorded ingress ceiling: the genesis wire floor and this build)
 //
 // One further rule is TOOL-SIDE ONLY and deliberately stricter than the engine:
 //

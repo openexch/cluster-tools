@@ -3,7 +3,14 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <fstream>
+#include <thread>
+#include <vector>
 #include <map>
 #include <sstream>
 #include <string>
@@ -12,6 +19,7 @@
 #include "genesis/GenesisSettings.h"
 #include "genesis/GenesisState.h"
 #include "genesis/Json.h"
+#include "genesis/MemberHealth.h"
 
 namespace gn = cluster_tools::app::genesis;
 
@@ -67,8 +75,8 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
     }
     if (at >= static_cast<int>(gn::Phase::CORE_GENESIS))
     {
-        o.core.configVersion = 3;
-        o.core.behaviorVersion = 3;
+        o.core.configVersion = gn::CORE_GENESIS_CONFIG_VERSION;
+        o.core.behaviorVersion = gn::CORE_GENESIS_BEHAVIOR;
         o.core.genesisId = p.genesisId;
         o.core.gateState = gn::GATE_OPEN;
         o.core.gateReasons = 0;
@@ -105,8 +113,6 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
     }
     if (at >= static_cast<int>(gn::Phase::ACTIVATE))
     {
-        o.core.configVersion = 4;
-        o.core.behaviorVersion = 4;
         o.activation.present = true;
         o.activation.genesisId = p.genesisId;
     }
@@ -179,8 +185,8 @@ TEST_CASE("plan: unknown, missing and out-of-range keys are named")
         "unknown key \"extra\""));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"behaviorVersion\": 2", "\"behaviorVersion\": 3")).errors,
         "me.behaviorVersion must be in [2, 2]"));
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 12", "\"maxWireVersion\": 11")).errors,
-        "me.maxWireVersion must be in [12, 12]"));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 13", "\"maxWireVersion\": 12")).errors,
+        "me.maxWireVersion must be in [13, 13]"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\": 7301000000000001", "\"genesisId\": 0")).errors,
         "genesisId must be in [1,"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 0")).errors,
@@ -206,6 +212,8 @@ std::map<std::string, std::string> baseEnv()
     return { { "GENESIS_DRIVER_MODE", "external" }, { "AERON_DIR", "/dev/shm/aeron-host" },
         { "GENESIS_CORE_INGRESS", "0=localhost:22002,1=localhost:22102,2=localhost:22202" },
         { "GENESIS_ME_INGRESS", "0=localhost:23002,1=localhost:23102,2=localhost:23202" },
+        { "GENESIS_CORE_NODE_ENDPOINTS", "0=localhost:22006,1=localhost:22106,2=localhost:22206" },
+        { "GENESIS_ME_NODE_ENDPOINTS", "0=localhost:23006,1=localhost:23106,2=localhost:23206" },
         { "GENESIS_RESPONSE_CHANNEL", "aeron:udp?endpoint=127.0.0.1:0" },
         { "GENESIS_CORE_ADMIN_CREDENTIAL", "1:ADMIN:" + std::string(64, '1') },
         { "GENESIS_CORE_TOOL_CREDENTIAL", "2:TOOL:" + std::string(64, '2') },
@@ -242,6 +250,8 @@ TEST_CASE("settings: the driver mode is required, both modes take their own keys
     CHECK(30000 == ok.settings.timeouts.journalArmMs);
     CHECK(10000 == ok.settings.driverTimeoutMs);
     CHECK(std::string("aeron:udp") == ok.settings.ingressChannel);
+    CHECK(5000 == ok.settings.nodeEndpointTimeoutMs);
+    CHECK(std::string("0=localhost:23006,1=localhost:23106,2=localhost:23206") == ok.settings.meNodeEndpoints);
 
     env.erase("GENESIS_DRIVER_MODE");
     CHECK(anyContains(parse(env).errors, "GENESIS_DRIVER_MODE is required (no default)"));
@@ -291,6 +301,101 @@ TEST_CASE("settings: a bad value names its key; the TOOL key is required by fund
     env = baseEnv();
     env["GENESIS_ACTIVATION_RECORD"] = "/missing/activation.json";
     CHECK(anyContains(parse(env).errors, "the directory /missing does not exist"));
+}
+
+TEST_CASE("settings: the node endpoints are required and name exactly the members of their ingress list")
+{
+    auto env = baseEnv();
+    env.erase("GENESIS_CORE_NODE_ENDPOINTS");
+    CHECK(anyContains(parse(env).errors, "GENESIS_CORE_NODE_ENDPOINTS is required"));
+    env = baseEnv();
+    env["GENESIS_ME_NODE_ENDPOINTS"] = "0=localhost:23006,1=localhost:23106";
+    CHECK(anyContains(parse(env).errors, "GENESIS_ME_NODE_ENDPOINTS must name exactly the members of GENESIS_ME_INGRESS"));
+    env["GENESIS_ME_NODE_ENDPOINTS"] = "0=localhost:23006,1=localhost:23106,3=localhost:23306";
+    CHECK(anyContains(parse(env).errors, "GENESIS_ME_NODE_ENDPOINTS must name exactly the members of GENESIS_ME_INGRESS"));
+    env["GENESIS_ME_NODE_ENDPOINTS"] = "0=localhost";
+    CHECK(anyContains(parse(env).errors, "GENESIS_ME_NODE_ENDPOINTS: "));
+    env = baseEnv();
+    env["GENESIS_NODE_ENDPOINT_TIMEOUT_MS"] = "50";
+    CHECK(anyContains(parse(env).errors, "GENESIS_NODE_ENDPOINT_TIMEOUT_MS must be an integer in 100..60000"));
+}
+
+TEST_CASE("builds: the build= token of a node endpoint body, and the one-build rule per cluster")
+{
+    CHECK(gn::buildToken("live leader=1 commit=42 version=0.1.0 build=4f2c9a1 caps=7") == "4f2c9a1");
+    CHECK(gn::buildToken("ok version=unknown build=unknown") == "unknown");
+    CHECK(gn::buildToken("ok version=1 build=abc\n") == "abc");
+    CHECK(gn::buildToken("ok rebuild=abc").empty()); // a token, not a suffix
+    CHECK(gn::buildToken("ok").empty());
+
+    auto member = [](const char *cluster, std::int32_t id, const char *build, const char *problem = "") {
+        return gn::MemberBuild{ cluster, id, "h" + std::to_string(id) + ":9006", build, problem };
+    };
+    CHECK(gn::buildRefusal({ member("core", 0, "a"), member("core", 1, "a"), member("ME", 0, "b") }).empty());
+    CHECK(gn::buildRefusal({ member("core", 0, "a"), member("core", 1, "c") }) ==
+        "core members run different builds: member 0 (h0:9006) build a; member 1 (h1:9006) build c");
+    CHECK(gn::buildRefusal({ member("ME", 0, "unknown") }) ==
+        "ME members do not all name a build: member 0 (h0:9006) build unknown");
+    CHECK(gn::buildRefusal({ member("ME", 0, "", "/health answered 503") }) ==
+        "ME members do not all name a build: member 0 (h0:9006) /health answered 503");
+    CHECK(gn::buildRefusal({ member("ME", 0, "") }) == "ME members do not all name a build: member 0 (h0:9006) no build");
+}
+
+TEST_CASE("builds: /health is read over HTTP from every member; no answer and no build are problems")
+{
+    // one loopback server answering one connection per accept with the body it is given
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(0 == ::bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof(a)));
+    socklen_t len = sizeof(a);
+    REQUIRE(0 == ::getsockname(fd, reinterpret_cast<sockaddr *>(&a), &len));
+    REQUIRE(0 == ::listen(fd, 8));
+    const int port = ntohs(a.sin_port);
+    const std::vector<std::string> replies = { "HTTP/1.1 200 OK\r\n\r\nlive version=1 build=4f2c9a1\n",
+        "HTTP/1.1 503 Service Unavailable\r\n\r\nstalled version=1 build=4f2c9a1",
+        "HTTP/1.1 200 OK\r\n\r\nlive" };
+    std::thread server([fd, &replies] {
+        for (const std::string &reply : replies)
+        {
+            const int c = ::accept(fd, nullptr, nullptr);
+            if (c < 0)
+            {
+                return;
+            }
+            char buf[1024];
+            std::string request;
+            while (std::string::npos == request.find("\r\n\r\n"))
+            {
+                const ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+                if (n <= 0)
+                {
+                    break;
+                }
+                request.append(buf, static_cast<std::size_t>(n));
+            }
+            const bool get = 0 == request.rfind("GET /health HTTP/1.0\r\n", 0);
+            const std::string out = get ? reply : "HTTP/1.1 400 Bad Request\r\n\r\n";
+            (void)::send(c, out.data(), out.size(), MSG_NOSIGNAL);
+            ::close(c);
+        }
+    });
+    const std::string ep = "127.0.0.1:" + std::to_string(port);
+    const std::vector<gn::MemberBuild> b = gn::readMemberBuilds("core", "0=" + ep + ",1=" + ep + ",2=" + ep, 5000);
+    server.join();
+    ::close(fd);
+    REQUIRE(3 == b.size());
+    CHECK(b[0].build == "4f2c9a1");
+    CHECK(b[0].problem.empty());
+    CHECK(b[1].problem == "/health answered 503");
+    CHECK(b[2].problem == "/health names no build");
+    // a closed port is a problem, not a build
+    const std::vector<gn::MemberBuild> none = gn::readMemberBuilds("ME", "0=127.0.0.1:" + std::to_string(port), 1000);
+    REQUIRE(1 == none.size());
+    CHECK(0 == none[0].problem.rfind("no /health reply: ", 0));
+    CHECK(gn::buildRefusal(b).find("core members do not all name a build") == 0);
 }
 
 // ------------------------------------------------------------------ the judgement
@@ -377,11 +482,15 @@ TEST_CASE("state: a partial phase is not a prefix; the refusal names it and the 
     {
         gn::Observed o = after(p, gn::Phase::ARM_MONEY_JOURNAL);
         o.core.configVersion = 1;
-        o.core.behaviorVersion = 1;
+        o.core.behaviorVersion = 4;
         o.core.genesisId = p.genesisId;
-        cases.push_back({ "core_genesis stopped after CoreConfig 1", gn::Phase::CORE_GENESIS, o });
-        o.core.configVersion = 3;
-        cases.push_back({ "core_genesis stopped before the gate OPEN", gn::Phase::CONFIGURE_RISK, o });
+        cases.push_back({ "core_genesis stopped before the gate OPEN", gn::Phase::CORE_GENESIS, o });
+        cases.push_back({ "core_genesis stopped before the gate OPEN, next verb", gn::Phase::CONFIGURE_RISK, o });
+        o.core.behaviorVersion = 3;
+        cases.push_back({ "a CoreConfig at another behaviour is not the genesis record", gn::Phase::CONFIGURE_RISK, o });
+        o.core.behaviorVersion = 4;
+        o.core.configVersion = 2;
+        cases.push_back({ "a second CoreConfig is not part of a genesis", gn::Phase::CONFIGURE_RISK, o });
     }
     {
         gn::Observed o = after(p, gn::Phase::CORE_GENESIS);
@@ -418,19 +527,37 @@ TEST_CASE("state: a partial phase is not a prefix; the refusal names it and the 
     }
 }
 
-TEST_CASE("state: behaviour 4 without the activation record resumes activate; a record alone is foreign")
+TEST_CASE("state: after verify_funded activate follows; a leftover record judges nothing; a record alone is foreign")
 {
     const gn::GenesisPlan p = plan();
     gn::Observed o = after(p, gn::Phase::ACTIVATE);
     o.activation = {};
     gn::Assessment a = gn::assess(p, o);
     CHECK(gn::Overall::PREFIX == a.overall);
-    CHECK(gn::Phase::ACTIVATE == *a.next);
-    CHECK(gn::Phase::VERIFY_FUNDED == *a.lastComplete);
+    CHECK(gn::Phase::VERIFY_FUNDED == *a.next); // activate sends nothing: the state is the funded genesis
     CHECK_FALSE(gn::admit(gn::Phase::ACTIVATE, a).refused());
     CHECK(gn::admit(gn::Phase::FUND, a).refused());
 
-    gn::Observed record = after(p, gn::Phase::FUND);
+    // a leftover record (unreadable, or of another genesis) judges nothing: activate rewrites it
+    for (const bool unreadable : { true, false })
+    {
+        o.activation = {};
+        if (unreadable)
+        {
+            o.activation.problem = "not JSON";
+        }
+        else
+        {
+            o.activation.present = true;
+            o.activation.genesisId = 42;
+        }
+        a = gn::assess(p, o);
+        CHECK(gn::Overall::PREFIX == a.overall);
+        CHECK(gn::Phase::VERIFY_FUNDED == *a.next);
+        CHECK_FALSE(gn::admit(gn::Phase::ACTIVATE, a).refused());
+    }
+
+    gn::Observed record = after(p, gn::Phase::ARM_MONEY_JOURNAL); // no genesis record on the core
     record.activation.present = true;
     record.activation.genesisId = p.genesisId;
     CHECK(gn::Overall::NOT_A_PREFIX == gn::assess(p, record).overall);

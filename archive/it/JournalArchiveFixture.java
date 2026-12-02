@@ -18,7 +18,7 @@
 // An answer of ERROR <message> means the command failed. Every write waits until the archive has
 // recorded it, so the C++ side never races the recording.
 //
-// Usage: java -cp aeron-all-1.53.1.jar JournalArchiveFixture <aeron-dir> <archive-dir> <control-port>
+// Usage: java -cp aeron-all-1.54.3.jar JournalArchiveFixture <aeron-dir> <archive-dir> <control-port>
 //            <fixture-dir> [<max-concurrent-replays>] [<control-host>]
 import io.aeron.Aeron;
 import io.aeron.ExclusivePublication;

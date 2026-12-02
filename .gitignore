@@ -3,5 +3,3 @@ gen/
 *.jar
 build/
 .DS_Store
-e2e/order-schema.xml
-e2e/money-schema.xml

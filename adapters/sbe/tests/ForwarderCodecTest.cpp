@@ -37,7 +37,7 @@ std::vector<Dispatch> decodeBatch(const Bytes &frame)
     std::vector<Dispatch> out;
     const codec::Header h = headerOf(frame);
     REQUIRE(h.schemaId == 2);
-    REQUIRE(h.version == 10);
+    REQUIRE(h.version == 11);
     REQUIRE(codec::decodeDispatchBatch(frame.data(), frame.size(), h,
         [](void *context, const Dispatch &d) { static_cast<std::vector<Dispatch> *>(context)->push_back(d); }, &out));
     return out;
@@ -287,10 +287,10 @@ TEST_CASE("ForwarderCodecTest.endToEndJavaBatchToJavaMeFrames")
 
 TEST_CASE("ForwarderCodecTest.heartbeatEpochDecodes")
 {
-    const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V12;
+    const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
     const codec::Header h = headerOf(hb);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 12);
+    CHECK(h.version == 13);
     std::int64_t epoch = 0;
     REQUIRE(codec::decodeHeartbeatEpoch(hb.data(), hb.size(), h, epoch));
     CHECK(epoch == 0x0A1B2C3D4E5F6071LL);
@@ -365,14 +365,14 @@ using cluster_tools::domain::forwarder::Malformed;
 using cluster_tools::domain::forwarder::TradeFrame;
 using cluster_tools::domain::forwarder::MarketTick;
 
-// little-endian patches on a copy of a golden (the header is 8 bytes; a 22 root block is 36, a 25 root block 44, a 26 root 12)
+// little-endian patches on a copy of a golden (the header is 8 bytes; a 22 root block is 44, a 25 root block 52, a 26 root 12)
 void put16(Bytes &b, std::size_t at, std::uint16_t v) { std::memcpy(b.data() + at, &v, 2); }
 void put32(Bytes &b, std::size_t at, std::int32_t v) { std::memcpy(b.data() + at, &v, 4); }
 void put64(Bytes &b, std::size_t at, std::int64_t v) { std::memcpy(b.data() + at, &v, 8); }
 
-constexpr std::size_t SNAP_BIDS_HDR = 8 + 36;           // first group header of a 22
+constexpr std::size_t SNAP_BIDS_HDR = 8 + 44;           // first group header of a 22
 constexpr std::size_t SNAP_ENTRY = 20;
-constexpr std::size_t DELTA_GRP_HDR = 8 + 44;           // the group header of a 25
+constexpr std::size_t DELTA_GRP_HDR = 8 + 52;           // the group header of a 25
 constexpr std::size_t DELTA_ENTRY = 22;
 constexpr std::size_t TRADE_GRP_HDR = 8 + 12;           // the group header of a 26
 constexpr std::size_t TRADE_ENTRY = 89;
@@ -415,8 +415,8 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
     const codec::Header h = headerOf(g);
     CHECK(h.templateId == 22);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 12);
-    CHECK(h.blockLength == 36);
+    CHECK(h.version == 13);
+    CHECK(h.blockLength == 44);
     BookFrame f;
     REQUIRE(codec::decodeBookSnapshot(g.data(), g.size(), h, f));
     CHECK(f.malformed == Malformed::NONE);
@@ -425,7 +425,7 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
     CHECK(f.marketId == 3);
     CHECK(f.bookVersion == 0x0000010203040506LL);
     CHECK(f.fromVersion == 0);
-    CHECK(f.headerBlockLength == 36);
+    CHECK(f.headerBlockLength == 44);
     CHECK(f.groupBlockLength[0] == 20);
     CHECK(f.groupBlockLength[1] == 20);
     CHECK(f.statedCount[0] == 20);
@@ -442,7 +442,7 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
         CHECK(f.asks[i].quantity == 200'000'000LL + i);
         CHECK(f.asks[i].orderCount == 21 + i);
     }
-    CHECK(g.size() == 8 + 36 + 4 + 20 * 20 + 4 + 20 * 20);
+    CHECK(g.size() == 8 + 44 + 4 + 20 * 20 + 4 + 20 * 20);
 }
 
 TEST_CASE("ForwarderCodecTest.emptyAndUnversionedSnapshotsDecode")
@@ -467,7 +467,7 @@ TEST_CASE("ForwarderCodecTest.bookDelta80DecodesFieldByField")
     const Bytes g = JAVA_BOOK_DELTA_80;
     const codec::Header h = headerOf(g);
     CHECK(h.templateId == 25);
-    CHECK(h.blockLength == 44);
+    CHECK(h.blockLength == 52);
     BookFrame f;
     REQUIRE(codec::decodeBookDelta(g.data(), g.size(), h, f));
     CHECK_FALSE(f.snapshot);
@@ -573,9 +573,9 @@ TEST_CASE("ForwarderCodecTest.wrongTemplateIsRefused")
 TEST_CASE("ForwarderCodecTest.headerBlockLengthBelowTheTemplateIsMalformed")
 {
     Bytes snap = JAVA_BOOK_SNAPSHOT_EMPTY;
-    put16(snap, 0, 35); // 22: block 36 -> 35
+    put16(snap, 0, 43); // 22: block 44 -> 43
     Bytes delta = JAVA_BOOK_DELTA_RAW_ENUMS;
-    put16(delta, 0, 43); // 25: 44 -> 43
+    put16(delta, 0, 51); // 25: 52 -> 51
     Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
     put16(trade, 0, 11); // 26: 12 -> 11
     CHECK(snapshotOf(snap) == Malformed::HEADER_BLOCK);
@@ -604,7 +604,7 @@ TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsSkippedByItsStatedLength"
 {
     // the SBE extension rule: entries 24 bytes apart (4 bytes of a later schema after each 20-byte entry) decode
     const Bytes full = JAVA_BOOK_SNAPSHOT_20x20;
-    Bytes snap(full.begin(), full.begin() + static_cast<long>(SNAP_BIDS_HDR)); // message header + the 36 B root
+    Bytes snap(full.begin(), full.begin() + static_cast<long>(SNAP_BIDS_HDR)); // message header + the 44 B root
     auto push16 = [&snap](std::uint16_t v)
     {
         snap.push_back(static_cast<std::uint8_t>(v & 0xFF));
@@ -653,7 +653,7 @@ TEST_CASE("ForwarderCodecTest.aFrameShorterThanItsGroupsIsMalformed")
     Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
     put16(trade, TRADE_GRP_HDR + 2, 4); // a count whose entries do not fit the frame
     Bytes noGroup = JAVA_BOOK_SNAPSHOT_20x20;
-    noGroup.resize(8 + 36 + 2); // the group header itself is cut
+    noGroup.resize(8 + 44 + 2); // the group header itself is cut
     CHECK(snapshotOf(snap) == Malformed::LENGTH);
     CHECK(deltaOf(delta) == Malformed::LENGTH);
     CHECK(tradeOf(trade) == Malformed::LENGTH);
@@ -693,7 +693,7 @@ TEST_CASE("ForwarderCodecTest.deltaVersionMustRiseAboveFrom")
     Bytes negFrom = JAVA_BOOK_DELTA_80;
     put64(negFrom, 8 + 36, -5);
     // make `equal` otherwise valid: side/updateType of entry 1 back to valid raw values
-    put16(equal, 0, 44);
+    put16(equal, 0, 52);
     equal[DELTA_GRP_HDR + 4 + DELTA_ENTRY + 20] = 1;
     equal[DELTA_GRP_HDR + 4 + DELTA_ENTRY + 21] = 1;
     CHECK(deltaOf(equal) == Malformed::VERSION);
@@ -779,16 +779,16 @@ TEST_CASE("ForwarderCodecTest.aLargerRootBlockOffsetsTheGroupsByItsStatedLength"
 {
     // a later schema appending 4 bytes to the 25 root: the group header moves with header.blockLength
     const Bytes g = JAVA_BOOK_DELTA_RAW_ENUMS;
-    Bytes wide(g.begin(), g.begin() + 8 + 44);
+    Bytes wide(g.begin(), g.begin() + 8 + 52);
     wide.insert(wide.end(), { 1, 2, 3, 4 });
-    wide.insert(wide.end(), g.begin() + 8 + 44, g.end());
-    put16(wide, 0, 48);
+    wide.insert(wide.end(), g.begin() + 8 + 52, g.end());
+    put16(wide, 0, 56);
     // restore valid raw enums of entry 1 (the golden carries 2 and 3 there)
-    wide[8 + 48 + 4 + DELTA_ENTRY + 20] = 1;
-    wide[8 + 48 + 4 + DELTA_ENTRY + 21] = 1;
+    wide[8 + 56 + 4 + DELTA_ENTRY + 20] = 1;
+    wide[8 + 56 + 4 + DELTA_ENTRY + 21] = 1;
     BookFrame f;
     REQUIRE(deltaOf(wide, &f) == Malformed::NONE);
-    CHECK(f.headerBlockLength == 48);
+    CHECK(f.headerBlockLength == 56);
     CHECK(f.bookVersion == 2000);
     REQUIRE(f.nChanges == 2);
     CHECK(f.changes[1].price == 1'500'000'000LL);

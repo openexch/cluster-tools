@@ -98,6 +98,11 @@ static_assert(me::OpenOrdersSnapshot::sbeTemplateId() == T_OPEN_ORDERS_SNAPSHOT)
 static_assert(money::MarketTick::sbeTemplateId() == T_MARKET_TICK);
 static_assert(me::BookSnapshot::sbeBlockLength() == domain::forwarder::SNAPSHOT_BLOCK_MIN);
 static_assert(me::BookDelta::sbeBlockLength() == domain::forwarder::DELTA_BLOCK_MIN);
+// order schema v13: the book roots end with clusterTimeUs (BookSnapshot 36 -> 44, BookDelta 44 -> 52)
+static_assert(me::BookSnapshot::sbeBlockLength() == 44);
+static_assert(me::BookDelta::sbeBlockLength() == 52);
+static_assert(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
+static_assert(me::BookDelta::clusterTimeUsEncodingOffset() == 44);
 static_assert(me::TradeExecutionBatch::sbeBlockLength() == domain::forwarder::TRADE_BLOCK_MIN);
 static_assert(me::BookSnapshot::Bids::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_MIN);
 static_assert(me::BookSnapshot::Asks::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_MIN);

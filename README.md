@@ -26,7 +26,6 @@ implements it in C++ on top of the official Aeron C/C++ client.
 | `ct-bridge` | The settlement bridge: reads the ME journal (schema 4) from the ME archives and feeds every record to the core exactly once and in order, or halts. Stateless. |
 | `ct-journal-tail` | Read-only operator tool: prints ME journal records from an archive. |
 | `ct-genesis` | Operator tool: the genesis of an empty ME and core pair, one verb per phase, plus `status` and `verify`. |
-| `switch-behavior` | Operator CLI: `probe` (connect and print egress frames) and `send-config` (send a logged `EngineConfig` to match from a JSON file). |
 
 ## Layout
 
@@ -34,7 +33,7 @@ Ports and adapters. The domain is pure (no Aeron, no SBE, no I/O) and builds and
 infrastructure.
 
 ```
-domain/              switch decision table and EngineConfig validation
+domain/              EngineConfig validation
 domain/forwarder/    forwarder core: classification, send ring, resync machine, book ladder, tick emitter
 domain/bridge/       bridge core: cursor table, rotation, halt machine, staging, translation
 archive/             bridge archive side: frame admission gate, recording chain model, resume memo
@@ -42,8 +41,6 @@ archive/aeron/       Aeron C archive client sources (WITH_BRIDGE)
 client/              cluster client: async connect, follower redirect, leader-change follow, keepalive
 client/aeron/        Aeron transport for the client
 ports/               seams (header-only)
-adapters/aeron/      cluster session over the Aeron cpp_wrapper (switch-behavior)
-adapters/json/       strict EngineConfig JSON parser
 adapters/sbe/        SBE codegen wiring, codecs, Java-encoder goldens
 runtime/             process machinery of a C++ cluster process (supervisor, HTTP, log ring, idle, embedded driver)
 app/common/          what ct-forwarder and ct-bridge share beyond the runtime (the retired-settings table)
@@ -53,15 +50,12 @@ app/forwarder/       ct-forwarder
 app/bridge/          ct-bridge
 app/journal-tail/    ct-journal-tail
 app/genesis/         ct-genesis
-app/switch-behavior/ switch-behavior
-poc/                 the original single-file cluster client proof of concept (see poc/README.md)
-e2e/                 dockerized send-config proof against a config-mode match cluster
 third_party/doctest/ vendored test framework (MIT)
 ```
 
 ## Build and test
 
-Every pinned input is in `dependencies.lock` (Aeron 1.53.1, sbe-tool 1.40.1, agrona 2.5.0, the three wire
+Every pinned input is in `dependencies.lock` (Aeron 1.54.3, sbe-tool 1.40.1, agrona 2.5.0, the three wire
 schemas by commit and sha256). `scripts/fetch-deps.sh` downloads and verifies the jars and the Aeron
 tarball; `scripts/fetch-schemas.sh` extracts the schemas from core and match checkouts and verifies their
 sha256, so the checkouts must be at `money_schema_ref` and `match_schema_ref`. Configure re-verifies
@@ -74,9 +68,9 @@ new constant has to be mapped to its schema in `CMakeLists.txt`.
 
 | Configuration | Needs | Builds | CI |
 |---|---|---|---|
-| `-DWITH_AERON=OFF` (default) | cmake >= 3.16, a C++20 compiler | domain, ports, json adapter, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
+| `-DWITH_AERON=OFF` (default) | cmake >= 3.16, a C++20 compiler | domain, ports, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
 | `-DWITH_CODECS=ON` | cmake >= 3.21, java 21, the pinned jars and schemas | SBE codegen, EngineConfig codec, codec goldens | `ci.yml` job `codecs` |
-| `-DWITH_AERON=ON` | cmake >= 3.30 | adds Aeron client and `aeronmd` from the verified tarball, `ct-forwarder`, `switch-behavior`, `poc` | |
+| `-DWITH_AERON=ON` | cmake >= 3.30 | adds Aeron client and `aeronmd` from the verified tarball, `ct-forwarder`, `ct-genesis` | |
 | `-DWITH_AERON=ON -DWITH_BRIDGE=ON` | adds the pinned feed harness jar (`fetch-deps.sh --harness`) | adds the Aeron archive client, `ct-bridge`, `ct-journal-tail` | `aeron.yml`, `publish.yml` |
 
 ```bash
@@ -149,7 +143,7 @@ fails `find_package` by name. Binaries, test builds and the session stub are nev
 
 ### Archive follow library
 
-`archive/` is journal-neutral. `FollowSettings::profile` picks the journal: `ME_JOURNAL` (schema 4, the bridge's default) or `CORE_ORDER_JOURNAL` (schema 5, stream 4102 by setting, one 216-byte record per order event, head `journalSeq`, `epoch` and core log position).
+`archive/` is journal-neutral. `FollowSettings::profile` picks the journal: `ME_JOURNAL` (schema 4, the bridge's default) or `CORE_ORDER_JOURNAL` (schema 5, stream 4102 by setting, one 240-byte record (schema 5 v2) per order event, head `journalSeq`, `epoch` and core log position).
 
 - Settings take a key prefix: `parseArchiveSettings(lookup, scope, ArchiveSettingsKeys::withPrefix("<PREFIX>_", CORE_ORDER_JOURNAL))` reads `<PREFIX>_JOURNAL_ARCHIVES`, `_JOURNAL_CONTROL_STREAM`, `_JOURNAL_STREAM`, `_JOURNAL_CHANNEL`, `_REPLAY_STREAM`, `_LOCAL_HOST`, `_JOURNAL_MTU` and `_DRIVER_DIR`. The bridge keeps its `BRIDGE_` names.
 - An owner that stores its memo rows may hand them back with `ResumeMemo::seed()` after `onReport()`. A seed is checked against the next listing (key, extent, epoch, cursor) and is used only through the resume belt.
@@ -240,7 +234,7 @@ stops order dispatch.
 
 One resumable BRIDGE session on the core and one ME journal archive attached at a time (the configured
 archives in failover order). Every journal record is fed to the core exactly once and in order (money schema
-v10 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
+v11 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
 core's `lastAppliedJournalSeq` is the only cursor; nothing is written to disk.
 
 ```bash
@@ -307,13 +301,13 @@ ct-genesis <verb> genesis.json
 
 | Verb | Sends | Done when the clusters show |
 |---|---|---|
-| `me_genesis` | ME `EngineConfig` FRESH (ADMIN) | the ME epoch equals the input's `genesisId` |
+| `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1, 2, 3, then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 3 with the input's `genesisId`, gate OPEN |
+| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 11), then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (request cap, default 2048) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN |
-| `activate` | `CoreConfig` 4 (behaviour 4), then the activation record file | behaviour 4 and a record naming this `genesisId` |
+| `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 4) and a record naming this `genesisId` |
 | `status` | nothing | prints every phase, the last complete one and the next |
 | `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 4, the request cap, the gate OPEN, the record |
 
@@ -328,37 +322,33 @@ the phases before it, else `genesis state is not a prefix of the plan: <detail>`
 the middle of a phase is not a prefix: wipe both clusters and start again (before the gate OPEN nothing
 outside the clusters has seen it). A stop between two phases is a prefix: run the next verb.
 
+A genesis is run by members of a single build. Every phase verb except `verify_funded` reads `/health` on the
+node endpoint of every member of both clusters first (`GENESIS_CORE_NODE_ENDPOINTS`, `GENESIS_ME_NODE_ENDPOINTS`)
+and refuses, before it sends anything, unless every member of each cluster answers 200 and names the same known
+`build=`: `the members do not run one build: genesis refused: <every member and its build or problem>` (exit 3).
+
 Settings (environment): `GENESIS_DRIVER_MODE` (`embedded` or `external`, required), `AERON_DIR` (external)
 or `GENESIS_DRIVER_DIR` (embedded, with `GENESIS_INSTANCE_ID`, default 1), `GENESIS_CORE_INGRESS`,
-`GENESIS_ME_INGRESS`, `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIAL`,
+`GENESIS_ME_INGRESS`, `GENESIS_CORE_NODE_ENDPOINTS`, `GENESIS_ME_NODE_ENDPOINTS` (`id=host:port,...`, the members
+of the ingress lists), `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIAL`,
 `GENESIS_CORE_TOOL_CREDENTIAL` (fund), `GENESIS_ME_ADMIN_CREDENTIAL`, `GENESIS_ACTIVATION_RECORD` (all
 required); waits with defaults: `GENESIS_CONNECT_TIMEOUT_MS` 60000, `GENESIS_REPLY_TIMEOUT_MS` 30000,
 `GENESIS_ME_EPOCH_TIMEOUT_MS` 30000, `GENESIS_JOURNAL_ARM_TIMEOUT_MS` 30000, `GENESIS_GATE_OPEN_RETRIES` 600,
-`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_DRIVER_TIMEOUT_MS` 10000, `GENESIS_INGRESS_CHANNEL`
-`aeron:udp`. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
+`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
+10000, `GENESIS_INGRESS_CHANNEL` `aeron:udp`. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
 was sent, 64 usage, 78 configuration or input, 70 a fatal Aeron error.
-
-### switch-behavior
-
-```bash
-switch-behavior probe --ingress 0=10.0.1.1:9002,1=10.0.1.2:9002,2=10.0.1.3:9002 \
-    --response-channel 'aeron:udp?endpoint=10.0.0.9:19999' --frames 5
-switch-behavior send-config --ingress ... --response-channel ... --file e2e/demo-config.json
-```
-
-`switch-behavior --help` lists every option. `e2e/scripts/run-proof.sh` runs `send-config` end to end
-against a dockerized config-mode match cluster.
 
 ## Aeron patches
 
 The Aeron C tree is built from the pinned tarball plus the patches `dependencies.lock` lists under `aeron_patches`, each pinned by sha256. Configure applies them in order and refuses a patch that is missing, edited without a lock change, or no longer applies exactly. The applied list is printed (`Aeron patches:`) and compiled into `build_info::AERON_PATCHES`.
 
-`0001-elicit-setup-keeps-pending-setup-on-send-failure.patch` fixes the 1.53.1 C driver. When the status message that asks a source for a setup frame failed to send (for example EPERM from a local firewall rule, or an unreachable route while inbound traffic had already recovered), the driver ignored that session until a restart. With the patch it logs the error and asks again after the pending-setup timeout, as the Java driver does. `aeron_driver.elicit_setup_retry` proves it, and `aeron_driver.elicit_setup_retry_unpatched_control` proves the test fails without the patch. `aeronmd` and `libaeron_driver.so` ship together, since the fix is in the library.
+The list is empty for Aeron 1.54.3. The 1.53.1 C driver needed `0001-elicit-setup-keeps-pending-setup-on-send-failure.patch`: when the status message that asks a source for a setup frame failed to send (for example EPERM from a local firewall rule), the driver ignored that session until a restart. From 1.54.3 the driver registers the pending setup whatever the send returns and asks again after the pending-setup timeout, so the patch is gone. `aeron_driver.elicit_setup_retry` still runs on every Aeron build and fails a driver that loses the behaviour. `scripts/check-configure-gate.sh` proves the patch refusals on a probe patch it writes into a copy of the tree.
 
 ## Wire schema pins
 
-`dependencies.lock` pins money-schema v10 (core), order-schema v12 and ME journal schema 4 (match), and the
-ME journal golden fixtures in `archive/tests/fixtures/mejournal`. To take a newer schema, bump the
+`dependencies.lock` pins money-schema v11 (core), order-schema v13 and ME journal schema 4 v2 (match), and the
+ME journal golden fixtures in `archive/tests/fixtures/mejournal` (match's `MeJournalFixtureDump` output at
+`me_journal_fixture_source_commit`). To take a newer schema, bump the
 `*_ref`/`*_sha256` pins; the codec goldens then fail until `adapters/sbe/tests/golden/regen.sh` is re-run
 with engine jars built at the new commits (the script checks each jar's `Build-Sha`). A money-schema bump
 also moves the feed harness pin (`feed_harness_core_ref`, `feed_harness_url`, `feed_harness_sha256`,
@@ -368,7 +358,7 @@ also moves the feed harness pin (`feed_harness_core_ref`, `feed_harness_url`, `f
 
 ## Artifacts
 
-`publish.yml` builds on arm64 Linux, runs the tests, and publishes `switch-behavior`, `ct-forwarder`,
+`publish.yml` builds on arm64 Linux, runs the tests, and publishes `ct-forwarder`,
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,
 `driver-dev.properties`, `driver-prod.properties`, the idle overlays `driver-idle-busy_spin.properties`,
 `driver-idle-backoff.properties` and `driver-idle-sleep.properties`, and a `manifest.json` with per-file sha256 under

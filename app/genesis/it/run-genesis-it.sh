@@ -16,7 +16,8 @@
 #                   PARTIAL and NOT_A_PREFIX, fund refused `genesis state is not a prefix of the plan: ...` naming wipe and
 #                   redo; the RED of the prefix check (PREFIX_CHECK off must continue: `genesis continued from an unknown
 #                   state`)
-#   killed-core     ct_genesis_tc killed after CoreConfig 1: core_genesis PARTIAL, every later verb refused
+#   killed-core     ct_genesis_tc killed after the genesis CoreConfig (before the gate OPEN): core_genesis PARTIAL, every
+#                   later verb refused
 #   limits-red      the whole genesis with ct_genesis_tc LIMITS_STEP off: the cap read back must not be 2048 (`genesis
 #                   left the request cap unset`), the RED of the CoreLimitsSet step
 #   full-embedded   every phase with GENESIS_DRIVER_MODE=embedded, over the activation record the earlier topology left
@@ -83,6 +84,8 @@ node_port() { echo $(($1 + 100 * $2 + NODE_ENDPOINT_OFFSET)); }
 BRIDGE_PORT=34009
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
 ME_INGRESS="0=localhost:$((ME_BASE + 2)),1=localhost:$((ME_BASE + 102)),2=localhost:$((ME_BASE + 202))"
+CORE_NODES="0=localhost:$(node_port $CORE_BASE 0),1=localhost:$(node_port $CORE_BASE 1),2=localhost:$(node_port $CORE_BASE 2)"
+ME_NODES="0=localhost:$(node_port $ME_BASE 0),1=localhost:$(node_port $ME_BASE 1),2=localhost:$(node_port $ME_BASE 2)"
 JAVA_OPTS=(--add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED -Xms128m -Xmx384m -XX:+UseZGC)
 NODE_ENV=(TRANSPORT_IDLE_MODE=backoff TRANSPORT_DRIVER_THREADING=shared TRANSPORT_TERM_LENGTH=4m
     TRANSPORT_LOG_TERM_LENGTH=16m TRANSPORT_SNAPSHOT_TERM_LENGTH=8m)
@@ -191,6 +194,7 @@ PY
 MODE=external
 tool_env() { # the environment of one ct-genesis call
     local env=(PATH="$PATH" GENESIS_CORE_INGRESS="$CORE_INGRESS" GENESIS_ME_INGRESS="$ME_INGRESS"
+        GENESIS_CORE_NODE_ENDPOINTS="$CORE_NODES" GENESIS_ME_NODE_ENDPOINTS="$ME_NODES"
         GENESIS_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" GENESIS_CORE_ADMIN_CREDENTIAL="1:ADMIN:$(hex 11)"
         GENESIS_CORE_TOOL_CREDENTIAL="2:TOOL:$(hex 22)" GENESIS_ME_ADMIN_CREDENTIAL="4:ADMIN:$(hex 44)"
         GENESIS_ACTIVATION_RECORD="$RECORD" GENESIS_DRIVER_TIMEOUT_MS=10000)
@@ -240,7 +244,7 @@ full_genesis() { # label -> result lines
     g "$TOOL" verify
     if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
     g "$TOOL" status
-    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 4 behaviour 4 genesisId $GENESIS_ID, gate OPEN" ||
+    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 4 genesisId $GENESIS_ID, gate OPEN" ||
         ! has "activation record: present, genesis $GENESIS_ID"; then
         result "$label" fail "status after activate: $(grep -E 'state:|limits:|config:|activation' <<< "$OUT" | tr '\n' ';')"; return 1
     fi
@@ -316,12 +320,12 @@ run_topology() {
         g CT_GENESIS_TC_EXIT_AFTER_SENDS=6 "$TC" core_genesis
         [ $RC -eq 137 ] || { result killed-core fail "the killed core_genesis exited $RC"; return; }
         g "$TOOL" status
-        if ! grep -qE '^  core_genesis +PARTIAL +CoreConfig 1 of 3 recorded' <<< "$OUT" || ! has "state: NOT_A_PREFIX"; then
+        if ! grep -qE '^  core_genesis +PARTIAL +CoreConfig 1 recorded, the global gate is SUSPENDED' <<< "$OUT" || ! has "state: NOT_A_PREFIX"; then
             result killed-core fail "status: $(grep -E 'core_genesis|state:' <<< "$OUT" | tr '\n' ';')"; return
         fi
         local refused=0
         for v in core_genesis configure_risk fund verify_funded activate; do g "$TOOL" "$v"; [ $RC -eq 3 ] && refused=$((refused + 1)); done
-        [ $refused -eq 5 ] && result killed-core ok "core_genesis PARTIAL (CoreConfig 1 of 3), NOT_A_PREFIX, 5 of 5 later verbs refused" \
+        [ $refused -eq 5 ] && result killed-core ok "core_genesis PARTIAL (CoreConfig 1 at behaviour 4, the gate SUSPENDED), NOT_A_PREFIX, 5 of 5 later verbs refused" \
             || result killed-core fail "$refused of 5 verbs refused" ;;
     limits-red)
         MODE=external

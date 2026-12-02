@@ -9,7 +9,7 @@
 # adds the Aeron tree, the cluster-protocol codecs and everything that links Aeron.
 
 if(WITH_AERON AND CMAKE_VERSION VERSION_LESS 3.30)
-    message(FATAL_ERROR "WITH_AERON=ON needs cmake >= 3.30 (Aeron 1.53.1's floor), have ${CMAKE_VERSION}")
+    message(FATAL_ERROR "WITH_AERON=ON needs cmake >= 3.30 (Aeron 1.54.3's floor), have ${CMAKE_VERSION}")
 endif()
 if(CMAKE_VERSION VERSION_LESS 3.21)
     message(FATAL_ERROR "WITH_CODECS=ON needs cmake >= 3.21 (file(COPY_FILE)), have ${CMAKE_VERSION}")
@@ -219,7 +219,7 @@ endfunction()
 ct_check_schema(MONEY_SCHEMA "${MONEY_SCHEMA}" money CT_MONEY)
 ct_check_schema(MATCH_SCHEMA "${MATCH_SCHEMA}" match CT_MATCH)
 ct_check_schema(ME_JOURNAL_SCHEMA "${ME_JOURNAL_SCHEMA}" me_journal CT_JOURNAL)
-# The ME journal is a fixed on-disk contract (schemaId 4 v1), not a moving wire: its bytes are
+# The ME journal is a fixed on-disk contract (schemaId 4 v2), not a moving wire: its bytes are
 # pinned exactly, unlike the two engine wires above which pass on structure.
 string(JSON CT_LOCK_JOURNAL_SHA GET "${CT_DEPENDENCY_LOCK}" me_journal_schema_sha256)
 if(NOT CT_JOURNAL_SHA256 STREQUAL CT_LOCK_JOURNAL_SHA)
@@ -227,10 +227,10 @@ if(NOT CT_JOURNAL_SHA256 STREQUAL CT_LOCK_JOURNAL_SHA)
         "dependencies.lock pins ${CT_LOCK_JOURNAL_SHA}")
 endif()
 
-# The bridge reads the ME journal and writes the core money wire, and the
-# core gate is exact (the pinned version only). Under WITH_BRIDGE both schemas are pinned by EXACT sha256 and exact
-# root version, unlike the structural floor above: a later money file would pass a floor and be refused
-# by the exact core gate at run time (C++ twin).
+# The bridge reads the ME journal and writes the core money wire, and it speaks exactly the pinned money version
+# (ForwarderCodec.h / BridgeCodec.h MONEY_VERSION: a clean genesis leaves no frame of an older version on any log).
+# Under WITH_BRIDGE both schemas are pinned by EXACT sha256 and exact root version, unlike the structural floor
+# above: a later money file would pass a floor and be refused by the bridge's exact version check at run time.
 if(WITH_BRIDGE)
     string(JSON CT_LOCK_MONEY_SHA GET "${CT_DEPENDENCY_LOCK}" money_schema_sha256)
     if(NOT CT_MONEY_SHA256 STREQUAL CT_LOCK_MONEY_SHA)

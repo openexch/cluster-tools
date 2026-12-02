@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     const std::map<std::string, std::string> env = {
         { "CONSUMER_JOURNAL_ARCHIVES", "10.0.0.1:8010" }, { "CONSUMER_JOURNAL_CONTROL_STREAM", "10" },
         { "CONSUMER_JOURNAL_STREAM", "4102" }, { "CONSUMER_JOURNAL_CHANNEL", "aeron:ipc" },
-        { "CONSUMER_REPLAY_STREAM", "4103" }, { "CONSUMER_LOCAL_HOST", "10.0.0.9" }, { "CONSUMER_JOURNAL_MTU", "256" },
+        { "CONSUMER_REPLAY_STREAM", "4103" }, { "CONSUMER_LOCAL_HOST", "10.0.0.9" }, { "CONSUMER_JOURNAL_MTU", "288" },
     };
     const auto parsed = ar::parseArchiveSettings(
         [&](const std::string &k) -> std::optional<std::string> {

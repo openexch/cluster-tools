@@ -1,6 +1,6 @@
 #!/bin/bash
 # Real-cluster integration run for the C++ cluster client. Starts, on this host:
-#   - the C media driver built from the verified Aeron 1.53.1 tree (the client's driver),
+#   - the C media driver built from the verified Aeron 1.54.3 tree (the client's driver),
 #   - a 3-node core cluster (core-cluster.jar, production Main, real authenticator
 #     with the core TestAuth key table),
 #   - a 1-node match ME cluster (match-cluster.jar, production Main, no authenticator),

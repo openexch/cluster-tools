@@ -6,6 +6,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisSettings.h"
@@ -26,7 +27,7 @@ namespace cluster_tools { namespace app { namespace genesis {
 
 inline constexpr int EXIT_OK = 0;
 inline constexpr int EXIT_FAILED = 1;  // a phase ran and did not complete, a read failed, or verify found it not done
-inline constexpr int EXIT_REFUSED = 3; // refused before anything was sent (not empty, not the exact prefix)
+inline constexpr int EXIT_REFUSED = 3; // refused before anything was sent (not empty, not the exact prefix, mixed builds)
 
 class Link
 {
@@ -83,6 +84,10 @@ struct RunnerOptions
     bool emptinessCheck = true;
     bool prefixCheck = true;
     bool limitsStep = true;
+    bool buildCheck = true;
+    // The build of every member of both clusters (MemberHealth.h readMemberBuilds in the binary). Read by every phase
+    // verb except verify_funded before it sends anything; unset, the verb refuses (it cannot prove one build).
+    std::function<std::vector<MemberBuild>()> memberBuilds;
     // Called after every command offered (ct_genesis_tc: exit after n). Never set in production.
     std::function<void()> afterSend;
     std::function<std::int64_t()> clockMs; // the activation record's time; default system clock

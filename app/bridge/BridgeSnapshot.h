@@ -95,20 +95,21 @@ struct LatencyHistogram
     }
 };
 
-// O3: a cross-host sample (the ME leader's epoch-ms trade timestamp vs this host's clock at offer return). Negative
-// or more than 1 h is garbage: counted as a clock anomaly and never recorded (cpp O3; the Java rule).
-inline constexpr std::int64_t MAX_FORWARD_LATENCY_MS = 3'600'000;
-inline bool recordForwardLatency(LatencyHistogram &h, std::uint64_t &anomalies, std::int64_t offerAtEpochMs,
-    std::int64_t tradeTimestampMs) noexcept
+// O3: a cross-host sample (the ME leader's trade time vs this host's clock at offer return), both in epoch
+// microseconds. Negative or more than 1 h is garbage: counted as a clock anomaly and never recorded (cpp O3; the Java
+// rule). The histogram keeps its base unit (bridge_forward_latency_ms): the sample is converted at the record.
+inline constexpr std::int64_t MAX_FORWARD_LATENCY_US = 3'600'000'000LL;
+inline bool recordForwardLatency(LatencyHistogram &h, std::uint64_t &anomalies, std::int64_t offerAtEpochUs,
+    std::int64_t tradeTimeUs) noexcept
 {
-    const std::int64_t latency = offerAtEpochMs - tradeTimestampMs;
-    if ((latency < 0 || latency > MAX_FORWARD_LATENCY_MS || tradeTimestampMs <= 0) &&
+    const std::int64_t latencyUs = offerAtEpochUs - tradeTimeUs;
+    if ((latencyUs < 0 || latencyUs > MAX_FORWARD_LATENCY_US || tradeTimeUs <= 0) &&
         !app_seams::disabled(app_seams::Rule::LATENCY_RECORDS_GARBAGE))
     {
         anomalies++;
         return false;
     }
-    h.record(latency);
+    h.record(latencyUs / 1000);
     return true;
 }
 

@@ -11,9 +11,9 @@
 // ForwarderCodec - the forwarder's wire. The only forwarder translation unit
 // that includes generated SBE headers; this header pulls in none.
 //
-// Core side (money-schema id 2, header version exactly 10): decode 104 MeDispatch, 105 MeDispatchBatch,
+// Core side (money-schema id 2, header version exactly 11): decode 104 MeDispatch, 105 MeDispatchBatch,
 // 108 PendingDispatchEnd, 109 AdmissionState, 101 OrderReject; encode 65 RequestPendingDispatch.
-// ME side (order-schema id 1, header version exactly 12): encode 9 DurableOrderCommand and 10
+// ME side (order-schema id 1, header version exactly 13): encode 9 DurableOrderCommand and 10
 // ReleaseCommandIds; decode 21 ClusterHeartbeat (meEpoch).
 // Decode 22 BookSnapshot, 25 BookDelta and 26 TradeExecutionBatch (the book egress) by raw
 // little-endian reads at static_assert-ed offsets, with the malformed rules (the rule itself lives
@@ -35,9 +35,9 @@ using domain::forwarder::PendingRequest;
 using domain::forwarder::ReleaseEntry;
 
 inline constexpr std::uint16_t MONEY_SCHEMA_ID = 2;
-inline constexpr std::uint16_t MONEY_VERSION = 10;
+inline constexpr std::uint16_t MONEY_VERSION = 11;
 inline constexpr std::uint16_t MATCH_SCHEMA_ID = 1;
-inline constexpr std::uint16_t MATCH_VERSION = 12;
+inline constexpr std::uint16_t MATCH_VERSION = 13;
 
 inline constexpr std::uint16_t T_REQUEST_PENDING_DISPATCH = 65;
 inline constexpr std::uint16_t T_REGISTER_SESSION = 80;
@@ -85,7 +85,7 @@ struct Header
 // False if the frame is shorter than a message header.
 bool readHeader(const std::uint8_t *frame, std::size_t length, Header &header) noexcept;
 
-// ---- core frames (the caller already checked schemaId 2 and version 10)
+// ---- core frames (the caller already checked schemaId 2 and version 11)
 // A dispatchSeq below 1 makes the frame malformed (the core mints from 1, so only a corrupt core can send
 // one; it cannot be ordered, so nothing of the frame is delivered). *seqBelowOne (optional) says that was the reason.
 bool decodeDispatch(const std::uint8_t *frame, std::size_t length, const Header &header, Dispatch &out,
@@ -127,15 +127,15 @@ bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, const Head
 std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity, const PendingRequest &request) noexcept;
 
 // ---- ME frames
-// 21: false if not a heartbeat or the acting block has no meEpoch (version already checked = 12).
+// 21: false if not a heartbeat or the acting block has no meEpoch (version already checked = 13).
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept;
-// 9 (v12, block 80): returns the frame length (88), 0 if out is too small.
+// 9 (v13, block 80): returns the frame length (88), 0 if out is too small.
 std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &command) noexcept;
-// 10 (v12): root releaseSeq, group of n entries; 0 if out is too small or n == 0.
+// 10 (v13): root releaseSeq, group of n entries; 0 if out is too small or n == 0.
 std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std::int64_t releaseSeq,
     const ReleaseEntry *entries, std::uint32_t n) noexcept;
 
-// ---- the ME book egress (order schema, header version exactly 12 already checked by the caller)
+// ---- the ME book egress (order schema, header version exactly 13 already checked by the caller)
 // 22 / 25 / 26 by raw reads. Return true = well formed (out.malformed == NONE). False = malformed (out.malformed names
 // the first rule broken) or the frame is not that template (Malformed::TEMPLATE); out.marketReadable /
 // out.marketId say whether the market could still be read (a malformed 22 / 25 of a market in 1..5 breaks that ladder).
@@ -146,7 +146,7 @@ bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header
 // 26: the highest tradeId with its price; a malformed batch is dropped whole (nothing of it is used).
 bool decodeTradeBatch(const std::uint8_t *frame, std::size_t length, const Header &header, TradeFrame &out) noexcept;
 
-// ---- money 60 MarketTick (header version 10). Returns the frame length (60), 0 if out is too small.
+// ---- money 60 MarketTick (header version 11). Returns the frame length (60), 0 if out is too small.
 std::size_t encodeMarketTick(std::uint8_t *out, std::size_t capacity, const MarketTick &tick) noexcept;
 
 }}}

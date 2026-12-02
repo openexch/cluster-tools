@@ -16,6 +16,7 @@ enum class Rule : unsigned
     EMPTINESS_CHECK, // me_genesis runs on a cluster that is not empty
     PREFIX_CHECK,    // a phase verb runs on any state (no exact-prefix rule)
     LIMITS_STEP,     // configure_risk does not send CoreLimitsSet (and does not judge the limits record)
+    BUILD_CHECK,     // a phase verb runs whatever builds the members report
     COUNT
 };
 

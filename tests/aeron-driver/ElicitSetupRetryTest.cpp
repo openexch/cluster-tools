@@ -7,10 +7,10 @@
 //       as a connected Aeron publication does. The driver's first setup-eliciting SM fails in its send path with EPERM
 //       (an outgoing UDP interceptor, the seam: the shape a local firewall DROP gives). The session must be back in the
 //       initial state within the pending-setup timeout, the next heartbeat must elicit a setup again, and the image
-//       must form. The failed send must be in the driver's error log. Without the patch (the RED control,
-//       ct_aeron_driver_unpatched_tests: the dispatcher compiled from the pristine tarball file) the driver returns
-//       before it registers the pending setup, the session stays PENDING_SETUP_FRAME, no SM is sent again and no image
-//       forms: "no image formed".
+//       must form. The failed send must be in the driver's error log. The 1.53.1 C driver returned before it
+//       registered the pending setup (this repository patched it); from 1.54.3 the dispatcher registers it whatever the
+//       send returns. A driver without the behaviour leaves the session in PENDING_SETUP_FRAME, sends no SM again and
+//       no image forms: "no image formed".
 //
 // Settings (environment, each with a default; a malformed value fails the test, it is never replaced by the default):
 //   CT_ELICIT_TEST_HEARTBEAT_MS     100    the fake source's heartbeat interval (an Aeron publication's is 100 ms)

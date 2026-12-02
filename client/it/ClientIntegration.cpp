@@ -213,13 +213,13 @@ struct Session
             if (21 == templateId)
             {
                 meHeartbeats++;
-                // v12: meEpoch appended, block 9 -> 17. Decode with the frame's OWN blockLength and
+                // meEpoch (block 17). Decode with the frame's OWN blockLength and
                 // version through the generated codec (never a compiled-in length).
                 heartbeatBlock = blockLength;
                 heartbeatVersion = version;
                 me::ClusterHeartbeat hb(const_cast<char *>(reinterpret_cast<const char *>(m.payload)),
                     me::MessageHeader::encodedLength(), m.length, blockLength, version);
-                heartbeatTimestamp = hb.timestamp();
+                heartbeatSentAtUs = hb.sentAtUs();
                 heartbeatHasEpoch = hb.meEpochInActingVersion();
                 if (heartbeatHasEpoch)
                 {
@@ -241,7 +241,7 @@ struct Session
     std::uint16_t admissionVersion = 0;
     std::uint16_t heartbeatBlock = 0;
     std::uint16_t heartbeatVersion = 0;
-    std::int64_t heartbeatTimestamp = 0;
+    std::int64_t heartbeatSentAtUs = 0;
     bool heartbeatHasEpoch = false;
     std::int64_t heartbeatEpoch = 0;
 };
@@ -329,9 +329,9 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             nameOf(ok.registrar->state()) + ")");
         runUntil({ &ok }, [&] { return ok.admissionStates > 0; }, 5'000);
         check(ok.admissionStates > 0, "ORIGIN AdmissionState after registration");
-        check(ok.admissionVersion == 10 && ok.admissionBlock == 27 &&
+        check(ok.admissionVersion == 11 && ok.admissionBlock == 27 &&
                 ok.admissionBlock == money::AdmissionState::sbeBlockLength(),
-            "AdmissionState arrives at money v10, block 27 (got v" + std::to_string(ok.admissionVersion) +
+            "AdmissionState arrives at money v11, block 27 (got v" + std::to_string(ok.admissionVersion) +
             " block " + std::to_string(ok.admissionBlock) + ")");
         printCounters("auth", ok.client);
         std::printf("  redirects on connect: %llu (leader %d)\n",
@@ -418,8 +418,8 @@ int scenarioTwoClusters(const std::string &dir, const std::string &aeIngress, co
         engine.client.lastDetail() + ")");
     check(engine.meHeartbeats > 0, "ME egress flows on the same aeron client: " + std::to_string(engine.meFrames) +
         " ME frames, " + std::to_string(engine.meHeartbeats) + " ClusterHeartbeat");
-    check(engine.heartbeatVersion == 12 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
-        "ClusterHeartbeat arrives at order-schema v12, block 17, and decodes meEpoch (got v" +
+    check(engine.heartbeatVersion == 13 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
+        "ClusterHeartbeat arrives at order-schema v13, block 17, and decodes meEpoch (got v" +
         std::to_string(engine.heartbeatVersion) + " block " + std::to_string(engine.heartbeatBlock) + ")");
     // Both alive for 12 s: past the session timeout on both clusters.
     runUntil({ &core, &engine }, [&] { return false; }, 12'000);

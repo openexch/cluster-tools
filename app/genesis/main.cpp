@@ -11,7 +11,8 @@
 // GenesisState.h.
 //
 // Exit: 0 done; 1 the phase ran and did not complete, a read failed, or verify found it not done; 3 refused before
-// anything was sent (the cluster is not empty, or the state is not the exact prefix of the verb); 64 usage; 78 a
+// anything was sent (the cluster is not empty, the state is not the exact prefix of the verb, or the members of a
+// cluster do not all report one build on their node endpoint); 64 usage; 78 a
 // configuration or input problem (all listed in one pass); 70 a fatal Aeron error or a dead media driver.
 #include <signal.h>
 
@@ -33,6 +34,7 @@
 #include "genesis/GenesisRunner.h"
 #include "genesis/GenesisSeams.h"
 #include "genesis/GenesisSettings.h"
+#include "genesis/MemberHealth.h"
 
 #ifndef CT_BUILD_SOURCE_SHA
 #define CT_BUILD_SOURCE_SHA "unknown"
@@ -209,6 +211,13 @@ int main(int argc, char **argv)
         options.emptinessCheck = !gn::seams::disabled(gn::seams::Rule::EMPTINESS_CHECK);
         options.prefixCheck = !gn::seams::disabled(gn::seams::Rule::PREFIX_CHECK);
         options.limitsStep = !gn::seams::disabled(gn::seams::Rule::LIMITS_STEP);
+        options.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
+        options.memberBuilds = [&s] {
+            std::vector<gn::MemberBuild> all = gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
+            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs);
+            all.insert(all.end(), me.begin(), me.end());
+            return all;
+        };
         if (const std::int64_t n = gn::seams::exitAfterSends(); n > 0)
         {
             auto sent = std::make_shared<std::int64_t>(0);

@@ -3,7 +3,7 @@ project(cluster_tools LANGUAGES C CXX)
 
 # C++20 for every runtime component (AGENTS.md); the domain-only build keeps the low
 # cmake floor so the fast CI job runs on any runner, the Aeron build needs >= 3.30
-# (Aeron 1.53.1's own floor) and checks it below.
+# (Aeron 1.54.3's own floor) and checks it below.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -110,7 +110,6 @@ message(STATUS "source_sha (/health.build): ${CT_SOURCE_SHA_EFFECTIVE}")
 add_subdirectory(domain)
 add_subdirectory(domain/forwarder) # The forwarder's pure core (every configuration)
 add_subdirectory(ports)
-add_subdirectory(adapters/json)   # no transport dependency - builds and tests everywhere
 add_subdirectory(client)          # the pure parts build everywhere; the transport parts need WITH_AERON
 add_subdirectory(archive)         # pure archive core everywhere; archive/aeron with WITH_BRIDGE
 add_subdirectory(domain/bridge)   # The bridge domain (pure, every configuration; needs ct_archive_core)
@@ -175,9 +174,6 @@ endif()
 
 if(WITH_AERON)
     add_subdirectory(client/aeron)
-    add_subdirectory(adapters/aeron)
-    add_subdirectory(app/switch-behavior)
-    add_subdirectory(poc)
 endif()
 add_subdirectory(runtime)       # The process machinery of a C++ cluster process (pure; ConductorWatch and the embedded driver with WITH_AERON)
 add_subdirectory(app/common)    # What ct-forwarder and ct-bridge share beyond the runtime (the retired-settings table)
@@ -195,7 +191,7 @@ add_subdirectory(app/genesis) # ct_genesis_pure everywhere; the runner WITH_CODE
 # component; and the session stub, a test-only program on the exported client (never installed or published).
 include(cmake/Package.cmake)
 if(WITH_AERON AND CT_BUILD_MEDIA_DRIVER AND BUILD_TESTING)
-    add_subdirectory(tests/aeron-driver) # The patched Aeron C media driver (dependencies.lock aeron_patches) and its RED control
+    add_subdirectory(tests/aeron-driver) # The Aeron C media driver as built here: aeron_driver.elicit_setup_retry
 endif()
 if(CT_SESSION_STUB)
     add_subdirectory(app/session-stub)

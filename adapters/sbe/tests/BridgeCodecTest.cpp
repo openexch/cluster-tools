@@ -384,8 +384,10 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     const Bytes trade = readFile(std::string(CT_MEJOURNAL_FIXTURE_DIR) + "/java-trade.bin");
     namespace jr = com::match::infrastructure::mejournal::generated;
     jr::Trade d;
-    d.wrapForDecode(reinterpret_cast<char *>(const_cast<std::uint8_t *>(trade.data())), 8, jr::Trade::sbeBlockLength(), 1,
+    d.wrapForDecode(reinterpret_cast<char *>(const_cast<std::uint8_t *>(trade.data())), 8, jr::Trade::sbeBlockLength(), 2,
         trade.size());
+    // the 61 carries the ME time verbatim (money v11 meTimestampUs); the visitor hands it back
+    const std::int64_t meTimeUs = d.clusterTimeUs();
     BridgeCodec codec;
     std::uint8_t out[8192];
     const std::size_t n61 = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out));
@@ -394,7 +396,7 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     CHECK(1 == BridgeCodec::visitTrades(out, n61, &onTrade, &v));
     REQUIRE(v.trades.size() == 1);
     CHECK(v.trades[0].first == d.tradeId());
-    CHECK(v.trades[0].second == d.timestamp());
+    CHECK(v.trades[0].second == meTimeUs);
     // a cap-64 62
     std::vector<StagedTrade> staged(64);
     for (std::size_t i = 0; i < staged.size(); ++i)
@@ -406,7 +408,7 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     REQUIRE(n62 > 0);
     Visited b;
     CHECK(64 == BridgeCodec::visitTrades(out, n62, &onTrade, &b));
-    CHECK(b.trades.back().second == d.timestamp());
+    CHECK(b.trades.back().second == meTimeUs);
     // any other frame: nothing visited
     const std::size_t nq = codec.encodeQuery(1, out, sizeof(out));
     CHECK(0 == BridgeCodec::visitTrades(out, nq, &onTrade, &b));

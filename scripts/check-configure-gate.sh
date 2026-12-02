@@ -57,6 +57,16 @@ copy_tree() { # dest
 MONEY_V=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["money_schema_min_version"])' "$HERE/dependencies.lock")
 MONEY_PREV=$((MONEY_V - 1))
 MONEY_NEXT=$((MONEY_V + 1))
+# the order schema's floor and the ME journal's exact version, the same way
+MATCH_V=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["match_schema_min_version"])' "$HERE/dependencies.lock")
+MATCH_PREV=$((MATCH_V - 1))
+JOURNAL_V=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["me_journal_schema_min_version"])' "$HERE/dependencies.lock")
+JOURNAL_NEXT=$((JOURNAL_V + 1))
+for pinned in "$MATCH:$MATCH_V" "$JOURNAL:$JOURNAL_V"; do
+    if ! grep -q "^[[:space:]]*version=\"${pinned##*:}\"" "${pinned%:*}"; then
+        fail "schema ${pinned%:*} does not carry the root version=\"${pinned##*:}\" the lock pins"
+    fi
+done
 if ! grep -q "^[[:space:]]*version=\"$MONEY_V\"" "$MONEY"; then
     fail "money schema $MONEY does not carry the root version=\"$MONEY_V\" the lock pins"
 fi
@@ -72,25 +82,54 @@ tar -czf "$WORK/aeron-tampered.tar.gz" -C "$WORK/tamper" "$(basename "$TOP")"
 expect_refused tampered-tarball "has sha256" -DAERON_TARBALL="$WORK/aeron-tampered.tar.gz" \
     -DSBE_CLASSPATH="$SBE_CP" -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$MATCH"
 
-# 1b. The Aeron patches (dependencies.lock aeron_patches): a patch edited without a lock change, a missing patch, and a
-# patch that no longer applies to the pinned tree (its lock sha256 updated, so only the apply check can refuse it).
-PATCH_REL=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["aeron_patches"][0]["path"])' "$HERE/dependencies.lock")
-copy_tree "$WORK/src-patch-sha"
+# 1b. The Aeron patch gate (dependencies.lock aeron_patches): a patch edited without a lock change, a missing patch, and a
+# patch that no longer applies to the pinned tree (its lock sha256 updated, so only the apply check can refuse it), then
+# the positive control (a patch that applies is applied). The pinned Aeron needs no patch today, so the cases run on a
+# probe patch written here into a copy of this tree: one comment line added to a C source of the pinned tarball.
+PATCH_REL=third_party/aeron-patches/9999-gate-probe.patch
+PROBE_FILE=aeron-client/src/main/c/aeron_client_conductor.c
+make_probe_tree() { # dest: a copy of this tree whose lock names the probe patch
+    copy_tree "$1"
+    mkdir -p "$1/$(dirname "$PATCH_REL")"
+    python3 -I - "$1" "$PATCH_REL" "$TOP/$PROBE_FILE" "$PROBE_FILE" <<'PY'
+import hashlib, json, sys
+root, rel, src, path = sys.argv[1:5]
+lines = open(src).read().split("\n")[:3]
+# the added line sits between context lines: a hunk without trailing context is anchored at the end of the file
+patch = (f"--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,4 @@\n {lines[0]}\n {lines[1]}\n+/* configure gate probe */\n"
+         f" {lines[2]}\n")
+open(f"{root}/{rel}", "w").write(patch)
+lock_path = f"{root}/dependencies.lock"
+lock = json.load(open(lock_path))
+assert lock["aeron_patches"] == [], "the probe expects a lock without patches"
+text = open(lock_path).read()
+entry = json.dumps({"path": rel, "sha256": hashlib.sha256(patch.encode()).hexdigest()})
+assert text.count('"aeron_patches": []') == 1
+open(lock_path, "w").write(text.replace('"aeron_patches": []', f'"aeron_patches": [{entry}]'))
+PY
+}
+# the probe patch is written against the PRISTINE tarball (the tamper case above appended to the same file's end only)
+mkdir -p "$WORK/pristine"
+tar -xzf "$TARBALL" -C "$WORK/pristine"
+TOP_TAMPERED=$TOP
+TOP=$(find "$WORK/pristine" -mindepth 1 -maxdepth 1 -type d | head -1)
+make_probe_tree "$WORK/src-patch-sha"
 printf '\n' >> "$WORK/src-patch-sha/$PATCH_REL"
 expect_refused_in "$WORK/src-patch-sha" patch-sha-differs "Aeron patch $PATCH_REL has sha256" "${GOOD[@]}"
 rm -rf "$WORK/src-patch-sha"
-copy_tree "$WORK/src-patch-missing"
+make_probe_tree "$WORK/src-patch-missing"
 rm "$WORK/src-patch-missing/$PATCH_REL"
 expect_refused_in "$WORK/src-patch-missing" patch-missing "aeron_patches) is missing" "${GOOD[@]}"
 rm -rf "$WORK/src-patch-missing"
-copy_tree "$WORK/src-patch-stale"
+make_probe_tree "$WORK/src-patch-stale"
 python3 -I - "$WORK/src-patch-stale" "$PATCH_REL" <<'PY'
 import hashlib, json, sys
 root, rel = sys.argv[1], sys.argv[2]
 patch = open(f"{root}/{rel}").read()
-needle = "\n         AERON_STATUS_MESSAGE_HEADER_SEND_SETUP_FLAG) < 0)\n"  # a context line of the hunk
-assert patch.count(needle) == 1
-patch = patch.replace(needle, "\n         AERON_STATUS_MESSAGE_HEADER_SEND_SETUP_FLAG) <= 0)\n")
+lines = patch.split("\n")
+assert lines[3].startswith(" ")
+lines[3] = " " + lines[3][1:] + " /* a context line the tree does not have */"
+patch = "\n".join(lines)
 open(f"{root}/{rel}", "w").write(patch)
 lock_path = f"{root}/dependencies.lock"
 lock = open(lock_path).read()
@@ -99,8 +138,19 @@ open(lock_path, "w").write(lock.replace(old, hashlib.sha256(patch.encode()).hexd
 PY
 expect_refused_in "$WORK/src-patch-stale" patch-does-not-apply "does not apply to the Aeron" "${GOOD[@]}"
 rm -rf "$WORK/src-patch-stale"
+make_probe_tree "$WORK/src-patch-good"
+if "$CMAKE" -S "$WORK/src-patch-good" -B "$WORK/build-patch-good" -DWITH_AERON=ON -DCT_BUILD_MEDIA_DRIVER=ON "${GOOD[@]}" \
+    > "$WORK/patch-good.log" 2>&1 && grep -q "Aeron patch applied: .*9999-gate-probe.patch" "$WORK/patch-good.log" \
+    && grep -q "configure gate probe" "$WORK"/build-patch-good/_deps/aeron/*/"$PROBE_FILE"; then
+    pass "a patch that applies is applied and is in the extracted tree"
+else
+    fail "the probe patch was not applied:"
+    grep -A3 'CMake Error' "$WORK/patch-good.log" | head -8
+fi
+rm -rf "$WORK/src-patch-good" "$WORK/build-patch-good"
+TOP=$TOP_TAMPERED
 
-# 2. A source tree as input (the tampered one, version.txt says 1.53.1): not accepted at all.
+# 2. A source tree as input (the tampered one, version.txt intact): not accepted at all.
 expect_refused aeron-tree-input "AERON_SRC is not an input" -DAERON_SRC="$TOP" "${GOOD[@]}"
 
 # 3. No tarball.
@@ -119,13 +169,13 @@ expect_refused retired-it-jar "the cache variable CT_IT_ASSETS_JAR is retired; i
     "${GOOD[@]}" -DCT_IT_ASSETS_JAR="$MONEY"
 
 # 5-7. Schemas: missing, below the floor, required template removed. The negatives the
-# pin rules name: the v11 order schema, the previous money-schema version, an ME journal whose hash differs,
+# pin rules name: the order schema one below its floor, the previous money-schema version, an ME journal whose hash differs,
 # a v12 order schema whose template 9 lost timeInForce.
 SCHEMAS=(-DAERON_TARBALL="$TARBALL" -DSBE_CLASSPATH="$SBE_CP")
 expect_refused no-money-schema "is required" "${SCHEMAS[@]}" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$JOURNAL"
-sed '0,/version="12"/s//version="11"/' "$MATCH" > "$WORK/order-v11.xml"
-expect_refused match-v11-below-floor "below the floor" "${SCHEMAS[@]}" \
-    -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$WORK/order-v11.xml" -DME_JOURNAL_SCHEMA="$JOURNAL"
+sed "0,/version=\"$MATCH_V\"/s//version=\"$MATCH_PREV\"/" "$MATCH" > "$WORK/order-prev.xml"
+expect_refused match-prev-below-floor "below the floor" "${SCHEMAS[@]}" \
+    -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$WORK/order-prev.xml" -DME_JOURNAL_SCHEMA="$JOURNAL"
 sed "0,/version=\"$MONEY_V\"/s//version=\"$MONEY_PREV\"/" "$MONEY" > "$WORK/money-prev.xml"
 expect_refused money-prev-below-floor "below the floor" "${SCHEMAS[@]}" \
     -DMONEY_SCHEMA="$WORK/money-prev.xml" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$JOURNAL"
@@ -152,7 +202,7 @@ open(sys.argv[2], 'w').write(xml.replace(body, body.replace('name="timeInForce"'
 PY
 expect_refused match-no-timeInForce "has no timeInForce" "${SCHEMAS[@]}" \
     -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$WORK/order-no-tif.xml" -DME_JOURNAL_SCHEMA="$JOURNAL"
-sed '0,/version="1"/s//version="1" /' "$JOURNAL" > "$WORK/journal-edited.xml"
+sed "0,/version=\"$JOURNAL_V\"/s//version=\"$JOURNAL_V\" /" "$JOURNAL" > "$WORK/journal-edited.xml"
 expect_refused journal-hash-differs "dependencies.lock pins" "${SCHEMAS[@]}" \
     -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$WORK/journal-edited.xml"
 expect_refused no-journal-schema "is required" "${SCHEMAS[@]}" -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$MATCH"
@@ -183,9 +233,9 @@ expect_refused bridge-money-hash-differs "the bridge needs the exact core wire" 
 sed "0,/version=\"$MONEY_V\"/s//version=\"$MONEY_NEXT\"/" "$MONEY" > "$WORK/money-next.xml"
 expect_refused bridge-money-next "WITH_BRIDGE=ON: MONEY_SCHEMA" "${SCHEMAS[@]}" "${BRIDGE[@]}" \
     -DMONEY_SCHEMA="$WORK/money-next.xml" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$JOURNAL"
-sed '0,/version="1"/s//version="2"/' "$JOURNAL" > "$WORK/journal-v2.xml"
-expect_refused bridge-journal-v2 "dependencies.lock pins" "${SCHEMAS[@]}" "${BRIDGE[@]}" \
-    -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$WORK/journal-v2.xml"
+sed "0,/version=\"$JOURNAL_V\"/s//version=\"$JOURNAL_NEXT\"/" "$JOURNAL" > "$WORK/journal-next.xml"
+expect_refused bridge-journal-next "dependencies.lock pins" "${SCHEMAS[@]}" "${BRIDGE[@]}" \
+    -DMONEY_SCHEMA="$MONEY" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$WORK/journal-next.xml"
 if [ -n "$AERON_ALL" ]; then
     cp "$AERON_ALL" "$WORK/aeron-all-other.jar"
     printf 'x' >> "$WORK/aeron-all-other.jar"

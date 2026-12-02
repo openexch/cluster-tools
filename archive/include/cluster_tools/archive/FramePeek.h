@@ -9,7 +9,7 @@
 // The gate is journal-neutral: a JournalProfile names the schema id and version, the largest frame, the root
 // block per template (and the one group rule the ME journal has) and the three head offsets. Two profiles
 // ship: ME_JOURNAL (the bridge's, the constants below, unchanged) and CORE_ORDER_JOURNAL (the core order
-// journal: schema 5, one template, a 208-byte block). Every journal this library reads starts its block with
+// journal: schema 5, one template, a 232-byte block). Every journal this library reads starts its block with
 // the same head: a sequence at 0, an epoch at 8 and a position at 16.
 //
 // The gate checks only the transport shape and the schema identity of a frame; no business field
@@ -27,7 +27,7 @@ inline constexpr std::size_t MIN_FRAME_LENGTH = 8;
 inline constexpr std::size_t MAX_FRAME_LENGTH = 1112;        // CommandRelease with 48 entries
 inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;
 inline constexpr std::uint16_t JOURNAL_SCHEMA_ID = 4;
-inline constexpr std::uint16_t JOURNAL_SCHEMA_VERSION = 1;
+inline constexpr std::uint16_t JOURNAL_SCHEMA_VERSION = 2;
 
 inline constexpr std::uint16_t TEMPLATE_TRADE = 1;
 inline constexpr std::uint16_t TEMPLATE_TERMINAL = 2;
@@ -52,13 +52,13 @@ inline constexpr std::size_t FRAME_OFFSET_JOURNAL_SEQ = 8;
 inline constexpr std::size_t FRAME_OFFSET_ME_EPOCH = 16;
 inline constexpr std::size_t FRAME_OFFSET_EGRESS_SEQ = 24;
 
-// The core order journal (schema 5, one record per order event): template 1, block 208, message 216. Its head
+// The core order journal (schema 5 v2, one record per order event): template 1, block 232, message 240. Its head
 // mirrors the ME journal's: journalSeq at 0, epoch (the core genesis id) at 8, the core log position at 16.
 inline constexpr std::uint16_t CORE_ORDER_JOURNAL_SCHEMA_ID = 5;
-inline constexpr std::uint16_t CORE_ORDER_JOURNAL_SCHEMA_VERSION = 1;
+inline constexpr std::uint16_t CORE_ORDER_JOURNAL_SCHEMA_VERSION = 2;
 inline constexpr std::uint16_t CORE_ORDER_TEMPLATE_EVENT = 1;
-inline constexpr std::uint16_t CORE_ORDER_BLOCK_EVENT = 208;
-inline constexpr std::size_t CORE_ORDER_FRAME_LENGTH = MESSAGE_HEADER_LENGTH + CORE_ORDER_BLOCK_EVENT; // 216
+inline constexpr std::uint16_t CORE_ORDER_BLOCK_EVENT = 232;
+inline constexpr std::size_t CORE_ORDER_FRAME_LENGTH = MESSAGE_HEADER_LENGTH + CORE_ORDER_BLOCK_EVENT; // 240
 
 // Root block length per template 1..5 (index 0 unused).
 inline constexpr std::uint16_t blockLengthFor(std::uint16_t templateId) noexcept

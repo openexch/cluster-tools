@@ -6,8 +6,8 @@
 #   CT_BOX_JARS        a directory holding core-cluster.jar and core-feed-harness.jar
 #   CT_CORE_TREE       a core checkout holding the lock's money_schema_ref
 #   CT_MATCH_TREE      a match checkout holding the lock's schema refs, with match-cluster/target/match-cluster.jar
-#   CT_AERON_ALL_JAR   aeron-all-1.53.1.jar (the archive IT)
-#   CMAKE              the cmake binary (default: cmake on PATH; Aeron 1.53.1 needs >= 3.30)
+#   CT_AERON_ALL_JAR   aeron-all-1.54.3.jar (the archive IT)
+#   CMAKE              the cmake binary (default: cmake on PATH; Aeron 1.54.3 needs >= 3.30)
 #   the harness jar    $CT_BOX_JARS/core-feed-harness.jar unless a second argument names another
 set -euo pipefail
 BUILD=${1:?build dir}

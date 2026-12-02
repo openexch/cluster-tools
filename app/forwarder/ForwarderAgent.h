@@ -1041,8 +1041,9 @@ private:
         }
         if (codec::MATCH_VERSION != h.version)
         {
-            stop(EXIT_CONFIG, "F9_ME_VERSION", "ME frame template %u has order-schema version %u, this binary speaks 12",
-                static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version));
+            stop(EXIT_CONFIG, "F9_ME_VERSION", "ME frame template %u has order-schema version %u, this binary speaks %u",
+                static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version),
+                static_cast<unsigned>(codec::MATCH_VERSION));
             return;
         }
         if (codec::T_CLUSTER_HEARTBEAT == h.templateId)

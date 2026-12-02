@@ -117,7 +117,7 @@ inline Bytes orderRejectFrame(std::uint16_t refTemplateId, std::uint8_t reasonRa
         .correlationId(correlationId).requestIdHigh(0).requestIdLow(0).userId(0).orderId(0).marketId(0)
         .refTemplateId(refTemplateId)
         .reason(static_cast<money::CoreRejectReason::Value>(reasonRaw))
-        .meReason(255).detail(0).rejectedAtMs(0);
+        .meReason(255).detail(0).rejectedAtUs(0);
     b.resize(8 + e.encodedLength());
     return b;
 }
@@ -333,7 +333,7 @@ struct AppRigT
     std::vector<AppFrame> frames;
     std::map<std::size_t, std::size_t> scanned; // publication -> frames read
     std::uint64_t droppedOldTerm = 0;
-    std::int64_t epochBaseMs = 1'700'000'000'000LL;
+    std::int64_t epochBaseUs = 1'700'000'000'000'000LL;
 
     explicit AppRigT(std::size_t n = 1, std::function<void(app::AgentSettings &)> tweak = {}, int lagMax_ = 1) :
         sourceCount(n), lagMax(lagMax_)
@@ -348,7 +348,7 @@ struct AppRigT
         s.sourceCount = n;
         s.probeInterval = fs.probeInterval;
         s.version = "s9c-test";
-        s.epochMs = [this] { return epochBaseMs + t.now / MS; };
+        s.epochUs = [this] { return epochBaseUs + t.now / (MS / 1000); };
         s.tweakDomain = [n](BridgeSettings &d) {
             const BridgeSettings base = testSettings(n);
             d.correlationBase = base.correlationBase;

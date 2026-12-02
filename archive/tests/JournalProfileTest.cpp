@@ -207,7 +207,7 @@ BadFrame badFrame(Fault f, std::int64_t seq)
     switch (f)
     {
         case Fault::SCHEMA_ID: putLe16(b.bytes, 4, 4); break;  // an ME journal frame on the core stream
-        case Fault::VERSION: putLe16(b.bytes, 6, 2); break;
+        case Fault::VERSION: putLe16(b.bytes, 6, 1); break; // the order journal v1 (216 B) is not this build's
         case Fault::TEMPLATE: putLe16(b.bytes, 2, 2); break;
         case Fault::BLOCK: putLe16(b.bytes, 0, CORE_ORDER_BLOCK_EVENT - 1); break;
         case Fault::FRAGMENTED: b.flags = 0x80; break;
@@ -745,10 +745,10 @@ TEST_CASE("JournalProfileTest.memoSeedIsUsedOnlyThroughTheBelt")
     {
         const std::int64_t archiveId = 4242 + round;
         const SeedCase cases[] = {
-            { "a correct stored proof", 1, archiveId, 6, 512 },
-            { "a proof whose next frame is not sequence + 1", 1, archiveId, 5, 512 },
-            { "a proof with another archive id", 1, 999, 6, 512 },
-            { "a proof on a recording that no longer exists", 17, archiveId, 6, 512 },
+            { "a correct stored proof", 1, archiveId, 6, 576 },
+            { "a proof whose next frame is not sequence + 1", 1, archiveId, 5, 576 },
+            { "a proof with another archive id", 1, 999, 6, 576 },
+            { "a proof on a recording that no longer exists", 17, archiveId, 6, 576 },
         };
         for (const SeedCase &c : cases)
         {
@@ -760,7 +760,7 @@ TEST_CASE("JournalProfileTest.memoSeedIsUsedOnlyThroughTheBelt")
             appendCore(r.archive, r0, 1, 4);
             r.archive.stop(r0);
             SimRecording &r1 = r.archive.record();
-            appendCore(r.archive, r1, 5, 4); // ends 256, 512, 768, 1024
+            appendCore(r.archive, r1, 5, 4); // 240 B frames, 288 B apart: ends 288, 576, 864, 1152
             r.memo.onReport(E, 8);
             RecordingKey key = r1.rec.key;
             key.recordingId = c.recordingId;
@@ -773,7 +773,7 @@ TEST_CASE("JournalProfileTest.memoSeedIsUsedOnlyThroughTheBelt")
             {
                 REQUIRE(r.runUntil([&] { return r.sink.seqs.size() >= 2; }));
                 CHECK(r.archive.requests.front().recordingId == 1);
-                CHECK_MESSAGE(r.archive.requests.front().from == 512, "the read did not start at the proof");
+                CHECK_MESSAGE(r.archive.requests.front().from == 576, "the read did not start at the proof");
                 CHECK(r.archive.requests.size() == 1); // no rescan
                 CHECK((r.sink.seqs == std::vector<std::int64_t>{ 7, 8 }));
                 CHECK_FALSE(r.observer.sawFault(FaultKind::RESUME_BELT));
@@ -984,7 +984,7 @@ TEST_CASE("JournalProfileTest.settingsUnderAnotherPrefix")
         { "HISTORY_PROJECTOR_JOURNAL_CHANNEL", "aeron:ipc" },
         { "HISTORY_PROJECTOR_REPLAY_STREAM", "4103" },
         { "HISTORY_PROJECTOR_LOCAL_HOST", "10.0.0.9" },
-        { "HISTORY_PROJECTOR_JOURNAL_MTU", "256" },
+        { "HISTORY_PROJECTOR_JOURNAL_MTU", "288" },
         { "BRIDGE_HALT_ON_GAP", "true" }, // the bridge's key means nothing here
     };
     const ArchiveSettingsKeys keys = ArchiveSettingsKeys::withPrefix("HISTORY_PROJECTOR_", CORE_ORDER_JOURNAL);
@@ -1004,8 +1004,8 @@ TEST_CASE("JournalProfileTest.settingsUnderAnotherPrefix")
     REQUIRE_MESSAGE(parsed, (ok.errors.empty() ? std::string() : ok.errors.front()));
     CHECK(ok.settings->archives.size() == 2);
     CHECK(ok.settings->journalStreamId == 4102);
-    CHECK(ok.settings->journalMtu == 256); // the core record's frame bound, not the ME one
-    // The ME journal's bound under the bridge's keys refuses 256.
+    CHECK(ok.settings->journalMtu == 288); // the core record's frame bound, not the ME one
+    // The ME journal's bound under the bridge's keys refuses 288.
     std::map<std::string, std::string> bridgeEnv;
     for (const auto &[k, v] : env)
     {
@@ -1033,6 +1033,6 @@ TEST_CASE("JournalProfileTest.settingsUnderAnotherPrefix")
     CHECK(parse(withDir, SettingsScope::EMBEDDED).ok());
     CHECK(mentions(parse(env, SettingsScope::EMBEDDED), "HISTORY_PROJECTOR_DRIVER_DIR is required"));
     auto small = env;
-    small["HISTORY_PROJECTOR_JOURNAL_MTU"] = "224";
-    CHECK(mentions(parse(small, SettingsScope::EXTERNAL), "HISTORY_PROJECTOR_JOURNAL_MTU must be a multiple of 32 in [248"));
+    small["HISTORY_PROJECTOR_JOURNAL_MTU"] = "256";
+    CHECK(mentions(parse(small, SettingsScope::EXTERNAL), "HISTORY_PROJECTOR_JOURNAL_MTU must be a multiple of 32 in [272"));
 }
