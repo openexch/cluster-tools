@@ -169,6 +169,11 @@ TEST_CASE("plan: unknown, missing and out-of-range keys are named")
         "the genesis input.genesisId is required"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"extra\": 1, \"genesisId\"")).errors,
         "unknown key \"extra\""));
+    // an unknown key inside a nested object is refused too: in core, and in a funding row
+    const gn::PlanResult inCore = gn::parsePlan(replaced(example(), "\"core\": {", "\"core\": {\n    \"extra\": 1,"));
+    CHECK(anyContains(inCore.errors, "core has an unknown key \"extra\""));
+    const gn::PlanResult inFunding = gn::parsePlan(replaced(example(), "\"funding\": [\n    {", "\"funding\": [\n    {\n      \"extra\": 1,"));
+    CHECK(anyContains(inFunding.errors, "funding[0] has an unknown key \"extra\""));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"behaviorVersion\": 2", "\"behaviorVersion\": 3")).errors,
         "me.behaviorVersion must be in [2, 2]"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 13", "\"maxWireVersion\": 12")).errors,

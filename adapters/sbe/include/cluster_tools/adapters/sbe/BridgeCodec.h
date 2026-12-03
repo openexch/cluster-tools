@@ -2,7 +2,7 @@
 #define CLUSTER_TOOLS_ADAPTERS_SBE_BRIDGE_CODEC_H
 
 // The C++ bridge's wire: the translation of an admitted ME journal schema 4 record into
-// the core feed (money v11: 61, 62, 63, 64, 67, 68) with the generated codecs on both sides, field by field, every
+// the core feed (money v12: 61, 62, 63, 64, 67, 68) with the generated codecs on both sides, field by field, every
 // value verbatim (no range check, no default, no conversion: the ME time is epoch microseconds on both wires; the five
 // enum fields written raw), the two control
 // encodes (QueryFeedPosition 7, FeedHalt 66) and the egress decode the domain needs (FeedPositionReport 17 v7,
@@ -81,7 +81,7 @@ public:
     // Raw bytes for every enum (an unknown haltReason or reject reason is mapped by the domain, never thrown).
     static EgressKind decodeEgress(const std::uint8_t *frame, std::size_t length, EgressEvent &out) noexcept;
 
-    // OrderReject 101 / SettlementApplied 13: false when the frame is not that template at money v11 with its full
+    // OrderReject 101 / SettlementApplied 13: false when the frame is not that template at money v12 with its full
     // v7 block (EGRESS_VERSION_FLOOR RED: a v6 frame accepted).
     static bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, OrderRejectView &out) noexcept;
     static bool decodeSettlementApplied(const std::uint8_t *frame, std::size_t length, std::int64_t &tradeId) noexcept;
