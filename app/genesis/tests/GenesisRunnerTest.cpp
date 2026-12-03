@@ -185,11 +185,10 @@ TEST_CASE("full genesis: every phase in the cut's order, the gate OPEN inside co
     const std::vector<std::uint16_t> want = { 32, 70, 73, 71, 77, 1 };
     CHECK(want == commands);
     CHECK(4 == h.clusters.openTries); // refused ME_LANE_INACTIVE until the bridge bound the epoch, then OPEN
-    CHECK(0 == h.sentOf(gn::wire::T_INIT_TRADE_HIGH_WATER));
     CHECK(1 == h.sentOf(gn::wire::T_CORE_CONFIG));
     CHECK(1 == h.clusters.configVersion);
     CHECK(4 == h.clusters.behaviorVersion);
-    CHECK(11 == h.clusters.maxWireVersion); // the genesis ADOPTs the money wire of this build
+    CHECK(12 == h.clusters.maxWireVersion); // the genesis ADOPTs the money wire of this build
     CHECK(contains(h.out.str(), "CoreConfig 1 at behaviour 4 ADOPTED"));
     CHECK(6 == h.buildReads); // every phase verb but verify_funded read the members' builds
     CHECK(0 == h.clusters.gate);
@@ -396,7 +395,7 @@ TEST_CASE("a second genesis after a wipe starts clean with a new genesis id")
     CHECK(gn::EXIT_OK == h.verify());
 }
 
-TEST_CASE("the genesis CoreConfig is money v11: configVersion 1 at behaviour 4 with the wire ceiling 11")
+TEST_CASE("the genesis CoreConfig is money v12: configVersion 1 at behaviour 4 with the wire ceiling 12")
 {
     gn::seams::resetForTest();
     const gn::GenesisPlan p = plan();
@@ -407,7 +406,7 @@ TEST_CASE("the genesis CoreConfig is money v11: configVersion 1 at behaviour 4 w
     fk::money::MessageHeader h(buf, b.size());
     CHECK(70 == h.templateId());
     CHECK(2 == h.schemaId());
-    CHECK(11 == h.version());
+    CHECK(12 == h.version());
     CHECK(26 == h.blockLength()); // root: 24 + maxWireVersion uint16 at offset 24
     fk::money::CoreConfig m;
     m.wrapForDecode(buf, fk::money::MessageHeader::encodedLength(), h.blockLength(), h.version(), b.size());
@@ -415,10 +414,10 @@ TEST_CASE("the genesis CoreConfig is money v11: configVersion 1 at behaviour 4 w
     CHECK(1u == m.configVersion());
     CHECK(4u == m.behaviorVersion());
     CHECK(p.genesisId == m.genesisId());
-    CHECK(11 == m.maxWireVersion());
+    CHECK(12 == m.maxWireVersion());
     CHECK(24 == fk::money::CoreConfig::maxWireVersionEncodingOffset());
     // the raw bytes at the field's offset, little endian: no codec on either side can hide a moved field
-    CHECK(11 == (b[fk::money::MessageHeader::encodedLength() + 24] | (b[fk::money::MessageHeader::encodedLength() + 25] << 8)));
+    CHECK(12 == (b[fk::money::MessageHeader::encodedLength() + 24] | (b[fk::money::MessageHeader::encodedLength() + 25] << 8)));
     CHECK(p.markets.size() == m.markets().count());
 }
 
@@ -504,11 +503,11 @@ TEST_CASE("a mixed build between two phases refuses the next one; no build reade
     CHECK(contains(h.out.str(), "the members do not run one build: genesis refused: no member build reader"));
 }
 
-TEST_CASE("the fake core refuses a CoreConfig whose wire ceiling is outside [10, 65534] as INVALID")
+TEST_CASE("the fake core refuses a CoreConfig whose wire ceiling is outside [12, 65534] as INVALID")
 {
     gn::seams::resetForTest();
     const gn::GenesisPlan p = plan();
-    for (const std::uint16_t ceiling : { std::uint16_t{ 0 }, std::uint16_t{ 9 }, std::uint16_t{ 65535 } })
+    for (const std::uint16_t ceiling : { std::uint16_t{ 0 }, std::uint16_t{ 11 }, std::uint16_t{ 65535 } })
     {
         CAPTURE(ceiling);
         Harness h;

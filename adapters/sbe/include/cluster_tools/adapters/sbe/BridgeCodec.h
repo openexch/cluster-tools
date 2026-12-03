@@ -24,7 +24,7 @@ using domain::bridge::SettleRejected;
 using domain::bridge::StagedTrade;
 
 inline constexpr std::uint16_t MONEY_SCHEMA_ID = 2;
-inline constexpr std::uint16_t MONEY_VERSION = 11;
+inline constexpr std::uint16_t MONEY_VERSION = 12;
 inline constexpr std::uint16_t JOURNAL_SCHEMA_ID = 4;
 inline constexpr std::uint16_t JOURNAL_VERSION = 2;
 inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;

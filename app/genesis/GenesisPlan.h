@@ -29,12 +29,8 @@
 // The core genesis is one CoreConfig: configVersion CORE_GENESIS_CONFIG_VERSION at CORE_GENESIS_BEHAVIOR (the only
 // behaviour the core runs, ADOPTed directly on a virgin ledger) with the genesisId and the core tables. The ME record
 // is behaviour 2 (the only behaviour the ME runs) at maxWireVersion 13 (order schema 13, the ME's wire floor).
-// InitTradeHighWater is never part of a genesis: a key that names it anywhere in the document is refused with
-// INIT_TRADE_HIGH_WATER_REFUSAL.
 
 namespace cluster_tools { namespace app { namespace genesis {
-
-inline constexpr const char *INIT_TRADE_HIGH_WATER_REFUSAL = "InitTradeHighWater is not part of a genesis";
 
 inline constexpr std::uint32_t CORE_GENESIS_CONFIG_VERSION = 1; // the one CoreConfig of a genesis
 inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // ADOPTed directly: the core runs behaviour 4 only
@@ -46,7 +42,7 @@ inline constexpr std::uint32_t DEFAULT_LIMITS_VERSION = 1;
 inline constexpr std::int64_t DEFAULT_REQUEST_TTL_MS = 900'000;
 inline constexpr std::int32_t DEFAULT_REQUEST_PER_USER_CAP = 2048;
 inline constexpr std::int32_t DEFAULT_ORDER_EVENT_RING_CAPACITY = 65'536;
-inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v11): the core refuses above
+inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v12): the core refuses above
 
 struct CoreMarket
 {

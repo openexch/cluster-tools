@@ -1,7 +1,6 @@
 #include "genesis/GenesisPlan.h"
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <set>
 #include <utility>
@@ -13,33 +12,6 @@ namespace cluster_tools { namespace app { namespace genesis {
 namespace {
 
 using json::Value;
-
-std::string lower(const std::string &s)
-{
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::tolower(c); });
-    return out;
-}
-
-// A key that names InitTradeHighWater anywhere in the document (any case, any depth).
-bool namesInitTradeHighWater(const Value &v)
-{
-    for (const auto &member : v.members)
-    {
-        if (lower(member.first).find("inittradehighwater") != std::string::npos || namesInitTradeHighWater(member.second))
-        {
-            return true;
-        }
-    }
-    for (const Value &item : v.items)
-    {
-        if (namesInitTradeHighWater(item))
-        {
-            return true;
-        }
-    }
-    return false;
-}
 
 // One object's fields: required/optional reads with range checks; unknown keys are reported by finish().
 class Fields
@@ -477,11 +449,6 @@ PlanResult parsePlan(const std::string &text)
         return result;
     }
     const Value &root = parsed.value;
-    if (namesInitTradeHighWater(root))
-    {
-        result.errors.push_back(INIT_TRADE_HIGH_WATER_REFUSAL);
-        return result;
-    }
     std::vector<std::string> &errors = result.errors;
     GenesisPlan &plan = result.plan;
     Fields f(root, "the genesis input", errors);

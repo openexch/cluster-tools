@@ -256,8 +256,8 @@ private:
                     m_inbox.push_back(orderReject(m.correlationId(), t, 20));
                     return;
                 }
-                // the core's structural row: a wire ceiling outside [10, 65534] is INVALID (REJECTED, reason 15)
-                if (m.maxWireVersion() < 10 || m.maxWireVersion() > 65534)
+                // the core's structural row: a wire ceiling outside [12, 65534] is INVALID (REJECTED, reason 15)
+                if (m.maxWireVersion() < 12 || m.maxWireVersion() > 65534)
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, m_c.configVersion));
                     return;

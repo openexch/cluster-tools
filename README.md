@@ -234,7 +234,7 @@ stops order dispatch.
 
 One resumable BRIDGE session on the core and one ME journal archive attached at a time (the configured
 archives in failover order). Every journal record is fed to the core exactly once and in order (money schema
-v11 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
+v12 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
 core's `lastAppliedJournalSeq` is the only cursor; nothing is written to disk.
 
 ```bash
@@ -303,7 +303,7 @@ ct-genesis <verb> genesis.json
 |---|---|---|
 | `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 11), then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN |
+| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 12), then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (request cap, default 2048) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN |
@@ -313,7 +313,7 @@ ct-genesis <verb> genesis.json
 
 The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector and the bridges,
 `core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
-gateway set. `InitTradeHighWater` is never part of a genesis; an input that names it is refused.
+gateway set.
 
 Every verb first reads the replicated state (never a log position): the ME epoch, the core's feed report,
 config report and balance, hold and order snapshots. `me_genesis` runs only on an empty pair, else
@@ -346,7 +346,7 @@ The list is empty for Aeron 1.54.3. The 1.53.1 C driver needed `0001-elicit-setu
 
 ## Wire schema pins
 
-`dependencies.lock` pins money-schema v11 (core), order-schema v13 and ME journal schema 4 v2 (match), and the
+`dependencies.lock` pins money-schema v12 (core), order-schema v13 and ME journal schema 4 v2 (match), and the
 ME journal golden fixtures in `archive/tests/fixtures/mejournal` (match's `MeJournalFixtureDump` output at
 `me_journal_fixture_source_commit`). To take a newer schema, bump the
 `*_ref`/`*_sha256` pins; the codec goldens then fail until `adapters/sbe/tests/golden/regen.sh` is re-run
