@@ -17,6 +17,8 @@
 # extracts the Aeron tarball itself: this script only saves the download.
 #
 # Env: FETCH_OFFLINE=1 refuses to download (verify what is in the cache only).
+#      PRUNE_CACHE=1 deletes every other entry of <cache-dir> once all files are verified (CI restores the cache of an
+#      older lock and prunes it, so it never accumulates the downloads of past pins).
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ $# -gt 3 ]; then
@@ -41,6 +43,7 @@ lock() {
     python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$LOCK" "$1"
 }
 
+USED=()
 fetch_verified() { # url expected-sha256 destination
     local url=$1 want=$2 dest=$3
     if [ ! -f "$dest" ]; then
@@ -48,7 +51,10 @@ fetch_verified() { # url expected-sha256 destination
             echo "FATAL: $dest missing and FETCH_OFFLINE=1" >&2
             exit 1
         fi
-        curl -sfL --retry 3 "$url" -o "$dest.tmp"
+        # Every file is pinned by sha256 and checked below, so retrying on any error (a 429 or 5xx from Maven Central
+        # included) can never let a wrong file through; it only rides out a short outage.
+        echo "downloading $url" >&2
+        curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 "$url" -o "$dest.tmp"
         mv "$dest.tmp" "$dest"
     fi
     local got
@@ -60,6 +66,7 @@ fetch_verified() { # url expected-sha256 destination
         exit 1
     fi
     echo "verified $(basename "$dest") $got" >&2
+    USED+=("$dest")
 }
 
 AERON_VERSION=$(lock aeron_version)
@@ -97,4 +104,17 @@ if [ "$WANT_HARNESS" = "1" ]; then
         fetch_verified "${CT_ARTIFACT_BASE_URL:-}/$(lock feed_harness_url)" "$HARNESS_WANT" "$HARNESS"
         echo "-DCT_FEED_HARNESS_JAR=$HARNESS"
     fi
+fi
+if [ "${PRUNE_CACHE:-0}" = "1" ]; then
+    for entry in "$CACHE"/* "$CACHE"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        keep=0
+        for used in "${USED[@]}"; do
+            [ "$entry" = "$used" ] && keep=1 && break
+        done
+        if [ "$keep" = "0" ]; then
+            rm -rf "$entry"
+            echo "pruned $(basename "$entry")" >&2
+        fi
+    done
 fi
