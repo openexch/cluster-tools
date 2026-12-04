@@ -163,26 +163,17 @@ TEST_CASE("plan: the example input parses, limits default to the demo request ca
     CHECK(65536 == r.plan.limits.orderEventRingCapacity);
 }
 
-TEST_CASE("plan: an input that asks for InitTradeHighWater is refused with the exact text")
-{
-    for (const std::string key : { "InitTradeHighWater", "initTradeHighWater", "coreInitTradeHighWaterTradeId" })
-    {
-        const std::string text = replaced(example(), "\"funding\"", "\"" + key + "\": {\"tradeId\": 7}, \"funding\"");
-        gn::PlanResult r = gn::parsePlan(text);
-        REQUIRE(1 == r.errors.size());
-        CHECK(std::string("InitTradeHighWater is not part of a genesis") == r.errors.front());
-    }
-    // nested, too
-    const std::string nested = replaced(example(), "\"assets\"", "\"initTradeHighWater\": 1, \"assets\"");
-    CHECK(std::string(gn::INIT_TRADE_HIGH_WATER_REFUSAL) == gn::parsePlan(nested).errors.front());
-}
-
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,
         "the genesis input.genesisId is required"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"extra\": 1, \"genesisId\"")).errors,
         "unknown key \"extra\""));
+    // an unknown key inside a nested object is refused too: in core, and in a funding row
+    const gn::PlanResult inCore = gn::parsePlan(replaced(example(), "\"core\": {", "\"core\": {\n    \"extra\": 1,"));
+    CHECK(anyContains(inCore.errors, "core has an unknown key \"extra\""));
+    const gn::PlanResult inFunding = gn::parsePlan(replaced(example(), "\"funding\": [\n    {", "\"funding\": [\n    {\n      \"extra\": 1,"));
+    CHECK(anyContains(inFunding.errors, "funding[0] has an unknown key \"extra\""));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"behaviorVersion\": 2", "\"behaviorVersion\": 3")).errors,
         "me.behaviorVersion must be in [2, 2]"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 13", "\"maxWireVersion\": 12")).errors,

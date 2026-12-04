@@ -10,8 +10,7 @@
 # Topologies (default all, in this order):
 #   full-external   every phase in order with `status` after each (the last complete phase named, the previous verb
 #                   refused), `verify` DONE (behaviour 4, request cap 2048, gate OPEN, the record), a second me_genesis
-#                   refused `cluster is not empty: genesis refused`, the InitTradeHighWater input refused, and the RED of
-#                   the emptiness check (ct_genesis_tc EMPTINESS_CHECK off must run: `genesis ran on a cluster with history`)
+#                   refused `cluster is not empty: genesis refused`, and the RED of the emptiness check (ct_genesis_tc EMPTINESS_CHECK off must run: `genesis ran on a cluster with history`)
 #   killed-fund     phases to configure_risk, then ct_genesis_tc killed after the third deposit: status shows fund
 #                   PARTIAL and NOT_A_PREFIX, fund refused `genesis state is not a prefix of the plan: ...` naming wipe and
 #                   redo; the RED of the prefix check (PREFIX_CHECK off must continue: `genesis continued from an unknown
@@ -277,11 +276,6 @@ run_topology() {
         g "$TOOL" me_genesis
         if [ $RC -eq 3 ] && has "cluster is not empty: genesis refused"; then result "second-genesis-refused$sfx" ok "exit 3: $(head -2 <<< "$OUT" | tail -1)";
         else result "second-genesis-refused$sfx" fail "exit $RC: $(tail -3 <<< "$OUT")"; fi
-        local bad="$D/init-trade.json"
-        python3 -I -c "import json,sys; p=json.load(open(sys.argv[1])); p['InitTradeHighWater']={'tradeId': 1}; json.dump(p, open(sys.argv[2],'w'))" "$PLAN" "$bad"
-        g "$TOOL" core_genesis "$bad"
-        if [ $RC -eq 78 ] && has "ct-genesis: InitTradeHighWater is not part of a genesis"; then result "init-trade-refused$sfx" ok "exit 78: InitTradeHighWater is not part of a genesis";
-        else result "init-trade-refused$sfx" fail "exit $RC: $(tail -2 <<< "$OUT")"; fi
         # the RED: with the emptiness check off the tool must run on this cluster
         g CT_TEST_DISABLE_EMPTINESS_CHECK=1 "$TC" me_genesis
         if [ $RC -eq 3 ]; then result "emptiness-red$sfx" fail "still refused with EMPTINESS_CHECK off";

@@ -36,10 +36,9 @@
 //       "NAMES <enum> <raw> -> <name>" line each, then "NAMES PASS" (exit 0) or "NAMES FAIL: unnamed raw not printed as
 //       UNKNOWN_<raw>" (exit 1).
 //
-// What this T1 run does NOT have: the Java bridge. At assets b05b8e8 the bridge still
-// speaks the v5 settlement journal (schemaId 3: Settle / TerminalRelease), which a behaviour-3 core refuses, so no ME
-// outcome ever reaches the core: every minted CREATE stays pending, and the scenarios that need outcomes (T1-A, T1-F,
-// T1-G and the O-F4 "nothing pending" row) cannot close here. The 68 above is the genesis record a bridge would feed;
+// What this T1 run does NOT have: a bridge. Nothing feeds the ME journal to the core (MeJournalTrade, MeJournalTerminal,
+// MeCommandOutcome), so no ME outcome ever reaches the core: every minted CREATE stays pending, and the scenarios that
+// need outcomes (T1-A, T1-F, T1-G and the O-F4 "nothing pending" row) cannot close here. The 68 above is the genesis record a bridge would feed;
 // it is required because the core keeps GLOBAL closed until the ME epoch is bound (X13, ME_LANE_INACTIVE).
 //
 // Credentials come from the environment: T1_ADMIN_KEY, T1_BRIDGE_KEY, T1_TOOL_KEY, T1_GATEWAY_KEY, T1_TAP_KEY
@@ -214,7 +213,7 @@ public final class ItCoreDriver {
                 final long corr = 0x7000 + v;
                 final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
                         .correlationId(corr).configVersion(v).behaviorVersion(4).genesisId(genesisId)
-                        .maxWireVersion(11); // money v11: the wire ceiling of this build
+                        .maxWireVersion(12); // money v12: the wire ceiling of this build
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())

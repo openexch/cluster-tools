@@ -35,12 +35,11 @@ inline constexpr std::uint16_t T_ORDER_ENTRY_GATE = 73;
 inline constexpr std::uint16_t T_CORE_LIMITS_SET = 77;
 inline constexpr std::uint16_t T_DEPOSIT = 1;
 inline constexpr std::uint16_t T_SET_MONEY_JOURNAL = 32;
-inline constexpr std::uint16_t T_INIT_TRADE_HIGH_WATER = 30; // never encoded by this tool
 
 // CoreConfig.maxWireVersion (money v10, id 5): the wire ceiling the genesis CoreConfig carries. The core records it at
 // ADOPT and only lets it rise, and a DUPLICATE needs the same ceiling. The genesis ADOPTs the wire of this build:
-// money schema 11 (a clean genesis leaves no frame of an earlier version to accept).
-inline constexpr std::uint16_t CORE_MAX_WIRE_VERSION = 11;
+// money schema 12 (a clean genesis leaves no frame of an earlier version to accept).
+inline constexpr std::uint16_t CORE_MAX_WIRE_VERSION = 12;
 
 // ---- encode (core) ----
 Bytes setMoneyJournal(std::int64_t correlationId, bool enabled);

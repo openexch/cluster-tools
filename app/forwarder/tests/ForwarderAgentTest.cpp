@@ -1,5 +1,5 @@
 // ForwarderAgent<ClusterClient<FakeTransport>, ClusterClient<FakeTransport>> with a
-// manual clock. Every frame the agent sees is a real money-schema v11 / order-schema v13 encoding; every frame
+// manual clock. Every frame the agent sees is a real money-schema v12 / order-schema v13 encoding; every frame
 // it offers is decoded back.
 #include "doctest/doctest.h"
 
