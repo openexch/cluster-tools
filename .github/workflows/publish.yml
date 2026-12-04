@@ -125,7 +125,8 @@ jobs:
           [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
           [[ "${MONEY_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "dependencies.lock money_schema_ref '${MONEY_REF}' is not a full sha"
           [[ "${MONEY_SHA256}" =~ ^[0-9a-f]{64}$ ]] || refuse "dependencies.lock money_schema_sha256 is not a sha256"
-          curl -sfL --retry 3 -o "${RUNNER_TEMP}/money-schema.xml" \
+          # pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
+          curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "${RUNNER_TEMP}/money-schema.xml" \
             "https://raw.githubusercontent.com/${MONEY_REPO}/${MONEY_REF}/${MONEY_PATH}"
           echo "${MONEY_SHA256}  ${RUNNER_TEMP}/money-schema.xml" | sha256sum --check --strict - \
             || refuse "the money schema at ${MONEY_REF} does not match the lock's sha256"
@@ -235,16 +236,20 @@ jobs:
           echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-$(uname -m)/bin" >> "$GITHUB_PATH"
 
       # The cache only saves downloads: fetch-deps.sh re-verifies every cached file against
-      # the lock and re-extracts Aeron from the verified tarball on every run.
+      # the lock and re-extracts Aeron from the verified tarball on every run. A lock change
+      # restores the previous lock's files (restore-keys), so only the pins that changed are
+      # downloaded; PRUNE_CACHE drops the files the lock no longer names before the save.
       - name: Cache pinned downloads
         uses: actions/cache@v4
         with:
           path: deps-cache
-          key: deps-${{ hashFiles('dependencies.lock') }}-${{ matrix.arch }}
+          key: deps-publish-${{ matrix.arch }}-${{ hashFiles('dependencies.lock') }}
+          restore-keys: deps-publish-${{ matrix.arch }}-
 
       - name: Fetch and verify the pinned dependencies
         id: deps
         env:
+          PRUNE_CACHE: 1
           # The harness jar is published as a GitHub release asset of openexch/core
           # (releases/download/feed-harness/core-feed-harness-<sha>.jar, the lock's feed_harness_url); its sha256 is pinned.
           CT_ARTIFACT_BASE_URL: https://github.com/openexch/core
@@ -785,11 +790,14 @@ jobs:
           D="${RUNNER_TEMP}/release-pulled"
           mkdir -p "$D"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          curl -sfL --retry 3 -o "$D/manifest.json" "${BASE}/manifest.json"
-          curl -sfL --retry 3 -o "${RUNNER_TEMP}/SHA256SUMS" "${BASE}/SHA256SUMS"
+          # every file is compared with what was uploaded (cmp, package.py verify against SHA256SUMS):
+          # retrying on any error, a 404 while the new assets propagate included, cannot hide a wrong file
+          C=(curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20)
+          "${C[@]}" -o "$D/manifest.json" "${BASE}/manifest.json"
+          "${C[@]}" -o "${RUNNER_TEMP}/SHA256SUMS" "${BASE}/SHA256SUMS"
           cmp "$D/manifest.json" dl/pkg/files/manifest.json
           for f in $(jq -r '.artifacts[].name' "$D/manifest.json"); do
-            curl -sfL --retry 3 -o "$D/$f" "${BASE}/$f"
+            "${C[@]}" -o "$D/$f" "${BASE}/$f"
           done
           python3 -I .github/scripts/package.py verify "$D" --sums "${RUNNER_TEMP}/SHA256SUMS"
           echo "released ${TAG}: every asset verified without a token"

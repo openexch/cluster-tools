@@ -34,8 +34,20 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # The cache only saves downloads: fetch-deps.sh re-verifies every cached file against the
+      # lock. A lock change restores the previous lock's files (restore-keys), so only the pins that
+      # changed are downloaded; PRUNE_CACHE drops the files the lock no longer names before the save.
+      - name: Cache pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: deps-cache
+          key: deps-codecs-${{ hashFiles('dependencies.lock') }}
+          restore-keys: deps-codecs-
+
       - name: Fetch and verify the pinned SBE jars
         id: deps
+        env:
+          PRUNE_CACHE: 1
         run: |
           set -euo pipefail
           # only the sbe-tool and agrona jars are used here; the Aeron tarball is fetched and

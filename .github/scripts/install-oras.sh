@@ -18,7 +18,8 @@ esac
 
 TARBALL="oras_${ORAS_VERSION}_linux_${ARCH}.tar.gz"
 mkdir -p "$DEST"
-curl -sfL --retry 3 -o "$DEST/$TARBALL" \
+# pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
+curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "$DEST/$TARBALL" \
   "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/${TARBALL}"
 echo "${ORAS_SHA256[$ARCH]}  $DEST/$TARBALL" | sha256sum --check --strict -
 tar -xzf "$DEST/$TARBALL" -C "$DEST" oras
