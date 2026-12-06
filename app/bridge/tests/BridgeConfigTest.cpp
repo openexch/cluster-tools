@@ -236,7 +236,7 @@ TEST_CASE("BridgeConfigTest.credentialClassMustBeBridge")
     const bool classRefused = !r.ok() && mentions(r, "is a FORWARDER credential; ct-bridge needs BRIDGE");
     CHECK(classRefused); // CONFIG_CLASS_CHECK_OFF RED: the FORWARDER key passes
     env["CORE_AUTH_CREDENTIAL"] = "3:BRIDGE";
-    CHECK(mentions(parse(env), "CORE_AUTH_CREDENTIAL: credential spec must be keyId:class:secretHex"));
+    CHECK(mentions(parse(env), "CORE_AUTH_CREDENTIAL: credential must have exactly 3 fields separated by ':' (keyId:class:secretHex)"));
 }
 
 TEST_CASE("BridgeConfigTest.egressEndpointNotWildcard")

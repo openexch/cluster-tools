@@ -82,6 +82,8 @@ std::vector<std::uint8_t> CoreCredentials::encode() const
     return bytes;
 }
 
+// No error message carries any byte of the spec: a credential given with its fields in another
+// order would otherwise put the secret into the process log. Errors name the field by position.
 CredentialsResult parseCoreCredentials(std::string_view spec)
 {
     CredentialsResult result;
@@ -91,7 +93,7 @@ CredentialsResult parseCoreCredentials(std::string_view spec)
     if (std::string_view::npos == first || std::string_view::npos == second ||
         std::string_view::npos != spec.find(':', second + 1))
     {
-        result.error = "credential spec must be keyId:class:secretHex";
+        result.error = "credential must have exactly 3 fields separated by ':' (keyId:class:secretHex)";
         return result;
     }
     const std::string_view keyText = trim(spec.substr(0, first));
@@ -102,7 +104,7 @@ CredentialsResult parseCoreCredentials(std::string_view spec)
     const auto parsedKey = std::from_chars(keyText.data(), keyText.data() + keyText.size(), keyId);
     if (keyText.empty() || parsedKey.ec != std::errc() || parsedKey.ptr != keyText.data() + keyText.size())
     {
-        result.error = "credential keyId '" + std::string(keyText) + "' is not an int32";
+        result.error = "credential field 1 (keyId) is not an int32";
         return result;
     }
 
@@ -134,13 +136,14 @@ CredentialsResult parseCoreCredentials(std::string_view spec)
     }
     if (SessionClass::UNSET == sessionClass)
     {
-        result.error = "unknown session class '" + std::string(classText) + "'";
+        result.error = "credential field 2 (session class) is not a known class; expected one of "
+            "GATEWAY, FORWARDER, BRIDGE, ADMIN, TOOL, TREASURY (any case) or their codes 1..6";
         return result;
     }
 
     if (secretText.size() != 2 * CoreCredentials::SECRET_LENGTH)
     {
-        result.error = "secret must be exactly 32 bytes (64 hex chars), got " +
+        result.error = "credential field 3 (secret) must be exactly 64 hex chars (32 bytes), got " +
             std::to_string(secretText.size()) + " chars";
         return result;
     }
@@ -150,7 +153,7 @@ CredentialsResult parseCoreCredentials(std::string_view spec)
         const int lo = hexValue(secretText[2 * i + 1]);
         if (hi < 0 || lo < 0)
         {
-            result.error = "secret is not hex";
+            result.error = "credential field 3 (secret) is not hex";
             return result;
         }
         result.credentials.secret[i] = static_cast<std::uint8_t>((hi << 4) | lo);

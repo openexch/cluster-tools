@@ -83,6 +83,76 @@ TEST_CASE("core credentials: every malformed spec is refused")
     CHECK_FALSE(parseCoreCredentials("6:FORWARDER:" + std::string(63, '6') + "g").ok());
 }
 
+namespace
+{
+
+// A known secret with no repeated 16-char run, a key id and a class spelling that appear in no
+// error text of the parser (the class list in the field-2 error is upper case).
+const std::string KNOWN_SECRET = "0123456789abcdeffedcba98765432105a6b7c8d9e0f1a2b3c4d5e6f708192a3";
+const std::string KNOWN_KEY = "7341";
+const std::string KNOWN_CLASS = "Forwarder";
+
+void checkNoEcho(const std::string &spec, const std::string &error, const std::string &expected)
+{
+    INFO("spec: " << spec << " error: " << error);
+    REQUIRE_FALSE(error.empty());
+    CHECK(error.find(expected) != std::string::npos);
+    CHECK(error.find(KNOWN_KEY) == std::string::npos);
+    CHECK(error.find(KNOWN_CLASS) == std::string::npos);
+    for (std::size_t i = 0; i + 16 <= KNOWN_SECRET.size(); i++)
+    {
+        CHECK(error.find(KNOWN_SECRET.substr(i, 16)) == std::string::npos);
+    }
+}
+
+}
+
+TEST_CASE("core credentials: no error message echoes any field of the spec")
+{
+    REQUIRE(KNOWN_SECRET.size() == 64);
+    REQUIRE(parseCoreCredentials(KNOWN_KEY + ":" + KNOWN_CLASS + ":" + KNOWN_SECRET).ok());
+
+    struct Case
+    {
+        std::string spec;
+        std::string expected;
+    };
+    const std::string &k = KNOWN_KEY;
+    const std::string &c = KNOWN_CLASS;
+    const std::string &s = KNOWN_SECRET;
+    std::string badHex = s;
+    badHex[40] = 'g';
+    const Case cases[] = {
+        // field 1 (keyId) not an int32: secret or class first
+        { s + ":" + c + ":" + k, "credential field 1 (keyId) is not an int32" },
+        { s + ":" + k + ":" + c, "credential field 1 (keyId) is not an int32" },
+        { c + ":" + s + ":" + k, "credential field 1 (keyId) is not an int32" },
+        { c + ":" + k + ":" + s, "credential field 1 (keyId) is not an int32" },
+        // field 2 (session class) unknown: secret or key id second
+        { k + ":" + s + ":" + c, "credential field 2 (session class) is not a known class" },
+        { "-1:" + s + ":" + c, "credential field 2 (session class) is not a known class" },
+        { k + ":" + k + "0:" + s, "credential field 2 (session class) is not a known class" },
+        // wrong field count, secret included
+        { s + ":" + c, "credential must have exactly 3 fields" },
+        { k + ":" + c + ":" + s + ":" + k, "credential must have exactly 3 fields" },
+        { s, "credential must have exactly 3 fields" },
+        // field 3 (secret) of the wrong length or not hex
+        { k + ":" + c + ":" + s.substr(0, 62), "credential field 3 (secret) must be exactly 64 hex chars" },
+        { k + ":" + c + ":" + s + "00", "credential field 3 (secret) must be exactly 64 hex chars" },
+        { k + ":" + c + ":" + badHex, "credential field 3 (secret) is not hex" },
+    };
+    for (const Case &t : cases)
+    {
+        checkNoEcho(t.spec, parseCoreCredentials(t.spec).error, t.expected);
+    }
+
+    // the environment wrapper adds only the variable name
+    ::setenv("CT_TEST_CREDENTIAL", (s + ":" + c + ":" + k).c_str(), 1);
+    const CredentialsResult env = credentialsFromEnvironment(SessionClass::FORWARDER, "CT_TEST_CREDENTIAL");
+    checkNoEcho("env", env.error, "CT_TEST_CREDENTIAL: credential field 1 (keyId) is not an int32");
+    ::unsetenv("CT_TEST_CREDENTIAL");
+}
+
 TEST_CASE("credentials from the environment: missing refuses, the class is asserted")
 {
     ::unsetenv("CT_TEST_CREDENTIAL");
