@@ -96,15 +96,16 @@ jobs:
         run: |
           set -euo pipefail
           lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' dependencies.lock "$1"; }
-          echo "money_ref=$(lock money_schema_ref)" >> "$GITHUB_OUTPUT"
           echo "match_ref=$(lock match_schema_ref)" >> "$GITHUB_OUTPUT"
 
-      - name: Check out core at the money-schema pin
+      - name: Check out core main's history (the money schema is pinned by content)
         uses: actions/checkout@v4
         with:
           repository: openexch/core
-          ref: ${{ steps.pins.outputs.money_ref }}
+          ref: main
           path: pinned/core
+          fetch-depth: 0
+          filter: blob:none
           sparse-checkout: core-common/src/main/resources/sbe
           sparse-checkout-cone-mode: false
 

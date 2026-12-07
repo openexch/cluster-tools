@@ -5,7 +5,7 @@ add_executable(ct_client_it ClientIntegration.cpp)
 target_link_libraries(ct_client_it PRIVATE ct_client_aeron)
 target_compile_options(ct_client_it PRIVATE -Wall -Wextra)
 
-set(CT_IT_CORE_JAR "" CACHE FILEPATH "core-cluster.jar at money_schema_ref (integration tests)")
+set(CT_IT_CORE_JAR "" CACHE FILEPATH "core-cluster.jar carrying the pinned money schema (integration tests)")
 set(CT_IT_MATCH_JAR "" CACHE FILEPATH "match-cluster.jar at match_schema_ref (integration tests)")
 if(CT_INTEGRATION_TESTS)
     if(NOT EXISTS "${CT_IT_CORE_JAR}" OR NOT EXISTS "${CT_IT_MATCH_JAR}")

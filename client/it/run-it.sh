@@ -10,8 +10,9 @@
 # Usage: client/it/run-it.sh <cmake-build-dir> <core-cluster.jar> <match-cluster.jar>
 # Env:   IT_WORK   work dir for node state and logs (default: mktemp -d)
 #        IT_KEEP=1 keep the work dir
-# The jars must be built from the commits dependencies.lock pins (money_schema_ref,
-# match_schema_ref): `git archive <ref> | tar -x` then `mvn -o -DskipTests package`.
+# The core jar must carry the money schema dependencies.lock pins (a core main commit whose money-schema.xml is
+# money_schema_blob), the match jar must be built from match_schema_ref: `git archive <commit> | tar -x` then
+# `mvn -o -DskipTests package`.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
