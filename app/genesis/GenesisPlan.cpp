@@ -13,7 +13,7 @@ namespace {
 
 using json::Value;
 
-// One object's fields: required/optional reads with range checks; unknown keys are reported by finish().
+// One object's fields: every read is required and range-checked; unknown keys are reported by finish().
 class Fields
 {
 public:
@@ -43,24 +43,23 @@ public:
         return v;
     }
 
-    std::int64_t integer(const char *key, std::int64_t min, std::int64_t max, bool required = true,
-        std::int64_t fallback = 0)
+    std::int64_t integer(const char *key, std::int64_t min, std::int64_t max)
     {
-        const Value *v = take(key, required);
+        const Value *v = take(key, true);
         if (nullptr == v)
         {
-            return fallback;
+            return 0;
         }
         if (Value::Kind::INT != v->kind)
         {
             error(m_where + "." + key + " must be an integer, got " + json::kindName(v->kind));
-            return fallback;
+            return 0;
         }
         if (v->integer < min || v->integer > max)
         {
             error(m_where + "." + key + " must be in [" + std::to_string(min) + ", " + std::to_string(max) + "], got " +
                 std::to_string(v->integer));
-            return fallback;
+            return 0;
         }
         return v->integer;
     }
@@ -80,9 +79,9 @@ public:
         return v->text;
     }
 
-    const Value *array(const char *key, bool required = true)
+    const Value *array(const char *key)
     {
-        const Value *v = take(key, required);
+        const Value *v = take(key, true);
         if (nullptr == v)
         {
             return nullptr;
@@ -95,9 +94,9 @@ public:
         return v;
     }
 
-    const Value *object(const char *key, bool required = true)
+    const Value *object(const char *key)
     {
-        const Value *v = take(key, required);
+        const Value *v = take(key, true);
         if (nullptr == v)
         {
             return nullptr;
@@ -295,12 +294,11 @@ void parseLimits(const Value &v, GenesisPlan &plan, std::vector<std::string> &er
         return;
     }
     Limits &l = plan.limits;
-    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX, false, DEFAULT_LIMITS_VERSION));
-    l.requestTtlMs = f.integer("requestTtlMs", 1, I64_MAX, false, DEFAULT_REQUEST_TTL_MS);
-    l.requestPerUserCap = static_cast<std::int32_t>(
-        f.integer("requestPerUserCap", 1, I32_MAX, false, DEFAULT_REQUEST_PER_USER_CAP));
+    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX));
+    l.requestTtlMs = f.integer("requestTtlMs", 1, I64_MAX);
+    l.requestPerUserCap = static_cast<std::int32_t>(f.integer("requestPerUserCap", 1, I32_MAX));
     l.orderEventRingCapacity = static_cast<std::int32_t>(
-        f.integer("orderEventRingCapacity", 0, MAX_ORDER_EVENT_RING_CAPACITY, false, DEFAULT_ORDER_EVENT_RING_CAPACITY));
+        f.integer("orderEventRingCapacity", 0, MAX_ORDER_EVENT_RING_CAPACITY));
     f.finish();
 }
 
@@ -469,7 +467,7 @@ PlanResult parsePlan(const std::string &text)
     {
         parseRisk(*risk, plan, errors);
     }
-    if (const Value *limits = f.object("limits", false))
+    if (const Value *limits = f.object("limits"))
     {
         parseLimits(*limits, plan, errors);
     }

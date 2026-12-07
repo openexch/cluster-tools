@@ -22,7 +22,7 @@
 //                            maxOrdersPerSec, maxOrdersPerMin, maxOpenOrders, maxPositionPerMarket,
 //                            marketBuySlippageBps}] },
 //     "limits": { "configVersion": 1, "requestTtlMs": 900000, "requestPerUserCap": 2048,
-//                 "orderEventRingCapacity": 65536 },          // optional block, each key optional (these defaults)
+//                 "orderEventRingCapacity": 65536 },          // required, every key: the plan sets the record
 //     "funding": [{userId, assetId, amount, requestIdHigh, requestIdLow}]
 //   }
 //
@@ -37,11 +37,6 @@ inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // ADOPTed direc
 inline constexpr std::int64_t ME_GENESIS_BEHAVIOR = 2;          // the ME runs behaviour 2 only
 inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 13;         // order schema 13: the ME drops every earlier header
 
-// The limits record defaults: the core's genesis record (CoreLimitsSet description) with the demo request cap.
-inline constexpr std::uint32_t DEFAULT_LIMITS_VERSION = 1;
-inline constexpr std::int64_t DEFAULT_REQUEST_TTL_MS = 900'000;
-inline constexpr std::int32_t DEFAULT_REQUEST_PER_USER_CAP = 2048;
-inline constexpr std::int32_t DEFAULT_ORDER_EVENT_RING_CAPACITY = 65'536;
 inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v12): the core refuses above
 
 struct CoreMarket
@@ -80,10 +75,10 @@ struct RiskRow
 
 struct Limits
 {
-    std::uint32_t configVersion = DEFAULT_LIMITS_VERSION;
-    std::int64_t requestTtlMs = DEFAULT_REQUEST_TTL_MS;
-    std::int32_t requestPerUserCap = DEFAULT_REQUEST_PER_USER_CAP;
-    std::int32_t orderEventRingCapacity = DEFAULT_ORDER_EVENT_RING_CAPACITY;
+    std::uint32_t configVersion = 0;
+    std::int64_t requestTtlMs = 0;
+    std::int32_t requestPerUserCap = 0;
+    std::int32_t orderEventRingCapacity = 0;
 };
 
 struct Funding

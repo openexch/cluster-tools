@@ -140,7 +140,7 @@ TEST_CASE("json: integers only, duplicate keys refused, offsets named")
 
 // ------------------------------------------------------------------ the input file
 
-TEST_CASE("plan: the example input parses, limits default to the demo request cap")
+TEST_CASE("plan: the example input parses with its limits record")
 {
     const gn::GenesisPlan p = plan();
     CHECK(7301000000000001 == p.genesisId);
@@ -149,18 +149,93 @@ TEST_CASE("plan: the example input parses, limits default to the demo request ca
     CHECK(6 == p.assets.size());
     CHECK(5 == p.risk.size());
     CHECK(6 == p.funding.size());
+    CHECK(1 == p.limits.configVersion);
+    CHECK(900000 == p.limits.requestTtlMs);
     CHECK(2048 == p.limits.requestPerUserCap);
+    CHECK(65536 == p.limits.orderEventRingCapacity);
 
-    std::string text = example();
-    const auto at = text.find("  \"limits\"");
-    const auto end = text.find("},", at);
-    text.erase(at, end + 3 - at);
-    gn::PlanResult r = gn::parsePlan(text);
+    // values other than the example's are read as written, the ring's 0 (replay off) included
+    std::string text = replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 60000");
+    text = replaced(text, "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": 0");
+    const gn::PlanResult r = gn::parsePlan(text);
     REQUIRE_MESSAGE(r.ok(), (r.errors.empty() ? "" : r.errors.front()));
-    CHECK(2048 == r.plan.limits.requestPerUserCap);
-    CHECK(1 == r.plan.limits.configVersion);
-    CHECK(900000 == r.plan.limits.requestTtlMs);
-    CHECK(65536 == r.plan.limits.orderEventRingCapacity);
+    CHECK(60000 == r.plan.limits.requestTtlMs);
+    CHECK(0 == r.plan.limits.orderEventRingCapacity);
+}
+
+TEST_CASE("plan: the limits block and each of its keys are required, no default stands in")
+{
+    const std::string block = "  \"limits\": {\n"
+                              "    \"configVersion\": 1,\n"
+                              "    \"requestTtlMs\": 900000,\n"
+                              "    \"requestPerUserCap\": 2048,\n"
+                              "    \"orderEventRingCapacity\": 65536\n"
+                              "  },\n";
+    REQUIRE(std::string::npos != example().find(block));
+
+    SUBCASE("the block missing")
+    {
+        const gn::PlanResult r = gn::parsePlan(replaced(example(), block, ""));
+        CHECK_FALSE(r.ok());
+        CHECK(anyContains(r.errors, "the genesis input.limits is required"));
+    }
+    SUBCASE("the block empty: every key is named")
+    {
+        const gn::PlanResult r = gn::parsePlan(replaced(example(), block, "  \"limits\": {},\n"));
+        CHECK(4 == r.errors.size());
+        CHECK(anyContains(r.errors, "limits.configVersion is required"));
+        CHECK(anyContains(r.errors, "limits.requestTtlMs is required"));
+        CHECK(anyContains(r.errors, "limits.requestPerUserCap is required"));
+        CHECK(anyContains(r.errors, "limits.orderEventRingCapacity is required"));
+    }
+    SUBCASE("each key missing alone")
+    {
+        const char *lines[][2] = {
+            { "    \"configVersion\": 1,\n    \"requestTtlMs\"", "    \"requestTtlMs\"" },
+            { "    \"requestTtlMs\": 900000,\n", "" },
+            { "    \"requestPerUserCap\": 2048,\n", "" },
+            { ",\n    \"orderEventRingCapacity\": 65536\n", "\n" },
+        };
+        const char *keys[] = { "configVersion", "requestTtlMs", "requestPerUserCap", "orderEventRingCapacity" };
+        for (int i = 0; i < 4; ++i)
+        {
+            CAPTURE(keys[i]);
+            const gn::PlanResult r = gn::parsePlan(replaced(example(), block, replaced(block, lines[i][0], lines[i][1])));
+            REQUIRE(1 == r.errors.size());
+            CHECK(std::string("limits.") + keys[i] + " is required" == r.errors.front());
+        }
+    }
+    SUBCASE("wrong types are refused by name, never read as a default")
+    {
+        CHECK(anyContains(gn::parsePlan(replaced(example(), block, "  \"limits\": null,\n")).errors,
+            "the genesis input.limits must be an object, got null"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), block, "  \"limits\": [],\n")).errors,
+            "the genesis input.limits must be an object, got an array"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": null")).errors,
+            "limits.requestTtlMs must be an integer, got null"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": \"2048\"")).errors,
+            "limits.requestPerUserCap must be an integer, got a string"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": true")).errors,
+            "limits.orderEventRingCapacity must be an integer, got a boolean"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"configVersion\": 1,\n    \"requestTtlMs\"", "\"configVersion\": {},\n    \"requestTtlMs\"")).errors,
+            "limits.configVersion must be an integer, got an object"));
+        // a fraction is not an integer: the JSON reader refuses the document
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 900000.5")).errors,
+            "not valid JSON"));
+    }
+    SUBCASE("ambiguous: a duplicate key, an unknown key, out of range")
+    {
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2048, \"requestPerUserCap\": 256")).errors,
+            "duplicate key \"requestPerUserCap\""));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2048, \"cap\": 256")).errors,
+            "limits has an unknown key \"cap\""));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 0")).errors,
+            "limits.requestTtlMs must be in [1,"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": 11184811")).errors,
+            "limits.orderEventRingCapacity must be in [0, 11184810]"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": -1")).errors,
+            "limits.orderEventRingCapacity must be in [0,"));
+    }
 }
 
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
