@@ -134,6 +134,9 @@ constexpr std::int64_t I32_MAX = std::numeric_limits<std::int32_t>::max();
 constexpr std::int64_t U32_MAX = std::numeric_limits<std::uint32_t>::max();
 constexpr std::int64_t I64_MAX = std::numeric_limits<std::int64_t>::max();
 constexpr std::int64_t I64_MIN = std::numeric_limits<std::int64_t>::min();
+// Every configVersion stops one below U32_MAX: 4294967295 is the SBE uint32 null value of the field on each wire
+// (EngineConfig, RiskConfigSet, CoreLimitsSet), and an engine that recorded it could never take a later version.
+constexpr std::int64_t CONFIG_VERSION_MAX = U32_MAX - 1;
 
 bool printableSymbol(const std::string &s, std::size_t maxLength)
 {
@@ -152,7 +155,7 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
         return;
     }
     domain::EngineConfig &me = plan.me;
-    me.configVersion = f.integer("configVersion", 1, U32_MAX);
+    me.configVersion = f.integer("configVersion", 1, CONFIG_VERSION_MAX);
     const std::string impl = f.text("impl");
     me.impl = "array" == impl ? domain::EngineImpl::ARRAY : "direct" == impl ? domain::EngineImpl::DIRECT :
         domain::EngineImpl::UNKNOWN;
@@ -257,7 +260,7 @@ void parseRisk(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
     {
         return;
     }
-    plan.riskConfigVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX));
+    plan.riskConfigVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, CONFIG_VERSION_MAX));
     if (const Value *markets = f.array("markets"))
     {
         for (std::size_t i = 0; i < markets->items.size(); ++i)
@@ -294,8 +297,7 @@ void parseLimits(const Value &v, GenesisPlan &plan, std::vector<std::string> &er
         return;
     }
     Limits &l = plan.limits;
-    // U32_MAX is the SBE uint32 null value; a record at it could never be followed by a later version
-    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX - 1));
+    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, CONFIG_VERSION_MAX));
     l.requestTtlMs = f.integer("requestTtlMs", 1, I64_MAX);
     l.requestPerUserCap = static_cast<std::int32_t>(f.integer("requestPerUserCap", 1, I32_MAX));
     l.orderEventRingCapacity = static_cast<std::int32_t>(

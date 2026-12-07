@@ -85,11 +85,14 @@ TEST_CASE("configVersion must be a positive uint32 (tool-side rule)")
     config.configVersion = -1;
     CHECK_FALSE(invalidReason(config).empty());
 
-    config.configVersion = 4294967295LL; // uint32 max is representable...
+    config.configVersion = 4294967294LL; // the largest non-null uint32 is accepted...
     CHECK(invalidReason(config) == "");
 
-    config.configVersion = 4294967296LL; // ...its successor is not
-    CHECK_FALSE(invalidReason(config).empty());
+    config.configVersion = 4294967295LL; // ...the uint32 null value is refused, as the ME refuses it
+    CHECK(invalidReason(config).find("configVersion=4294967295 must be in [1, 4294967294]") == 0);
+
+    config.configVersion = 4294967296LL; // ...and so is a value a uint32 cannot carry
+    CHECK(invalidReason(config).find("configVersion=4294967296 must be in [1, 4294967294]") == 0);
 }
 
 TEST_CASE("behaviorVersion must be exactly 2 (tool-side)")

@@ -259,6 +259,37 @@ TEST_CASE("plan: the limits block and each of its keys are required, no default 
     }
 }
 
+TEST_CASE("plan: me.configVersion and risk.configVersion stop below the uint32 null value")
+{
+    struct Key
+    {
+        const char *name;
+        std::string from; // unique in the example: the key's line with its neighbour
+        std::string to;   // the same text with VALUE in place of the version
+    };
+    const Key keys[] = {
+        { "me.configVersion", "\"me\": {\n    \"configVersion\": 1,", "\"me\": {\n    \"configVersion\": VALUE," },
+        { "risk.configVersion", "\"risk\": {\n    \"configVersion\": 1,", "\"risk\": {\n    \"configVersion\": VALUE," },
+    };
+    for (const Key &k : keys)
+    {
+        CAPTURE(k.name);
+        const auto with = [&](const std::string &value) {
+            return gn::parsePlan(replaced(example(), k.from, replaced(k.to, "VALUE", value)));
+        };
+        for (const char *bad : { "0", "4294967295", "4294967296" })
+        {
+            CAPTURE(bad);
+            CHECK(anyContains(with(bad).errors,
+                std::string(k.name) + " must be in [1, 4294967294], got " + bad));
+        }
+        const gn::PlanResult top = with("4294967294");
+        REQUIRE_MESSAGE(top.ok(), (top.errors.empty() ? "" : top.errors.front()));
+        CHECK(4294967294 == ("me.configVersion" == std::string(k.name) ? top.plan.me.configVersion :
+                                static_cast<std::int64_t>(top.plan.riskConfigVersion)));
+    }
+}
+
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,

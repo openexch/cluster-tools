@@ -31,6 +31,9 @@ namespace
 // uint32 wire bounds; INT32_MAX is the engine's cap for the count-like fields
 // (EngineConfigState.invalidReason bounds them to Integer.MAX_VALUE).
 constexpr std::int64_t UINT32_MAX_VALUE = 4294967295LL;
+// configVersion stops one below: 4294967295 is the SBE uint32 null value, and the ME refuses it
+// (match EngineConfigState.java:61 UINT32_MAX_VALUE = 4294967294, applied to configVersion at :175).
+constexpr std::int64_t CONFIG_VERSION_MAX = 4294967294LL;
 constexpr std::int64_t INT32_MAX_VALUE = INT32_MAX;
 // The one ingress wire version this tool can name as a ceiling: order schema 13, the wire floor of the clean
 // genesis (the ME drops every earlier header) and the version this build is generated from.
@@ -60,13 +63,12 @@ EngineConfig normalized(EngineConfig config)
 
 std::string invalidReason(const EngineConfig &config)
 {
-    // TOOL-SIDE rule (see the header): the engine records any uint32, 0 included; this
-    // tool refuses the ambiguous 0 and anything a uint32 cannot carry.
-    if (config.configVersion < 1 || config.configVersion > UINT32_MAX_VALUE)
+    // The engine's rule (see the header): 0 is unset on the uint32 wire field and 4294967295 is its null value.
+    if (config.configVersion < 1 || config.configVersion > CONFIG_VERSION_MAX)
     {
         return "configVersion=" + std::to_string(config.configVersion) +
-            " must be in [1, " + std::to_string(UINT32_MAX_VALUE) +
-            "] (tool-side rule: 0 is indistinguishable from unset on the uint32 wire field)";
+            " must be in [1, " + std::to_string(CONFIG_VERSION_MAX) +
+            "] (0 is unset and 4294967295 is the null value of the uint32 wire field)";
     }
 
     // The v12 root fields: tool-side, refused here as the engine refuses them. No defaults anywhere: a zero here is a
