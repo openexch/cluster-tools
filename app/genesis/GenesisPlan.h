@@ -42,6 +42,9 @@ inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 13;         // order schema 
 // input (core.markets, risk.markets, me.markets) is refused outside [1, CORE_MAX_MARKET_ID].
 inline constexpr std::int32_t CORE_MARKET_SLOTS = 6;
 inline constexpr std::int32_t CORE_MAX_MARKET_ID = CORE_MARKET_SLOTS - 1;
+// The one asset scale the core records: CoreConfigStateMachine.SCALE (core CoreConfigStateMachine.java:40); any other
+// scale makes the CoreConfig INVALID.
+inline constexpr std::int64_t CORE_ASSET_SCALE = 8;
 inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v12): the core refuses above
 
 struct CoreMarket

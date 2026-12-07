@@ -382,6 +382,36 @@ TEST_CASE("plan: every marketId is in [1, 5], the markets the core runs")
     CHECK(5 == p.me.markets.back().marketId);
 }
 
+TEST_CASE("plan: the core section follows the core's CoreConfig rule")
+{
+    CHECK(8 == gn::CORE_ASSET_SCALE);
+    // asset scale: exactly the core's SCALE (CoreConfigStateMachine.java:40)
+    const std::string usd = "\"code\": \"USD\",\n        \"scale\": 8";
+    for (const char *bad : { "0", "7", "9", "18" })
+    {
+        CAPTURE(bad);
+        CHECK(anyContains(gn::parsePlan(replaced(example(), usd, std::string("\"code\": \"USD\",\n        \"scale\": ") + bad)).errors,
+            std::string("core.assets[0].scale must be in [8, 8], got ") + bad));
+    }
+    CHECK(8 == plan().assets.front().scale);
+
+    // the band edges on the tick grid; the example's core market 1 is tick 1, so give it tick 10
+    const std::string btc = "\"tickSize\": 1,\n        \"minPrice\": 1,\n        \"maxPrice\": 1000000000000000,";
+    const auto band = [&](const char *tick, const char *minPrice, const char *maxPrice) {
+        return gn::parsePlan(replaced(example(), btc,
+            std::string("\"tickSize\": ") + tick + ",\n        \"minPrice\": " + minPrice + ",\n        \"maxPrice\": " +
+                maxPrice + ","));
+    };
+    CHECK(anyContains(band("10", "15", "1000").errors, "core market 1: minPrice 15 is not a multiple of tickSize 10"));
+    CHECK(anyContains(band("10", "10", "1005").errors, "core market 1: maxPrice 1005 is not a multiple of tickSize 10"));
+    const gn::PlanResult both = band("10", "11", "1001");
+    CHECK(2 == both.errors.size());
+    const gn::PlanResult edge = band("10", "10", "1000");
+    REQUIRE_MESSAGE(edge.ok(), (edge.errors.empty() ? "" : edge.errors.front()));
+    CHECK(10 == edge.plan.markets.front().minPrice);
+    CHECK(1000 == edge.plan.markets.front().maxPrice);
+}
+
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,

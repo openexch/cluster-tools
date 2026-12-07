@@ -247,7 +247,7 @@ void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
             {
                 a.error(a.where() + ".code must be 1..8 printable ASCII characters, got \"" + row.code + "\"");
             }
-            row.scale = static_cast<std::uint8_t>(a.integer("scale", 0, 18));
+            row.scale = static_cast<std::uint8_t>(a.integer("scale", CORE_ASSET_SCALE, CORE_ASSET_SCALE));
             a.finish();
             plan.assets.push_back(row);
         }
@@ -382,6 +382,17 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
         if (m.maxPrice <= m.minPrice)
         {
             errors.push_back(name + ": maxPrice must be above minPrice");
+        }
+        // the core's tick/band check (core CoreConfigStateMachine.java:276-277): both band edges sit on the tick grid
+        if (0 != m.minPrice % m.tickSize)
+        {
+            errors.push_back(name + ": minPrice " + std::to_string(m.minPrice) + " is not a multiple of tickSize " +
+                std::to_string(m.tickSize));
+        }
+        if (0 != m.maxPrice % m.tickSize)
+        {
+            errors.push_back(name + ": maxPrice " + std::to_string(m.maxPrice) + " is not a multiple of tickSize " +
+                std::to_string(m.tickSize));
         }
     }
     for (const domain::MarketDef &def : plan.me.markets)
