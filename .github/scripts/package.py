@@ -7,7 +7,8 @@ each file's goos/goarch, and the installed name is the file name without that su
 JVM jar) has goarch "all" and is published once, for every architecture.
 
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
-  stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json
+  stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json;
+             an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR
   manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -38,6 +40,13 @@ ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+# The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
+# staged as, and must not need a glibc symbol version newer than the one that release ships.
+ELF_MACHINE = {"amd64": 0x3E, "arm64": 0xB7}
+SHT_GNU_VERNEED = 0x6FFFFFFE
+GLIBC_FLOOR = "2.39"
+GLIBC_FLOOR_OS = "Ubuntu 24.04"
 
 
 def refuse(msg):
@@ -56,6 +65,80 @@ def sha256_of(path):
 def check_sha(value, what):
     if not SHA_RE.match(value or ""):
         refuse(f"{what} must be a full 40-hex commit sha, got {value!r}")
+
+
+def elf_info(path):
+    """None for a file that is not ELF; else (e_machine, [glibc versions it needs]) of a 64-bit little-endian ELF.
+
+    The versions come from the GNU version-needs section (.gnu.version_r), which strip keeps: every GLIBC_x.y the
+    dynamic loader checks at start. A static binary has none."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"\x7fELF":
+        return None
+    if data[4] != 2 or data[5] != 1:
+        refuse(f"{path}: not a 64-bit little-endian ELF")
+    machine, = struct.unpack_from("<H", data, 18)
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
+    if shnum == 0 or shentsize != 64:
+        refuse(f"{path}: an ELF without section headers: its glibc needs cannot be read")
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    needs = []
+    for _name, sh_type, _flags, _addr, offset, _size, link, info, _align, _entsize in sections:
+        if sh_type != SHT_GNU_VERNEED:
+            continue
+        stroff = sections[link][4]
+
+        def cstr(at):
+            return data[stroff + at:data.index(b"\0", stroff + at)].decode()
+
+        vn = offset
+        for _ in range(info):
+            _version, cnt, _file, aux, nxt = struct.unpack_from("<HHIII", data, vn)
+            va = vn + aux
+            for _ in range(cnt):
+                _hash, _vflags, _other, name, vnext = struct.unpack_from("<IHHII", data, va)
+                n = cstr(name)
+                if n.startswith("GLIBC_"):
+                    needs.append(n)
+                va += vnext
+            vn += nxt
+    return machine, needs
+
+
+def glibc_version(name):
+    """GLIBC_2.38 -> (2, 38). GLIBC_ABI_DT_RELR is the marker of glibc 2.36's packed relocations; anything else that is
+    not a numbered version (GLIBC_PRIVATE) is refused: no stock install promises it."""
+    if name == "GLIBC_ABI_DT_RELR":
+        return (2, 36)
+    m = re.match(r"^GLIBC_([0-9]+(?:\.[0-9]+)*)$", name)
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def check_elf(path, goarch):
+    """An ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR; a non-ELF file passes."""
+    info = elf_info(path)
+    if info is None:
+        return "not ELF"
+    machine, needs = info
+    if goarch == "all":
+        refuse(f"{path} is an ELF binary staged as architecture-neutral")
+    if machine != ELF_MACHINE[goarch]:
+        refuse(f"{path}: ELF machine {machine:#x}, {goarch} is {ELF_MACHINE[goarch]:#x}")
+    floor = glibc_version(f"GLIBC_{GLIBC_FLOOR}")
+    newest = (0,)
+    for n in needs:
+        v = glibc_version(n)
+        if v is None:
+            refuse(f"{path} needs {n}, which no stock glibc promises")
+        if v > floor:
+            refuse(f"{path} needs {n}; the floor is glibc {GLIBC_FLOOR} ({GLIBC_FLOOR_OS})")
+        newest = max(newest, v)
+    need = "no glibc symbol version" if not needs else "GLIBC_" + ".".join(map(str, newest))
+    return f"ELF {goarch}, needs {need}"
 
 
 def cmd_stage(a):
@@ -86,6 +169,7 @@ def cmd_stage(a):
         src = os.path.join(a.dist, f)
         if not os.path.isfile(src):
             refuse(f"{src} does not exist")
+        print(f"{f}: {check_elf(src, a.goarch)}")
         name = f"{f}-{a.goos}-{a.goarch}"
         dst = os.path.join(a.out, "files", name)
         shutil.copyfile(src, dst)
@@ -265,6 +349,10 @@ def cmd_pull(a):
         with open(a.expect_manifest, "rb") as x, open(os.path.join(a.out, MANIFEST), "rb") as y:
             if x.read() != y.read():
                 refuse("the pulled manifest.json is not the one this job wrote")
+    if a.arch:
+        got = sorted({e["goarch"] for e in m["artifacts"]})
+        if got != sorted(set(a.arch)):
+            refuse(f"{a.tag} carries architectures {got}, not the required {sorted(set(a.arch))}")
     print(f"pulled {a.repository if not a.layout else a.layout}:{a.tag}: OCI manifest and every file verified")
 
 
@@ -334,6 +422,7 @@ def main():
         if name == "pull":
             s.add_argument("--out", required=True)
             s.add_argument("--expect-manifest")
+            s.add_argument("--arch", action="append", help="an architecture the package must carry (repeat for each)")
         s.set_defaults(fn=fn)
 
     a = p.parse_args()
