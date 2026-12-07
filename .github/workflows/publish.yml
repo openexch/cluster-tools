@@ -3,12 +3,14 @@
 # the live money path, and a cmake build of aeron there would take RAM and CPU from it.
 #
 #   S3 (push to main, v* tag): arm64 only, under the commit sha or releases/<tag>. Same pipeline, bucket, role and prefix
-#      discipline as match's publish job. The console reads it until its GHCR side is live.
-#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/cluster-tools-package:<full sha>, one OCI artifact holding every file
-#      of linux/amd64 and linux/arm64 and manifest.json. A merge is never a deploy: dispatching this workflow is the
-#      deliberate act that makes a main commit deployable on the edge channel. Input `ref` (default main) resolves to a
-#      full sha that must be on main's history; `dry_run` builds and tests both architectures, packages them into a
-#      local OCI layout and pushes nothing.
+#      discipline as match's publish job. The console reads it while its engine source is s3
+#      (its default; ARTIFACT_BUCKET).
+#   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/cluster-tools-package:<full sha>, one OCI artifact holding every
+#      file of linux/amd64 and linux/arm64 and manifest.json. Every main commit is published; publishing is not
+#      deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
+#      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
+#      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes
+#      nothing.
 #   Release (v* tag): linux/amd64 and linux/arm64, a GitHub Release with every file and SHA256SUMS and manifest.json
 #      uploaded last, and the same files on GHCR under the tag's sha.
 #
@@ -49,10 +51,8 @@ jobs:
     # role that do not exist in a fresh clone or a fork):
     #   gh variable set ARTIFACT_PUBLISH --body true -R openexch/cluster-tools
     # (The IAM role's trust policy must also list this repo; cloud-console's scripts/setup-artifact-pipeline.sh is the
-    # record of that list.) A tag always builds its release; a dispatch always builds its edge package.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || vars.ARTIFACT_PUBLISH == 'true'))
+    # record of that list.) Without it a push still builds and publishes its GHCR package (edge on main, release on a
+    # tag); a dispatch always builds its edge package.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -89,8 +89,8 @@ jobs:
           set -euo pipefail
           refuse() { echo "::error::$*"; exit 1; }
           git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
-          # A plain push to main publishes only the S3 copy, which is arm64: it builds nothing else.
-          S3=false; PACKAGE=false; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64"]'
+          # Every build is both architectures of the engine hosts (Ubuntu 24.04, amd64 and arm64).
+          S3=false; PACKAGE=true; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
           case "$EVENT" in
             push)
               SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
@@ -98,8 +98,10 @@ jobs:
               if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
                 # A release: both architectures, a GitHub Release and GHCR. A tag that is not vX.Y.Z is refused by the
                 # manifest step (package.py), so it gets no release; the S3 publish of the tag runs as before.
-                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; ARCHES='["arm64","amd64"]'
-                PACKAGE=true; PUSH_GHCR=true; RELEASE=true
+                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
+              else
+                # A push to main: the edge package of this commit on GHCR.
+                CHANNEL=edge; PUSH_GHCR=true
               fi
               ;;
             workflow_dispatch)
@@ -114,8 +116,8 @@ jobs:
               fi
               git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
                 || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
-              REF=refs/heads/main; CHANNEL=edge; PACKAGE=true; ARCHES='["arm64","amd64"]'
-              # Both architectures of the engine hosts. A dry run builds and packages them and pushes nothing.
+              REF=refs/heads/main; CHANNEL=edge
+              # A dry run builds and packages both architectures and pushes nothing.
               [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
