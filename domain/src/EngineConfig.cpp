@@ -28,9 +28,11 @@ constexpr bool genesisIdRuleReverted() noexcept
 namespace
 {
 
-// uint32 wire bounds; INT32_MAX is the engine's cap for the count-like fields
+// INT32_MAX is the engine's cap for the count-like fields, commandLedgerCapacity included
 // (EngineConfigState.invalidReason bounds them to Integer.MAX_VALUE).
-constexpr std::int64_t UINT32_MAX_VALUE = 4294967295LL;
+// configVersion stops one below: 4294967295 is the SBE uint32 null value, and the ME refuses it
+// (match EngineConfigState.java:61 UINT32_MAX_VALUE = 4294967294, applied to configVersion at :175).
+constexpr std::int64_t CONFIG_VERSION_MAX = 4294967294LL;
 constexpr std::int64_t INT32_MAX_VALUE = INT32_MAX;
 // The one ingress wire version this tool can name as a ceiling: order schema 13, the wire floor of the clean
 // genesis (the ME drops every earlier header) and the version this build is generated from.
@@ -60,13 +62,12 @@ EngineConfig normalized(EngineConfig config)
 
 std::string invalidReason(const EngineConfig &config)
 {
-    // TOOL-SIDE rule (see the header): the engine records any uint32, 0 included; this
-    // tool refuses the ambiguous 0 and anything a uint32 cannot carry.
-    if (config.configVersion < 1 || config.configVersion > UINT32_MAX_VALUE)
+    // The engine's rule (see the header): 0 is unset on the uint32 wire field and 4294967295 is its null value.
+    if (config.configVersion < 1 || config.configVersion > CONFIG_VERSION_MAX)
     {
         return "configVersion=" + std::to_string(config.configVersion) +
-            " must be in [1, " + std::to_string(UINT32_MAX_VALUE) +
-            "] (tool-side rule: 0 is indistinguishable from unset on the uint32 wire field)";
+            " must be in [1, " + std::to_string(CONFIG_VERSION_MAX) +
+            "] (0 is unset and 4294967295 is the null value of the uint32 wire field)";
     }
 
     // The v12 root fields: tool-side, refused here as the engine refuses them. No defaults anywhere: a zero here is a
@@ -76,10 +77,11 @@ std::string invalidReason(const EngineConfig &config)
         return "behaviorVersion=" + std::to_string(config.behaviorVersion) + " must be " +
             std::to_string(BEHAVIOR_VERSION) + " (the only behaviour the ME runs; behaviour 1 is retired)";
     }
-    if (config.commandLedgerCapacity < 1 || config.commandLedgerCapacity > UINT32_MAX_VALUE)
+    // The ME's own bound (match EngineConfigState.java:186): the uint32 wire field is capped to Integer.MAX_VALUE.
+    if (config.commandLedgerCapacity < 1 || config.commandLedgerCapacity > INT32_MAX_VALUE)
     {
         return "commandLedgerCapacity=" + std::to_string(config.commandLedgerCapacity) +
-            " must be in [1, " + std::to_string(UINT32_MAX_VALUE) + "]";
+            " must be in [1, " + std::to_string(INT32_MAX_VALUE) + "]";
     }
     // genesisId in [1, 2^63-1] everywhere (meEpoch := genesisId; the core and the bridge treat an
     // epoch < 1 as unset or invalid). 0 is also indistinguishable from unset on the int64 wire field.

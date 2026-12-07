@@ -259,6 +259,159 @@ TEST_CASE("plan: the limits block and each of its keys are required, no default 
     }
 }
 
+TEST_CASE("plan: me.configVersion and risk.configVersion stop below the uint32 null value")
+{
+    struct Key
+    {
+        const char *name;
+        std::string from; // unique in the example: the key's line with its neighbour
+        std::string to;   // the same text with VALUE in place of the version
+    };
+    const Key keys[] = {
+        { "me.configVersion", "\"me\": {\n    \"configVersion\": 1,", "\"me\": {\n    \"configVersion\": VALUE," },
+        { "risk.configVersion", "\"risk\": {\n    \"configVersion\": 1,", "\"risk\": {\n    \"configVersion\": VALUE," },
+    };
+    for (const Key &k : keys)
+    {
+        CAPTURE(k.name);
+        const auto with = [&](const std::string &value) {
+            return gn::parsePlan(replaced(example(), k.from, replaced(k.to, "VALUE", value)));
+        };
+        for (const char *bad : { "0", "4294967295", "4294967296" })
+        {
+            CAPTURE(bad);
+            CHECK(anyContains(with(bad).errors,
+                std::string(k.name) + " must be in [1, 4294967294], got " + bad));
+        }
+        const gn::PlanResult top = with("4294967294");
+        REQUIRE_MESSAGE(top.ok(), (top.errors.empty() ? "" : top.errors.front()));
+        CHECK(4294967294 == ("me.configVersion" == std::string(k.name) ? top.plan.me.configVersion :
+                                static_cast<std::int64_t>(top.plan.riskConfigVersion)));
+    }
+}
+
+TEST_CASE("plan: me and risk values the engines refuse are refused here")
+{
+    const auto errorsOf = [](const std::string &from, const std::string &to) {
+        return gn::parsePlan(replaced(example(), from, to)).errors;
+    };
+    const auto accepted = [](const std::string &from, const std::string &to) {
+        const gn::PlanResult r = gn::parsePlan(replaced(example(), from, to));
+        CHECK_MESSAGE(r.ok(), (r.errors.empty() ? "" : r.errors.front()));
+        return r;
+    };
+
+    // ME: commandLedgerCapacity in [1, Integer.MAX_VALUE] (EngineConfigState.java:186)
+    const std::string ledger = "\"commandLedgerCapacity\": 100000";
+    for (const char *bad : { "0", "2147483648", "4294967295" })
+    {
+        CAPTURE(bad);
+        CHECK(anyContains(errorsOf(ledger, std::string("\"commandLedgerCapacity\": ") + bad),
+            std::string("me.commandLedgerCapacity must be in [1, 2147483647], got ") + bad));
+    }
+    CHECK(2147483647 == accepted(ledger, "\"commandLedgerCapacity\": 2147483647").plan.me.commandLedgerCapacity);
+
+    // core risk (MarketRisk.valid), on the first risk row; each key's first occurrence in the example is that row
+    struct Bound
+    {
+        const char *key;
+        const char *example; // the example's value
+        const char *refused; // just outside the core's range
+        const char *range;   // the refusal's range text
+        const char *edge;    // the core's own edge: accepted
+    };
+    const Bound bounds[] = {
+        { "minQuantity", "1", "0", "[1, 9223372036854775807]", "1" },
+        { "maxQuantity", "100000000000000", "0", "[1, 9223372036854775807]", "1" },
+        { "priceCollarBps", "5000", "2147483648", "[0, 2147483647]", "2147483647" },
+        { "maxOrdersPerSec", "1000", "0", "[1, 2147483647]", "1" },
+        { "maxOrdersPerMin", "30000", "0", "[1, 2147483647]", "1000" },
+        { "maxOpenOrders", "5000", "0", "[1, 2147483647]", "1" },
+        { "maxPositionPerMarket", "9223372036854775807", "0", "[1, 9223372036854775807]", "1" },
+        { "marketBuySlippageBps", "100", "10001", "[0, 10000]", "10000" },
+    };
+    for (const Bound &b : bounds)
+    {
+        CAPTURE(b.key);
+        const std::string from = std::string("\"") + b.key + "\": " + b.example;
+        CHECK(anyContains(errorsOf(from, std::string("\"") + b.key + "\": " + b.refused),
+            std::string("risk.markets[0].") + b.key + " must be in " + b.range + ", got " + b.refused));
+        accepted(from, std::string("\"") + b.key + "\": " + b.edge);
+    }
+    // the priceCollarBps and marketBuySlippageBps uint32 null value too
+    CHECK(anyContains(errorsOf("\"priceCollarBps\": 5000", "\"priceCollarBps\": 4294967295"),
+        "risk.markets[0].priceCollarBps must be in [0, 2147483647], got 4294967295"));
+
+    // maxOrdersPerMin at least maxOrdersPerSec
+    CHECK(anyContains(errorsOf("\"maxOrdersPerMin\": 30000", "\"maxOrdersPerMin\": 999"),
+        "risk row of market 1: maxOrdersPerMin below maxOrdersPerSec"));
+}
+
+TEST_CASE("plan: every marketId is in [1, 5], the markets the core runs")
+{
+    CHECK(5 == gn::CORE_MAX_MARKET_ID);
+    // the example's market 5 in each table: the marketId line and what follows it
+    struct Table
+    {
+        const char *where;
+        std::string rest;
+    };
+    const Table tables[] = {
+        { "me.markets[4]", ",\n        \"symbol\": \"DOGE-USD\",\n        \"minPrice\"" },
+        { "core.markets[4]", ",\n        \"symbol\": \"DOGE-USD\",\n        \"baseAssetId\"" },
+        { "risk.markets[4]", ",\n        \"minQuantity\": 1,\n        \"maxQuantity\": 100000000000000,\n        \"minNotional\": 0,\n        \"maxNotional\": 9223372036854775807,\n        \"priceCollarBps\": 5000,\n        \"maxOrdersPerSec\": 1000,\n        \"maxOrdersPerMin\": 30000,\n        \"maxOpenOrders\": 5000,\n        \"maxPositionPerMarket\": 9223372036854775807,\n        \"marketBuySlippageBps\": 100\n      }\n    ]" },
+    };
+    for (const Table &t : tables)
+    {
+        CAPTURE(t.where);
+        for (const char *bad : { "0", "6", "2147483647" })
+        {
+            CAPTURE(bad);
+            const std::string from = "\"marketId\": 5" + t.rest;
+            const std::string to = std::string("\"marketId\": ") + bad + t.rest;
+            CHECK(anyContains(gn::parsePlan(replaced(example(), from, to)).errors,
+                std::string(t.where) + ".marketId must be in [1, 5], got " + bad));
+        }
+    }
+    // the edges: the example runs markets 1..5 in all three tables
+    const gn::GenesisPlan p = plan();
+    CHECK(1 == p.markets.front().marketId);
+    CHECK(5 == p.markets.back().marketId);
+    CHECK(1 == p.risk.front().marketId);
+    CHECK(5 == p.risk.back().marketId);
+    CHECK(5 == p.me.markets.back().marketId);
+}
+
+TEST_CASE("plan: the core section follows the core's CoreConfig rule")
+{
+    CHECK(8 == gn::CORE_ASSET_SCALE);
+    // asset scale: exactly the core's SCALE (CoreConfigStateMachine.java:40)
+    const std::string usd = "\"code\": \"USD\",\n        \"scale\": 8";
+    for (const char *bad : { "0", "7", "9", "18" })
+    {
+        CAPTURE(bad);
+        CHECK(anyContains(gn::parsePlan(replaced(example(), usd, std::string("\"code\": \"USD\",\n        \"scale\": ") + bad)).errors,
+            std::string("core.assets[0].scale must be in [8, 8], got ") + bad));
+    }
+    CHECK(8 == plan().assets.front().scale);
+
+    // the band edges on the tick grid; the example's core market 1 is tick 1, so give it tick 10
+    const std::string btc = "\"tickSize\": 1,\n        \"minPrice\": 1,\n        \"maxPrice\": 1000000000000000,";
+    const auto band = [&](const char *tick, const char *minPrice, const char *maxPrice) {
+        return gn::parsePlan(replaced(example(), btc,
+            std::string("\"tickSize\": ") + tick + ",\n        \"minPrice\": " + minPrice + ",\n        \"maxPrice\": " +
+                maxPrice + ","));
+    };
+    CHECK(anyContains(band("10", "15", "1000").errors, "core market 1: minPrice 15 is not a multiple of tickSize 10"));
+    CHECK(anyContains(band("10", "10", "1005").errors, "core market 1: maxPrice 1005 is not a multiple of tickSize 10"));
+    const gn::PlanResult both = band("10", "11", "1001");
+    CHECK(2 == both.errors.size());
+    const gn::PlanResult edge = band("10", "10", "1000");
+    REQUIRE_MESSAGE(edge.ok(), (edge.errors.empty() ? "" : edge.errors.front()));
+    CHECK(10 == edge.plan.markets.front().minPrice);
+    CHECK(1000 == edge.plan.markets.front().maxPrice);
+}
+
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,

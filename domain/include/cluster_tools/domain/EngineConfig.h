@@ -31,21 +31,20 @@
 // rules, and this tool refuses before the wire what S2 will:
 //
 //   behaviorVersion         exactly 2 (the only behaviour the ME runs; 1 is retired)
-//   commandLedgerCapacity   in [1, UINT32_MAX]
+//   commandLedgerCapacity   in [1, 2147483647] (the ME caps the uint32 field to Integer.MAX_VALUE,
+//                           match EngineConfigState.java:186)
 //   genesisId               in [1, 2^63-1] (the operator's random nonce; meEpoch := genesisId, and 0
 //                           is "never set" on the int64 wire field; the tool requires the
 //                           key and never generates one)
 //   maxWireVersion          exactly 13 (the recorded ingress ceiling: the genesis wire floor and this build)
 //
-// One further rule is TOOL-SIDE ONLY and deliberately stricter than the engine:
+// One further rule, the engine's own (match EngineConfigState.java:175):
 //
-//   configVersion       in [1, UINT32_MAX]. The engine (as of match cd85640) records
-//                       whatever uint32 arrives, 0 included. This tool refuses 0 —
-//                       on a uint32 wire field, 0 is indistinguishable from "field
-//                       never set", and an ambiguous config generation is exactly the
-//                       kind of silent default that hides errors. The upper bound is
-//                       wire representability: a value that cannot ride a uint32
-//                       must fail here, not truncate silently in the encoder.
+//   configVersion       in [1, 4294967294]. On the uint32 wire field 0 is
+//                       indistinguishable from "field never set" and 4294967295 is
+//                       the SBE null value; a recorded null could never be followed
+//                       by a later version. A value outside the range fails here,
+//                       never truncates in the encoder.
 //
 // Like the engine, validation runs on the NORMALIZED view: the engine sorts markets by
 // marketId the moment a command is decoded (EngineConfigState.of), so wire order can
