@@ -229,10 +229,31 @@ TEST_CASE("plan: the limits block and each of its keys are required, no default 
             "duplicate key \"requestPerUserCap\""));
         CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2048, \"cap\": 256")).errors,
             "limits has an unknown key \"cap\""));
+    }
+    SUBCASE("boundaries: each value just outside its range is refused with the range and the value")
+    {
+        const std::string version = "\"configVersion\": 1,\n    \"requestTtlMs\"";
+        const auto withVersion = [&](const std::string &value) {
+            return gn::parsePlan(replaced(example(), version, "\"configVersion\": " + value + ",\n    \"requestTtlMs\""));
+        };
+        CHECK(anyContains(withVersion("0").errors, "limits.configVersion must be in [1, 4294967294], got 0"));
+        // 4294967295 is the SBE uint32 null value: refused, never sent
+        CHECK(anyContains(withVersion("4294967295").errors,
+            "limits.configVersion must be in [1, 4294967294], got 4294967295"));
+        CHECK(anyContains(withVersion("4294967296").errors,
+            "limits.configVersion must be in [1, 4294967294], got 4294967296"));
+        const gn::PlanResult top = withVersion("4294967294");
+        REQUIRE_MESSAGE(top.ok(), (top.errors.empty() ? "" : top.errors.front()));
+        CHECK(4294967294u == top.plan.limits.configVersion);
+
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 0")).errors,
+            "limits.requestPerUserCap must be in [1, 2147483647], got 0"));
+        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2147483648")).errors,
+            "limits.requestPerUserCap must be in [1, 2147483647], got 2147483648"));
         CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 0")).errors,
-            "limits.requestTtlMs must be in [1,"));
+            "limits.requestTtlMs must be in [1, 9223372036854775807], got 0"));
         CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": 11184811")).errors,
-            "limits.orderEventRingCapacity must be in [0, 11184810]"));
+            "limits.orderEventRingCapacity must be in [0, 11184810], got 11184811"));
         CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": -1")).errors,
             "limits.orderEventRingCapacity must be in [0,"));
     }

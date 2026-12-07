@@ -294,7 +294,8 @@ void parseLimits(const Value &v, GenesisPlan &plan, std::vector<std::string> &er
         return;
     }
     Limits &l = plan.limits;
-    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX));
+    // U32_MAX is the SBE uint32 null value; a record at it could never be followed by a later version
+    l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, U32_MAX - 1));
     l.requestTtlMs = f.integer("requestTtlMs", 1, I64_MAX);
     l.requestPerUserCap = static_cast<std::int32_t>(f.integer("requestPerUserCap", 1, I32_MAX));
     l.orderEventRingCapacity = static_cast<std::int32_t>(
