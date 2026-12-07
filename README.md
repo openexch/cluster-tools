@@ -304,7 +304,7 @@ ct-genesis <verb> genesis.json
 | `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
 | `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 12), then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN |
-| `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (request cap, default 2048) | every risk row and the limits record equal to the input |
+| `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (the input's `limits` block: required, every key) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN |
 | `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 4) and a record naming this `genesisId` |
