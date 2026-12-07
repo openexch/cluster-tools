@@ -37,6 +37,12 @@ function(ct_verify_feed_harness jar lock_file work_dir)
     ct_lock_string("${lock}" feed_harness_sha256 want_jar)
     file(REMOVE_RECURSE "${work_dir}")
     file(MAKE_DIRECTORY "${work_dir}")
+    # list first: file(ARCHIVE_EXTRACT) of a missing entry is a bare tar error that names no cause
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${jar}" OUTPUT_VARIABLE entries ERROR_QUIET
+        RESULT_VARIABLE list_result)
+    if(NOT list_result EQUAL 0 OR NOT entries MATCHES "(^|\n)META-INF/feed-harness.properties(\n|$)")
+        message(FATAL_ERROR "${jar} carries no META-INF/feed-harness.properties: not a feed harness jar")
+    endif()
     file(ARCHIVE_EXTRACT INPUT "${jar}" DESTINATION "${work_dir}" PATTERNS "META-INF/feed-harness.properties")
     if(NOT EXISTS "${work_dir}/META-INF/feed-harness.properties")
         message(FATAL_ERROR "${jar} carries no META-INF/feed-harness.properties: not a feed harness jar")

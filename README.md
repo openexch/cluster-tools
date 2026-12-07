@@ -358,8 +358,11 @@ The core pins are content ids, never a commit: nothing in core has to stay on a 
 - Feed harness: `feed_harness_sha256` (the jar's bytes), `feed_harness_url` (its asset in core's `feed-harness`
   release, published only from core main commits) and `feed_harness_main_tree_id`, the core production code the jar
   carries: the sha256 of the sorted `<path> <blob id>` lines of every core `<module>/src/main/` file, recomputable
-  from the jar's `core_commit` with `git ls-tree -r`. `cmake/VerifyFeedHarness.cmake` checks all three and that the
-  jar's money schema sha256 is `money_schema_sha256`.
+  from the jar's `core_commit` with `git ls-tree -r`. It covers core's `src/main` only (the production code the
+  harness grades against); the harness's own test-scope code, its dependencies and its build are pinned by
+  `feed_harness_sha256`. `cmake/VerifyFeedHarness.cmake` checks all three, that the jar was built from a clean tree
+  and that its money schema sha256 is `money_schema_sha256`; CI also checks that the jar's `core_commit` is on core
+  main (`scripts/check-harness-on-main.sh`). `feed_harness.pin_gate` proves the refusals.
 
 A core change that does not touch `money-schema.xml` moves no pin here. To take a newer schema or harness, bump the
 pins; the codec goldens then fail until `adapters/sbe/tests/golden/regen.sh` is re-run with a core jar that carries

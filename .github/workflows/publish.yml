@@ -122,7 +122,7 @@ jobs:
           lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${RUNNER_TEMP}/built.lock" "$1"; }
           MONEY_REPO=$(lock money_schema_repo); MONEY_SHA256=$(lock money_schema_sha256); MONEY_MIN=$(lock money_schema_min_version)
           [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
-          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${MONEY_REPO}.git" "${RUNNER_TEMP}/core-main"
+          scripts/clone-main.sh "https://github.com/${MONEY_REPO}.git" "${RUNNER_TEMP}/core-main"
           scripts/fetch-money-schema.sh "${RUNNER_TEMP}/core-main" "${RUNNER_TEMP}/money-schema.xml" "${RUNNER_TEMP}/built.lock" \
             || refuse "the money schema dependencies.lock pins is not on core main with its sha256"
           MONEY_VERSION=$(python3 -I -c 'import sys, xml.etree.ElementTree as E; v = E.parse(sys.argv[1]).getroot().get("version"); assert v and v.isdigit() and int(v) > 0; print(int(v))' "${RUNNER_TEMP}/money-schema.xml")
@@ -275,6 +275,15 @@ jobs:
           filter: blob:none
           sparse-checkout: core-common/src/main/resources/sbe
           sparse-checkout-cone-mode: false
+
+      # The pinned harness jar is a build of a core main commit (its core_commit), checked here and not only by
+      # core's publish workflow, which a manual run could bypass
+      - name: Check the feed harness was built from a core main commit
+        run: |
+          set -euo pipefail
+          JAR=$(sed -n 's/^-DCT_FEED_HARNESS_JAR=//p' deps.args)
+          [ -n "$JAR" ] || { echo "::error::deps.args names no feed harness jar"; exit 1; }
+          scripts/check-harness-on-main.sh "$JAR" pinned/core
 
       - name: Check out match at the order-schema pin
         uses: actions/checkout@v4

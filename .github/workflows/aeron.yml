@@ -109,6 +109,15 @@ jobs:
           sparse-checkout: core-common/src/main/resources/sbe
           sparse-checkout-cone-mode: false
 
+      # The pinned harness jar is a build of a core main commit (its core_commit), checked here and not only by
+      # core's publish workflow, which a manual run could bypass
+      - name: Check the feed harness was built from a core main commit
+        run: |
+          set -euo pipefail
+          JAR=$(sed -n 's/^-DCT_FEED_HARNESS_JAR=//p' deps.args)
+          [ -n "$JAR" ] || { echo "::error::deps.args names no feed harness jar"; exit 1; }
+          scripts/check-harness-on-main.sh "$JAR" pinned/core
+
       - name: Check out match at the order-schema pin
         uses: actions/checkout@v4
         with:

@@ -121,6 +121,12 @@ if(BUILD_TESTING)
     add_test(NAME driver_properties.stage_gate
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-stage-driver-properties.sh")
 
+    # The feed harness pin's refusals (cmake/VerifyFeedHarness.cmake: jar sha256, schema sha256s, main_tree_id, clean
+    # build, missing entries; scripts/check-harness-on-main.sh: a branch commit) on fake jars and a fake core
+    # repository. Every configuration (bash, git, python3 and cmake only).
+    add_test(NAME feed_harness.pin_gate
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-feed-harness-guard.sh" "${CMAKE_COMMAND}")
+
     # One SBE schema id names one wire schema: sbe-schema-ids.txt lists every id in use (the same file in every
     # repo). The lock's schema ids, the hand-written id constants and, when given, the fetched schemas must
     # equal it; a new constant has to be mapped below. Every configuration (python3 only).
