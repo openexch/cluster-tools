@@ -56,10 +56,11 @@ third_party/doctest/ vendored test framework (MIT)
 ## Build and test
 
 Every pinned input is in `dependencies.lock` (Aeron 1.54.3, sbe-tool 1.40.1, agrona 2.5.0, the three wire
-schemas by commit and sha256). `scripts/fetch-deps.sh` downloads and verifies the jars and the Aeron
-tarball; `scripts/fetch-schemas.sh` extracts the schemas from core and match checkouts and verifies their
-sha256, so the checkouts must be at `money_schema_ref` and `match_schema_ref`. Configure re-verifies
-everything.
+schemas: the money schema by content, its git blob id and sha256; the match schemas by commit and sha256).
+`scripts/fetch-deps.sh` downloads and verifies the jars and the Aeron tarball; `scripts/fetch-schemas.sh`
+extracts the schemas and verifies their sha256: the money schema from a core clone with main's history (the blob
+must have been `money_schema_path` on core main; `git clone --filter=blob:none` is enough), the match schemas
+from a match checkout at `match_schema_ref`. Configure re-verifies everything.
 
 SBE schema ids are unique across the repos: `sbe-schema-ids.txt` lists every id in use (the same file in core,
 match, cluster-tools, gateway and tools). The `sbe_schema_ids` test (every configuration, python3 only) holds the
@@ -104,7 +105,7 @@ app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.j
 app/bridge/it/run-bridge-it.sh <build> <core-cluster.jar> <harness.jar> <drill|all>    # bridge drills
 ```
 
-The Java settlement bridge is gone from core at the pinned `money_schema_ref` (its jar keeps only the `dump` and
+The Java settlement bridge is gone from core at the pinned money schema (its jar keeps only the `dump` and
 `set-money-journal` commands), so the `bridge.parity` check that mapped every Java bridge test to a C++ test, and
 its two `PARITY.md` tables, are retired. The tables are in this repository's history.
 
@@ -348,13 +349,26 @@ The list is empty for Aeron 1.54.3. The 1.53.1 C driver needed `0001-elicit-setu
 
 `dependencies.lock` pins money-schema v12 (core), order-schema v13 and ME journal schema 4 v2 (match), and the
 ME journal golden fixtures in `archive/tests/fixtures/mejournal` (match's `MeJournalFixtureDump` output at
-`me_journal_fixture_source_commit`). To take a newer schema, bump the
-`*_ref`/`*_sha256` pins; the codec goldens then fail until `adapters/sbe/tests/golden/regen.sh` is re-run
-with engine jars built at the new commits (the script checks each jar's `Build-Sha`). A money-schema bump
-also moves the feed harness pin (`feed_harness_core_ref`, `feed_harness_url`, `feed_harness_sha256`,
-`feed_harness_main_diff_empty_vs`), and its regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose
-`SHA256SUMS` hash is `me_journal_e1_fixtures_sha256sums_sha256`. Every pinned core commit carries a
-`money-schema-<sha>` tag in openexch/core so CI can always fetch it.
+`me_journal_fixture_source_commit`).
+
+The core pins are content ids, never a commit: nothing in core has to stay on a branch or a tag for them to resolve.
+- Money schema: `money_schema_blob` (`git hash-object core-common/src/main/resources/sbe/money-schema.xml`) and
+  `money_schema_sha256`. The blob must have been on core main; it is read from main's history. Take a newer schema
+  once it is merged to core main: set both ids from the file on main.
+- Feed harness: `feed_harness_sha256` (the jar's bytes), `feed_harness_url` (its asset in core's `feed-harness`
+  release, published only from core main commits) and `feed_harness_main_tree_id`, the core production code the jar
+  carries: the sha256 of the sorted `<path> <blob id>` lines of every core `<module>/src/main/` file, recomputable
+  from the jar's `core_commit` with `git ls-tree -r`. It covers core's `src/main` only (the production code the
+  harness grades against); the harness's own test-scope code, its dependencies and its build are pinned by
+  `feed_harness_sha256`. `cmake/VerifyFeedHarness.cmake` checks all three, that the jar was built from a clean tree
+  and that its money schema sha256 is `money_schema_sha256`; CI also checks that the jar's `core_commit` is on core
+  main (`scripts/check-harness-on-main.sh`). `feed_harness.pin_gate` proves the refusals.
+
+A core change that does not touch `money-schema.xml` moves no pin here. To take a newer schema or harness, bump the
+pins; the codec goldens then fail until `adapters/sbe/tests/golden/regen.sh` is re-run with a core jar that carries
+the pinned money schema (checked by sha256) and a match jar built at `match_schema_ref` (checked by `Build-Sha`). A
+harness bump's regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose `SHA256SUMS` hash is
+`me_journal_e1_fixtures_sha256sums_sha256`.
 
 ## Artifacts
 

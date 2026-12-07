@@ -144,17 +144,15 @@ def cmd_manifest(a):
         "runId": a.run_id,
     }
     if a.no_money_schema:
-        if a.money_version is not None or a.money_ref or a.money_sha256:
+        if a.money_version is not None or a.money_sha256:
             refuse("--no-money-schema with a money schema pin")
     else:
         if a.money_version is None or a.money_version < 1:
             refuse("--money-version must be a positive integer")
-        check_sha(a.money_ref, "--money-ref")
         if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
-        m["moneySchemaRef"] = a.money_ref
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
@@ -308,7 +306,6 @@ def main():
     s.add_argument("--built-at", required=True)
     s.add_argument("--run-id", required=True)
     s.add_argument("--money-version", type=int)
-    s.add_argument("--money-ref")
     s.add_argument("--money-sha256")
     s.add_argument("--no-money-schema", action="store_true")
     s.set_defaults(fn=cmd_manifest)

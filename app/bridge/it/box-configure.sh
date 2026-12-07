@@ -4,7 +4,7 @@
 # Inputs (already on the box), each named by the environment:
 #   CT_BOX_DEPS        the fetch-deps cache (Aeron tarball, sbe jars), verified offline
 #   CT_BOX_JARS        a directory holding core-cluster.jar and core-feed-harness.jar
-#   CT_CORE_TREE       a core checkout holding the lock's money_schema_ref
+#   CT_CORE_TREE       a core clone with main's history (the lock's money_schema_blob is read from it)
 #   CT_MATCH_TREE      a match checkout holding the lock's schema refs, with match-cluster/target/match-cluster.jar
 #   CT_AERON_ALL_JAR   aeron-all-1.54.3.jar (the archive IT)
 #   CMAKE              the cmake binary (default: cmake on PATH; Aeron 1.54.3 needs >= 3.30)
