@@ -290,6 +290,63 @@ TEST_CASE("plan: me.configVersion and risk.configVersion stop below the uint32 n
     }
 }
 
+TEST_CASE("plan: me and risk values the engines refuse are refused here")
+{
+    const auto errorsOf = [](const std::string &from, const std::string &to) {
+        return gn::parsePlan(replaced(example(), from, to)).errors;
+    };
+    const auto accepted = [](const std::string &from, const std::string &to) {
+        const gn::PlanResult r = gn::parsePlan(replaced(example(), from, to));
+        CHECK_MESSAGE(r.ok(), (r.errors.empty() ? "" : r.errors.front()));
+        return r;
+    };
+
+    // ME: commandLedgerCapacity in [1, Integer.MAX_VALUE] (EngineConfigState.java:186)
+    const std::string ledger = "\"commandLedgerCapacity\": 100000";
+    for (const char *bad : { "0", "2147483648", "4294967295" })
+    {
+        CAPTURE(bad);
+        CHECK(anyContains(errorsOf(ledger, std::string("\"commandLedgerCapacity\": ") + bad),
+            std::string("me.commandLedgerCapacity must be in [1, 2147483647], got ") + bad));
+    }
+    CHECK(2147483647 == accepted(ledger, "\"commandLedgerCapacity\": 2147483647").plan.me.commandLedgerCapacity);
+
+    // core risk (MarketRisk.valid), on the first risk row; each key's first occurrence in the example is that row
+    struct Bound
+    {
+        const char *key;
+        const char *example; // the example's value
+        const char *refused; // just outside the core's range
+        const char *range;   // the refusal's range text
+        const char *edge;    // the core's own edge: accepted
+    };
+    const Bound bounds[] = {
+        { "minQuantity", "1", "0", "[1, 9223372036854775807]", "1" },
+        { "maxQuantity", "100000000000000", "0", "[1, 9223372036854775807]", "1" },
+        { "priceCollarBps", "5000", "2147483648", "[0, 2147483647]", "2147483647" },
+        { "maxOrdersPerSec", "1000", "0", "[1, 2147483647]", "1" },
+        { "maxOrdersPerMin", "30000", "0", "[1, 2147483647]", "1000" },
+        { "maxOpenOrders", "5000", "0", "[1, 2147483647]", "1" },
+        { "maxPositionPerMarket", "9223372036854775807", "0", "[1, 9223372036854775807]", "1" },
+        { "marketBuySlippageBps", "100", "10001", "[0, 10000]", "10000" },
+    };
+    for (const Bound &b : bounds)
+    {
+        CAPTURE(b.key);
+        const std::string from = std::string("\"") + b.key + "\": " + b.example;
+        CHECK(anyContains(errorsOf(from, std::string("\"") + b.key + "\": " + b.refused),
+            std::string("risk.markets[0].") + b.key + " must be in " + b.range + ", got " + b.refused));
+        accepted(from, std::string("\"") + b.key + "\": " + b.edge);
+    }
+    // the priceCollarBps and marketBuySlippageBps uint32 null value too
+    CHECK(anyContains(errorsOf("\"priceCollarBps\": 5000", "\"priceCollarBps\": 4294967295"),
+        "risk.markets[0].priceCollarBps must be in [0, 2147483647], got 4294967295"));
+
+    // maxOrdersPerMin at least maxOrdersPerSec
+    CHECK(anyContains(errorsOf("\"maxOrdersPerMin\": 30000", "\"maxOrdersPerMin\": 999"),
+        "risk row of market 1: maxOrdersPerMin below maxOrdersPerSec"));
+}
+
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,

@@ -137,6 +137,7 @@ constexpr std::int64_t I64_MIN = std::numeric_limits<std::int64_t>::min();
 // Every configVersion stops one below U32_MAX: 4294967295 is the SBE uint32 null value of the field on each wire
 // (EngineConfig, RiskConfigSet, CoreLimitsSet), and an engine that recorded it could never take a later version.
 constexpr std::int64_t CONFIG_VERSION_MAX = U32_MAX - 1;
+constexpr std::int64_t MAX_SLIPPAGE_BPS = 10'000; // core MarketRisk.valid
 
 bool printableSymbol(const std::string &s, std::size_t maxLength)
 {
@@ -167,7 +168,8 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
     me.maxMatchesPerOrder = f.integer("maxMatchesPerOrder", 0, U32_MAX);
     me.maxOrdersPerLevel = f.integer("maxOrdersPerLevel", 0, U32_MAX);
     me.behaviorVersion = f.integer("behaviorVersion", ME_GENESIS_BEHAVIOR, ME_GENESIS_BEHAVIOR);
-    me.commandLedgerCapacity = f.integer("commandLedgerCapacity", 1, U32_MAX);
+    // the ME caps the uint32 wire field to Integer.MAX_VALUE (match EngineConfigState.java:186)
+    me.commandLedgerCapacity = f.integer("commandLedgerCapacity", 1, I32_MAX);
     me.maxWireVersion = f.integer("maxWireVersion", ME_MAX_WIRE_VERSION, ME_MAX_WIRE_VERSION);
     if (nullptr != v.find("genesisId"))
     {
@@ -272,16 +274,20 @@ void parseRisk(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
             }
             RiskRow row;
             row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, I32_MAX));
-            row.minQuantity = m.integer("minQuantity", 0, I64_MAX);
-            row.maxQuantity = m.integer("maxQuantity", 0, I64_MAX);
+            // The core's rule (core MarketRisk.valid): quantities, rates, open orders and position at least 1,
+            // maxOrdersPerMin at least maxOrdersPerSec (crossCheck), slippage at most 10000 bps. The two bps fields are
+            // uint32 on the wire and read as int by the core (CoreSbeDemuxer.handleRiskConfigSet), so above
+            // 2147483647 they turn negative and are refused there.
+            row.minQuantity = m.integer("minQuantity", 1, I64_MAX);
+            row.maxQuantity = m.integer("maxQuantity", 1, I64_MAX);
             row.minNotional = m.integer("minNotional", 0, I64_MAX);
             row.maxNotional = m.integer("maxNotional", 0, I64_MAX);
-            row.priceCollarBps = static_cast<std::uint32_t>(m.integer("priceCollarBps", 0, U32_MAX));
-            row.maxOrdersPerSec = static_cast<std::int32_t>(m.integer("maxOrdersPerSec", 0, I32_MAX));
-            row.maxOrdersPerMin = static_cast<std::int32_t>(m.integer("maxOrdersPerMin", 0, I32_MAX));
-            row.maxOpenOrders = static_cast<std::int32_t>(m.integer("maxOpenOrders", 0, I32_MAX));
-            row.maxPositionPerMarket = m.integer("maxPositionPerMarket", 0, I64_MAX);
-            row.marketBuySlippageBps = static_cast<std::uint32_t>(m.integer("marketBuySlippageBps", 0, U32_MAX));
+            row.priceCollarBps = static_cast<std::uint32_t>(m.integer("priceCollarBps", 0, I32_MAX));
+            row.maxOrdersPerSec = static_cast<std::int32_t>(m.integer("maxOrdersPerSec", 1, I32_MAX));
+            row.maxOrdersPerMin = static_cast<std::int32_t>(m.integer("maxOrdersPerMin", 1, I32_MAX));
+            row.maxOpenOrders = static_cast<std::int32_t>(m.integer("maxOpenOrders", 1, I32_MAX));
+            row.maxPositionPerMarket = m.integer("maxPositionPerMarket", 1, I64_MAX);
+            row.marketBuySlippageBps = static_cast<std::uint32_t>(m.integer("marketBuySlippageBps", 0, MAX_SLIPPAGE_BPS));
             m.finish();
             plan.risk.push_back(row);
         }
@@ -415,6 +421,10 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
         if (r.minNotional > r.maxNotional)
         {
             errors.push_back(name + ": minNotional above maxNotional");
+        }
+        if (r.maxOrdersPerMin < r.maxOrdersPerSec)
+        {
+            errors.push_back(name + ": maxOrdersPerMin below maxOrdersPerSec");
         }
     }
     std::set<std::pair<std::int64_t, std::int64_t>> requests;

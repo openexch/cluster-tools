@@ -107,19 +107,22 @@ TEST_CASE("behaviorVersion must be exactly 2 (tool-side)")
     }
 }
 
-TEST_CASE("commandLedgerCapacity must be in [1, UINT32_MAX] (tool-side)")
+TEST_CASE("commandLedgerCapacity must be in [1, INT32_MAX] (the ME's rule)")
 {
     EngineConfig config = validArray();
     config.commandLedgerCapacity = 0;
-    CHECK(invalidReason(config).find("commandLedgerCapacity=0") == 0);
+    CHECK(invalidReason(config).find("commandLedgerCapacity=0 must be in [1, 2147483647]") == 0);
     config.commandLedgerCapacity = -1;
     CHECK_FALSE(invalidReason(config).empty());
     config.commandLedgerCapacity = 1;
     CHECK(invalidReason(config) == "");
-    config.commandLedgerCapacity = 4294967295LL;
+    config.commandLedgerCapacity = 2147483647LL;
     CHECK(invalidReason(config) == "");
-    config.commandLedgerCapacity = 4294967296LL;
-    CHECK(invalidReason(config).find("commandLedgerCapacity=") == 0);
+    for (const std::int64_t v : { 2147483648LL, 4294967295LL, 4294967296LL })
+    {
+        config.commandLedgerCapacity = v;
+        CHECK(invalidReason(config).find("commandLedgerCapacity=" + std::to_string(v) + " must be in [1, 2147483647]") == 0);
+    }
 }
 
 TEST_CASE("genesisId must be at least 1 and at most 2^63-1 (tool-side since 2026-11-01)")

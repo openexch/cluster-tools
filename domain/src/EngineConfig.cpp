@@ -28,9 +28,8 @@ constexpr bool genesisIdRuleReverted() noexcept
 namespace
 {
 
-// uint32 wire bounds; INT32_MAX is the engine's cap for the count-like fields
+// INT32_MAX is the engine's cap for the count-like fields, commandLedgerCapacity included
 // (EngineConfigState.invalidReason bounds them to Integer.MAX_VALUE).
-constexpr std::int64_t UINT32_MAX_VALUE = 4294967295LL;
 // configVersion stops one below: 4294967295 is the SBE uint32 null value, and the ME refuses it
 // (match EngineConfigState.java:61 UINT32_MAX_VALUE = 4294967294, applied to configVersion at :175).
 constexpr std::int64_t CONFIG_VERSION_MAX = 4294967294LL;
@@ -78,10 +77,11 @@ std::string invalidReason(const EngineConfig &config)
         return "behaviorVersion=" + std::to_string(config.behaviorVersion) + " must be " +
             std::to_string(BEHAVIOR_VERSION) + " (the only behaviour the ME runs; behaviour 1 is retired)";
     }
-    if (config.commandLedgerCapacity < 1 || config.commandLedgerCapacity > UINT32_MAX_VALUE)
+    // The ME's own bound (match EngineConfigState.java:186): the uint32 wire field is capped to Integer.MAX_VALUE.
+    if (config.commandLedgerCapacity < 1 || config.commandLedgerCapacity > INT32_MAX_VALUE)
     {
         return "commandLedgerCapacity=" + std::to_string(config.commandLedgerCapacity) +
-            " must be in [1, " + std::to_string(UINT32_MAX_VALUE) + "]";
+            " must be in [1, " + std::to_string(INT32_MAX_VALUE) + "]";
     }
     // genesisId in [1, 2^63-1] everywhere (meEpoch := genesisId; the core and the bridge treat an
     // epoch < 1 as unset or invalid). 0 is also indistinguishable from unset on the int64 wire field.

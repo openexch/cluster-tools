@@ -31,7 +31,8 @@
 // rules, and this tool refuses before the wire what S2 will:
 //
 //   behaviorVersion         exactly 2 (the only behaviour the ME runs; 1 is retired)
-//   commandLedgerCapacity   in [1, UINT32_MAX]
+//   commandLedgerCapacity   in [1, 2147483647] (the ME caps the uint32 field to Integer.MAX_VALUE,
+//                           match EngineConfigState.java:186)
 //   genesisId               in [1, 2^63-1] (the operator's random nonce; meEpoch := genesisId, and 0
 //                           is "never set" on the int64 wire field; the tool requires the
 //                           key and never generates one)
