@@ -186,7 +186,7 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
                 continue;
             }
             domain::MarketDef def;
-            def.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, I32_MAX));
+            def.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
             def.symbol = m.text("symbol");
             def.minPrice = m.integer("minPrice", 1, I64_MAX);
             def.maxPrice = m.integer("maxPrice", 1, I64_MAX);
@@ -215,7 +215,7 @@ void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
                 continue;
             }
             CoreMarket row;
-            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, I32_MAX));
+            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
             row.symbol = m.text("symbol");
             if (!row.symbol.empty() && !printableSymbol(row.symbol, 16))
             {
@@ -273,7 +273,7 @@ void parseRisk(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
                 continue;
             }
             RiskRow row;
-            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, I32_MAX));
+            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
             // The core's rule (core MarketRisk.valid): quantities, rates, open orders and position at least 1,
             // maxOrdersPerMin at least maxOrdersPerSec (crossCheck), slippage at most 10000 bps. The two bps fields are
             // uint32 on the wire and read as int by the core (CoreSbeDemuxer.handleRiskConfigSet), so above

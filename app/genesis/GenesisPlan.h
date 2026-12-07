@@ -37,6 +37,11 @@ inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // ADOPTed direc
 inline constexpr std::int64_t ME_GENESIS_BEHAVIOR = 2;          // the ME runs behaviour 2 only
 inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 13;         // order schema 13: the ME drops every earlier header
 
+// The core runs markets 1..5 only: OrderEngine.MARKETS = UserRisk.MARKET_SLOTS - 1 (core OrderEngine.java:63, with
+// MARKET_SLOTS = 6 at UserRisk.java:13). A RiskConfigSet for a higher id is UNKNOWN_MARKET, so every marketId of the
+// input (core.markets, risk.markets, me.markets) is refused outside [1, CORE_MAX_MARKET_ID].
+inline constexpr std::int32_t CORE_MARKET_SLOTS = 6;
+inline constexpr std::int32_t CORE_MAX_MARKET_ID = CORE_MARKET_SLOTS - 1;
 inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v12): the core refuses above
 
 struct CoreMarket

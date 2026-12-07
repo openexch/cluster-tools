@@ -347,6 +347,41 @@ TEST_CASE("plan: me and risk values the engines refuse are refused here")
         "risk row of market 1: maxOrdersPerMin below maxOrdersPerSec"));
 }
 
+TEST_CASE("plan: every marketId is in [1, 5], the markets the core runs")
+{
+    CHECK(5 == gn::CORE_MAX_MARKET_ID);
+    // the example's market 5 in each table: the marketId line and what follows it
+    struct Table
+    {
+        const char *where;
+        std::string rest;
+    };
+    const Table tables[] = {
+        { "me.markets[4]", ",\n        \"symbol\": \"DOGE-USD\",\n        \"minPrice\"" },
+        { "core.markets[4]", ",\n        \"symbol\": \"DOGE-USD\",\n        \"baseAssetId\"" },
+        { "risk.markets[4]", ",\n        \"minQuantity\": 1,\n        \"maxQuantity\": 100000000000000,\n        \"minNotional\": 0,\n        \"maxNotional\": 9223372036854775807,\n        \"priceCollarBps\": 5000,\n        \"maxOrdersPerSec\": 1000,\n        \"maxOrdersPerMin\": 30000,\n        \"maxOpenOrders\": 5000,\n        \"maxPositionPerMarket\": 9223372036854775807,\n        \"marketBuySlippageBps\": 100\n      }\n    ]" },
+    };
+    for (const Table &t : tables)
+    {
+        CAPTURE(t.where);
+        for (const char *bad : { "0", "6", "2147483647" })
+        {
+            CAPTURE(bad);
+            const std::string from = "\"marketId\": 5" + t.rest;
+            const std::string to = std::string("\"marketId\": ") + bad + t.rest;
+            CHECK(anyContains(gn::parsePlan(replaced(example(), from, to)).errors,
+                std::string(t.where) + ".marketId must be in [1, 5], got " + bad));
+        }
+    }
+    // the edges: the example runs markets 1..5 in all three tables
+    const gn::GenesisPlan p = plan();
+    CHECK(1 == p.markets.front().marketId);
+    CHECK(5 == p.markets.back().marketId);
+    CHECK(1 == p.risk.front().marketId);
+    CHECK(5 == p.risk.back().marketId);
+    CHECK(5 == p.me.markets.back().marketId);
+}
+
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
 {
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\"", "\"genesisld\"")).errors,
