@@ -45,6 +45,8 @@ case "${DRILLS[0]}" in
     halt) DRILLS=("${HALT[@]}") ;;
 esac
 HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
+. "$HERE/../../../scripts/engine-env.sh"
 EVID=${IT_EVIDENCE:-$HERE/evidence}
 mkdir -p "$EVID"
 ROUNDS=${IT_ROUNDS:-12}
@@ -64,7 +66,7 @@ CORE_BASE=24000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
 # endpoint offset of the cluster port rule (beside the UDP offsets 1..5)
 NODE_ENDPOINT_OFFSET=6
-node_port() { echo $(($1 + 100 * $2 + NODE_ENDPOINT_OFFSET)); }
+node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 J_BASE=25000
 BPORT=26080
 JAVA_OPTS=(--add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED -Xms128m -Xmx1g -XX:+UseZGC)
@@ -115,8 +117,9 @@ ae_ingress() { local s=""; for i in $(seq 0 $((NCORE - 1))); do s="$s${s:+,}$i=l
 start_ae() { # node
     local i=$1
     mkdir -p "$D/ae$i"
-    env "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES="$(ae_addresses)" CLUSTER_PORT_BASE=$CORE_BASE \
-        CLUSTER_PORT_STRIDE=100 BASE_DIR="$D/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
+    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES="$(ae_addresses)" \
+        CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$D/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" \
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
         java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae$i" -jar "$CORE_JAR" >> "$D/ae$i.log" 2>&1 &
     PID[ae$i]=$!
 }
@@ -282,7 +285,7 @@ start_bridge() {
     env -i PATH="$PATH" BRIDGE_ME_JOURNAL_ARCHIVES="$arch" BRIDGE_JOURNAL_CONTROL_STREAM=4010 BRIDGE_JOURNAL_STREAM=4001 \
         BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost \
         BRIDGE_DRIVER_MODE="$mode" "$driverEnv" BRIDGE_DRIVER_TIMEOUT_MS=5000 BRIDGE_CORE_CLUSTER_ADDRESSES="$(ae_addresses)" \
-        BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=100 BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
+        BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
         CORE_AUTH_CREDENTIAL="${SLOT_KEY[$slot]}" BRIDGE_INSTANCE_ID="${SLOT_ID[$slot]}" \
         BRIDGE_HTTP_BIND="127.0.0.1:$(port_of "$slot")" "${extra[@]}" "$binary" >> "$D/ev/$name.log" 2>&1 &
     PID[$pidkey]=$!

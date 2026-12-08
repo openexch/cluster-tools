@@ -74,6 +74,8 @@ shift 3
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(clean keepalive restart sigterm core-leader me-leader rolling nc-noresync fatal-aeron epoch-fence)
 HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
+. "$HERE/../../../scripts/engine-env.sh"
 FWD=$(find "$BUILD" -name ct-forwarder -type f -perm -u+x | head -1)
 NC_NORESYNC=$(find "$BUILD" -name ct_forwarder_nc_noresync -type f | head -1)
 AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
@@ -87,6 +89,7 @@ SECONDS_LOAD=${IT_SECONDS:-10}
 
 W=${IT_WORK:-$(mktemp -d -t ct-forwarder-it.XXXXXX)}
 mkdir -p "$W"
+W=$(cd "$W" && pwd) # an engine member refuses a relative BASE_DIR
 SHM=$(mktemp -d /dev/shm/ct-fwd-it.XXXXXX)
 declare -A PID
 declare -A FWD_T0 # Each forwarder's start (now_s); O-T1 counts a forwarder started after the row start from its start
@@ -123,7 +126,7 @@ ME_BASE=23000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
 # endpoint offset of the cluster port rule (beside the UDP offsets 1..5)
 NODE_ENDPOINT_OFFSET=6
-node_port() { echo $(($1 + 100 * $2 + NODE_ENDPOINT_OFFSET)); }
+node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
 ME_INGRESS="0=localhost:$((ME_BASE + 2)),1=localhost:$((ME_BASE + 102)),2=localhost:$((ME_BASE + 202))"
 JAVA_OPTS=(--add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED -Xms128m -Xmx384m -XX:+UseZGC)
@@ -145,8 +148,9 @@ start_driver() { # dir logfile name
 start_ae() { # node
     local i=$1
     mkdir -p "$W/ae$i"
-    env "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$CORE_BASE \
-        CLUSTER_PORT_STRIDE=100 BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
+    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" \
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
         java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae" -jar "$CORE_JAR" >> "$W/ae$i.log" 2>&1 &
     PID[ae$i]=$!
 }
@@ -157,8 +161,9 @@ start_me() { # node
     # With the bridge the ME journals its settlement records (schema 4) into its journal archive
     local journalEnv=()
     [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_DIR="$W/me-journal")
-    env "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE \
-        CLUSTER_PORT_STRIDE=100 BASE_DIR="$W/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
+    env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
+        CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me$i" \
+        ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
         MATCH_ENGINE_FROM_CONFIG=true java "${JAVA_OPTS[@]}" -Xmx768m -Daeron.dir="$SHM/me" -jar "$ME_JAR" >> "$W/me$i.log" 2>&1 &
     PID[me$i]=$!
 }
@@ -356,7 +361,8 @@ start_bridge() { # [binary]
     env -i PATH="$PATH" BRIDGE_ME_JOURNAL_ARCHIVES="localhost:$((ME_BASE + 10)),localhost:$((ME_BASE + 110)),localhost:$((ME_BASE + 210))" \
         BRIDGE_JOURNAL_CONTROL_STREAM=4010 BRIDGE_JOURNAL_STREAM=4001 BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 \
         BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost BRIDGE_DRIVER_MODE="$mode" "$driverEnv" BRIDGE_DRIVER_TIMEOUT_MS=5000 \
-        BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=100 \
+        BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost BRIDGE_CORE_PORT_BASE=$CORE_BASE \
+        CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE \
         BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 CORE_AUTH_CREDENTIAL="$T1_BRIDGE_KEY" BRIDGE_INSTANCE_ID=1 \
         BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" taskset -c 0-11 "$bin" >> "$W/bridge.log" 2>&1 &
     PID[bridge]=$!

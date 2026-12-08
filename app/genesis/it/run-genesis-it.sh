@@ -44,6 +44,8 @@ shift 3
 TOPOLOGIES=("$@")
 [ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-embedded full-external-engines)
 HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
+. "$HERE/../../../scripts/engine-env.sh"
 EXAMPLE="$HERE/../genesis.example.json"
 TOOL=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct-genesis -type f -perm -u+x | head -1)
 TC=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct_genesis_tc -type f -perm -u+x | head -1)
@@ -53,6 +55,7 @@ for f in TOOL TC BRIDGE AERONMD; do [ -x "${!f}" ] || { echo "FATAL: $f not buil
 
 W=${IT_WORK:-$(mktemp -d -t ct-genesis-it.XXXXXX)}
 mkdir -p "$W"
+W=$(cd "$W" && pwd) # an engine member refuses a relative BASE_DIR
 declare -A PID
 SHM=""; D=""
 teardown() {
@@ -79,7 +82,7 @@ ME_BASE=33000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
 # endpoint offset of the cluster port rule (beside the UDP offsets 1..5)
 NODE_ENDPOINT_OFFSET=6
-node_port() { echo $(($1 + 100 * $2 + NODE_ENDPOINT_OFFSET)); }
+node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 BRIDGE_PORT=34009
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
 ME_INGRESS="0=localhost:$((ME_BASE + 2)),1=localhost:$((ME_BASE + 102)),2=localhost:$((ME_BASE + 202))"
@@ -137,8 +140,9 @@ start_ae() {
     local i=$1
     mkdir -p "$D/ae$i"
     # shellcheck disable=SC2046 # the driver keys are words
-    env "${NODE_ENV[@]}" $(engine_driver_env ae "$i") CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$CORE_BASE \
-        CLUSTER_PORT_STRIDE=100 BASE_DIR="$D/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
+    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env ae "$i") CLUSTER_NODE="$i" \
+        CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$D/ae$i" \
+        CORE_AUTH_KEYS="$CORE_KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
         java "${JAVA_OPTS[@]}" $(engine_dir_opt ae "$i") -jar "$CORE_JAR" >> "$D/ae$i.log" 2>&1 &
     PID[ae$i]=$!
 }
@@ -146,8 +150,9 @@ start_me() {
     local i=$1
     mkdir -p "$D/me$i"
     # shellcheck disable=SC2046
-    env "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" \
-        CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE CLUSTER_PORT_STRIDE=100 \
+    env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
+        SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        CLUSTER_PORT_BASE=$ME_BASE \
         BASE_DIR="$D/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) MATCH_ENGINE_FROM_CONFIG=true \
         java "${JAVA_OPTS[@]}" -Xmx768m $(engine_dir_opt me "$i") -jar "$ME_JAR" >> "$D/me$i.log" 2>&1 &
     PID[me$i]=$!
@@ -157,7 +162,7 @@ start_bridge() {
         BRIDGE_JOURNAL_CONTROL_STREAM=4010 BRIDGE_JOURNAL_STREAM=4001 BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 \
         BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost BRIDGE_DRIVER_MODE=external AERON_DIR="$DRIVER_DIR" \
         BRIDGE_DRIVER_TIMEOUT_MS=5000 BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost \
-        BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=100 BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
+        BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
         CORE_AUTH_CREDENTIAL="3:BRIDGE:$(hex 33)" BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" \
         taskset -c 0-11 "$BRIDGE" >> "$D/bridge.log" 2>&1 &
     PID[bridge]=$!

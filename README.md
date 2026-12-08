@@ -105,6 +105,11 @@ app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.j
 app/bridge/it/run-bridge-it.sh <build> <core-cluster.jar> <harness.jar> <drill|all>    # bridge drills
 ```
 
+Every run that starts a core or match member passes it the settings from `scripts/engine-env.sh`
+(the cluster-kit lifecycle bounds, retention floor, journal retention and port stride; the core's role and driver
+mode): the processes have no default for them and refuse the start of a member that leaves one unset. That file is
+the one place their values live.
+
 The Java settlement bridge is gone from core at the pinned money schema (its jar keeps only the `dump` and
 `set-money-journal` commands), so the `bridge.parity` check that mapped every Java bridge test to a C++ test, and
 its two `PARITY.md` tables, are retired. The tables are in this repository's history.
