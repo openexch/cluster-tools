@@ -14,6 +14,8 @@
 # money_schema_blob), the match jar must be built from match_schema_ref: `git archive <commit> | tar -x` then
 # `mvn -o -DskipTests package`.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../../scripts/engine-env.sh
+. "$(cd "$(dirname "$0")" && pwd)/../../scripts/engine-env.sh"
 
 if [ $# -ne 3 ]; then
     echo "usage: $0 <cmake-build-dir> <core-cluster.jar> <match-cluster.jar>" >&2
@@ -30,6 +32,7 @@ AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
 
 W=${IT_WORK:-$(mktemp -d -t ct-client-it.XXXXXX)}
 mkdir -p "$W"
+W=$(cd "$W" && pwd) # an engine member refuses a relative BASE_DIR
 SHM=$(mktemp -d /dev/shm/ct-client-it.XXXXXX)
 PIDS=()
 cleanup() {
@@ -57,7 +60,7 @@ ME_BASE=23000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
 # endpoint offset of the cluster port rule (beside the UDP offsets 1..5)
 NODE_ENDPOINT_OFFSET=6
-node_port() { echo $(($1 + 100 * $2 + NODE_ENDPOINT_OFFSET)); }
+node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 HOST=127.0.0.1
 JAVA_OPTS=(--add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED
     -Xms256m -Xmx512m -XX:+UseZGC)
@@ -66,8 +69,9 @@ declare -A CORE_PID
 start_ae_node() {
     local i=$1
     mkdir -p "$W/ae$i"
-    env CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$CORE_BASE \
-        CLUSTER_PORT_STRIDE=100 BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
+    env "${CORE_MEMBER_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$KEYS" \
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
         java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae" -jar "$CORE_JAR" > "$W/ae$i.log" 2>&1 &
     CORE_PID[$i]=$!
     PIDS+=($!)
@@ -101,7 +105,8 @@ DRIVER_DIR="$SHM/client-driver"
 start_driver "$DRIVER_DIR" "$W/aeronmd.log"
 for i in 0 1 2; do start_ae_node "$i"; done
 mkdir -p "$W/me0"
-env CLUSTER_NODE=0 CLUSTER_ADDRESSES=localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me0" ME_AUTH_KEYS="$ME_KEYS" \
+env "${MATCH_MEMBER_ENV[@]}" CLUSTER_NODE=0 CLUSTER_ADDRESSES=localhost CLUSTER_PORT_BASE=$ME_BASE \
+    BASE_DIR="$W/me0" ME_AUTH_KEYS="$ME_KEYS" \
     METRICS_PORT=$(node_port $ME_BASE 0) java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/me" -jar "$ME_JAR" > "$W/me0.log" 2>&1 &
 PIDS+=($!)
 
