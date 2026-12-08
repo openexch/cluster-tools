@@ -1,6 +1,7 @@
 #include "genesis/GenesisPlan.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <utility>
@@ -137,7 +138,6 @@ constexpr std::int64_t I64_MIN = std::numeric_limits<std::int64_t>::min();
 // Every configVersion stops one below U32_MAX: 4294967295 is the SBE uint32 null value of the field on each wire
 // (EngineConfig, RiskConfigSet, CoreLimitsSet), and an engine that recorded it could never take a later version.
 constexpr std::int64_t CONFIG_VERSION_MAX = U32_MAX - 1;
-constexpr std::int64_t MAX_SLIPPAGE_BPS = 10'000; // core MarketRisk.valid
 
 bool printableSymbol(const std::string &s, std::size_t maxLength)
 {
@@ -275,19 +275,17 @@ void parseRisk(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
             RiskRow row;
             row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
             // The core's rule (core MarketRisk.valid): quantities, rates, open orders and position at least 1,
-            // maxOrdersPerMin at least maxOrdersPerSec (crossCheck), slippage at most 10000 bps. The two bps fields are
-            // uint32 on the wire and read as int by the core (CoreSbeDemuxer.handleRiskConfigSet), so above
-            // 2147483647 they turn negative and are refused there.
+            // maxOrdersPerMin at least maxOrdersPerSec (crossCheck), the collar and the slippage at most MAX_BPS.
             row.minQuantity = m.integer("minQuantity", 1, I64_MAX);
             row.maxQuantity = m.integer("maxQuantity", 1, I64_MAX);
             row.minNotional = m.integer("minNotional", 0, I64_MAX);
             row.maxNotional = m.integer("maxNotional", 0, I64_MAX);
-            row.priceCollarBps = static_cast<std::uint32_t>(m.integer("priceCollarBps", 0, I32_MAX));
+            row.priceCollarBps = static_cast<std::uint32_t>(m.integer("priceCollarBps", 0, MAX_BPS));
             row.maxOrdersPerSec = static_cast<std::int32_t>(m.integer("maxOrdersPerSec", 1, I32_MAX));
             row.maxOrdersPerMin = static_cast<std::int32_t>(m.integer("maxOrdersPerMin", 1, I32_MAX));
             row.maxOpenOrders = static_cast<std::int32_t>(m.integer("maxOpenOrders", 1, I32_MAX));
             row.maxPositionPerMarket = m.integer("maxPositionPerMarket", 1, I64_MAX);
-            row.marketBuySlippageBps = static_cast<std::uint32_t>(m.integer("marketBuySlippageBps", 0, MAX_SLIPPAGE_BPS));
+            row.marketBuySlippageBps = static_cast<std::uint32_t>(m.integer("marketBuySlippageBps", 0, MAX_BPS));
             m.finish();
             plan.risk.push_back(row);
         }
@@ -395,18 +393,108 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
                 std::to_string(m.tickSize));
         }
     }
+    // The core's compiled tables (CORE_COMPILED_MARKETS, CORE_COMPILED_ASSETS): carried exactly, else the core ADOPTs
+    // the config and then halts every node on its cross-check.
+    constexpr std::size_t compiledMarkets = sizeof(CORE_COMPILED_MARKETS) / sizeof(CORE_COMPILED_MARKETS[0]);
+    constexpr std::size_t compiledAssets = sizeof(CORE_COMPILED_ASSETS) / sizeof(CORE_COMPILED_ASSETS[0]);
+    if (plan.markets.size() != compiledMarkets)
+    {
+        errors.push_back("core.markets must be the core's " + std::to_string(compiledMarkets) + " compiled markets, got " +
+            std::to_string(plan.markets.size()));
+    }
+    for (const CompiledMarket &c : CORE_COMPILED_MARKETS)
+    {
+        const auto it = std::find_if(plan.markets.begin(), plan.markets.end(),
+            [&](const CoreMarket &m) { return m.marketId == c.marketId; });
+        const std::string compiled = std::string(c.symbol) + " with baseAssetId " + std::to_string(c.baseAssetId) +
+            " and quoteAssetId " + std::to_string(c.quoteAssetId);
+        if (plan.markets.end() == it)
+        {
+            errors.push_back("core.markets lacks market " + std::to_string(c.marketId) + " (" + compiled +
+                "), which the core compiles");
+        }
+        else if (it->symbol != c.symbol || it->baseAssetId != c.baseAssetId || it->quoteAssetId != c.quoteAssetId)
+        {
+            errors.push_back("core market " + std::to_string(c.marketId) + " must be " + compiled +
+                " as the core compiles it, got " + it->symbol + " with baseAssetId " + std::to_string(it->baseAssetId) +
+                " and quoteAssetId " + std::to_string(it->quoteAssetId));
+        }
+    }
+    if (plan.assets.size() != compiledAssets)
+    {
+        errors.push_back("core.assets must be the core's " + std::to_string(compiledAssets) + " compiled assets, got " +
+            std::to_string(plan.assets.size()));
+    }
+    for (const CompiledAsset &c : CORE_COMPILED_ASSETS)
+    {
+        const auto it = std::find_if(plan.assets.begin(), plan.assets.end(),
+            [&](const CoreAsset &a) { return a.assetId == c.assetId; });
+        if (plan.assets.end() == it)
+        {
+            errors.push_back("core.assets lacks asset " + std::to_string(c.assetId) + " (" + c.code +
+                "), which the core compiles");
+        }
+        else if (it->code != c.code)
+        {
+            errors.push_back("core asset " + std::to_string(c.assetId) + " must be " + c.code +
+                " as the core compiles it, got \"" + it->code + "\"");
+        }
+    }
+    for (const CoreAsset &a : plan.assets)
+    {
+        if (std::none_of(std::begin(CORE_COMPILED_ASSETS), std::end(CORE_COMPILED_ASSETS),
+                [&](const CompiledAsset &c) { return c.assetId == a.assetId; }))
+        {
+            errors.push_back("core asset " + std::to_string(a.assetId) + " (" + a.code + ") is not one the core compiles");
+        }
+    }
+
+    // ME market against core market: one ladder. The price is one unit on both sides: the core's MeDispatch price is
+    // the ME order price as is (the forwarder copies it, adapters/sbe ForwarderCodec). Every core market has exactly
+    // one ME market and every ME market exactly one core market, with the same id and symbol; the ME tick equals the
+    // core tick, the ME band [minPrice, maxPrice] equals the core band exactly, and the ME minPrice sits on the tick.
+    std::set<std::int32_t> meIds;
     for (const domain::MarketDef &def : plan.me.markets)
     {
+        const std::string name = "ME market " + std::to_string(def.marketId);
+        if (!meIds.insert(def.marketId).second)
+        {
+            errors.push_back("me.markets: marketId " + std::to_string(def.marketId) + " appears twice");
+        }
+        if (0 != def.minPrice % def.tickSize)
+        {
+            errors.push_back(name + ": minPrice " + std::to_string(def.minPrice) + " is not a multiple of tickSize " +
+                std::to_string(def.tickSize));
+        }
         const auto it = std::find_if(plan.markets.begin(), plan.markets.end(),
             [&](const CoreMarket &m) { return m.marketId == def.marketId; });
         if (plan.markets.end() == it)
         {
-            errors.push_back("ME market " + std::to_string(def.marketId) + " is not a core market");
+            errors.push_back(name + " is not a core market");
+            continue;
         }
-        else if (it->symbol != def.symbol)
+        if (it->symbol != def.symbol)
         {
-            errors.push_back("ME market " + std::to_string(def.marketId) + " is \"" + def.symbol + "\" at the ME and \"" +
-                it->symbol + "\" at the core");
+            errors.push_back(name + " is \"" + def.symbol + "\" at the ME and \"" + it->symbol + "\" at the core");
+        }
+        if (def.tickSize != it->tickSize)
+        {
+            errors.push_back(name + ": tickSize " + std::to_string(def.tickSize) + " at the ME and " +
+                std::to_string(it->tickSize) + " at the core (one price unit on both sides: the ticks must be equal)");
+        }
+        if (def.minPrice != it->minPrice || def.maxPrice != it->maxPrice)
+        {
+            errors.push_back(name + ": band [" + std::to_string(def.minPrice) + ", " + std::to_string(def.maxPrice) +
+                "] at the ME is not the core band [" + std::to_string(it->minPrice) + ", " +
+                std::to_string(it->maxPrice) + "] (one ladder: the bands must be equal)");
+        }
+    }
+    for (const CoreMarket &m : plan.markets)
+    {
+        if (0 == meIds.count(m.marketId))
+        {
+            errors.push_back("core market " + std::to_string(m.marketId) + " (" + m.symbol +
+                ") has no ME market: every core market needs exactly one in me.markets");
         }
     }
     if (plan.risk.empty())

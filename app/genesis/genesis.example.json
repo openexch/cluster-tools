@@ -54,9 +54,9 @@
         "symbol": "BTC-USD",
         "baseAssetId": 1,
         "quoteAssetId": 0,
-        "tickSize": 1,
-        "minPrice": 1,
-        "maxPrice": 1000000000000000,
+        "tickSize": 1000000,
+        "minPrice": 1000000,
+        "maxPrice": 10000000000,
         "lotSize": 0
       },
       {
@@ -64,9 +64,9 @@
         "symbol": "ETH-USD",
         "baseAssetId": 2,
         "quoteAssetId": 0,
-        "tickSize": 1,
-        "minPrice": 1,
-        "maxPrice": 1000000000000000,
+        "tickSize": 1000000,
+        "minPrice": 1000000,
+        "maxPrice": 10000000000,
         "lotSize": 0
       },
       {
@@ -74,9 +74,9 @@
         "symbol": "SOL-USD",
         "baseAssetId": 3,
         "quoteAssetId": 0,
-        "tickSize": 1,
-        "minPrice": 1,
-        "maxPrice": 1000000000000000,
+        "tickSize": 1000000,
+        "minPrice": 1000000,
+        "maxPrice": 10000000000,
         "lotSize": 0
       },
       {
@@ -84,9 +84,9 @@
         "symbol": "XRP-USD",
         "baseAssetId": 4,
         "quoteAssetId": 0,
-        "tickSize": 1,
-        "minPrice": 1,
-        "maxPrice": 1000000000000000,
+        "tickSize": 1000000,
+        "minPrice": 1000000,
+        "maxPrice": 10000000000,
         "lotSize": 0
       },
       {
@@ -94,9 +94,9 @@
         "symbol": "DOGE-USD",
         "baseAssetId": 5,
         "quoteAssetId": 0,
-        "tickSize": 1,
-        "minPrice": 1,
-        "maxPrice": 1000000000000000,
+        "tickSize": 1000000,
+        "minPrice": 1000000,
+        "maxPrice": 10000000000,
         "lotSize": 0
       }
     ],
