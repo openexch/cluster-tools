@@ -3,13 +3,20 @@
 # the live money path, and a cmake build of aeron there would take RAM and CPU from it.
 #
 #   S3 (push to main, v* tag): arm64 only, under the commit sha or releases/<tag>. Same pipeline, bucket, role and prefix
-#      discipline as match's publish job. The console reads it until its GHCR side is live.
-#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/cluster-tools-package:<full sha>, one OCI artifact holding every file
-#      and manifest.json. A merge is never a deploy: dispatching this workflow is the deliberate act that makes a main
-#      commit deployable on the edge channel. Input `ref` (default main) resolves to a full sha that must be on main's
-#      history; `dry_run` builds and tests both architectures, packages them into a local OCI layout and pushes nothing.
+#      discipline as match's publish job. The console reads it while its engine source is s3
+#      (its default; ARTIFACT_BUCKET).
+#   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/cluster-tools-package:<full sha>, one OCI artifact holding every
+#      file of linux/amd64 and linux/arm64 and manifest.json. Every main commit is published; publishing is not
+#      deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
+#      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
+#      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes
+#      nothing.
 #   Release (v* tag): linux/amd64 and linux/arm64, a GitHub Release with every file and SHA256SUMS and manifest.json
 #      uploaded last, and the same files on GHCR under the tag's sha.
+#
+# The engine hosts run Ubuntu 24.04 on amd64 and on arm64. Every package (edge and release) carries both architectures,
+# each built and tested natively on an ubuntu-24.04 runner, and package.py refuses to stage an ELF file whose machine is
+# not its architecture's or that needs a glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc).
 #
 # Separate from ci.yml on purpose: ci.yml proves the hexagon (domain + ports, WITH_AERON=OFF, any x86 runner) on every
 # PR; this workflow builds the full transport stack on the architecture the binaries run on and refuses to publish on a
@@ -44,10 +51,8 @@ jobs:
     # role that do not exist in a fresh clone or a fork):
     #   gh variable set ARTIFACT_PUBLISH --body true -R openexch/cluster-tools
     # (The IAM role's trust policy must also list this repo; cloud-console's scripts/setup-artifact-pipeline.sh is the
-    # record of that list.) A tag always builds its release; a dispatch always builds its edge package.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || vars.ARTIFACT_PUBLISH == 'true'))
+    # record of that list.) Without it a push still builds and publishes its GHCR package (edge on main, release on a
+    # tag); a dispatch always builds its edge package.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -83,7 +88,8 @@ jobs:
           set -euo pipefail
           refuse() { echo "::error::$*"; exit 1; }
           git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
-          S3=false; PACKAGE=false; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64"]'
+          # Every build is both architectures of the engine hosts (Ubuntu 24.04, amd64 and arm64).
+          S3=false; PACKAGE=true; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
           case "$EVENT" in
             push)
               SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
@@ -91,8 +97,10 @@ jobs:
               if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
                 # A release: both architectures, a GitHub Release and GHCR. A tag that is not vX.Y.Z is refused by the
                 # manifest step (package.py), so it gets no release; the S3 publish of the tag runs as before.
-                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; ARCHES='["arm64","amd64"]'
-                PACKAGE=true; PUSH_GHCR=true; RELEASE=true
+                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
+              else
+                # A push to main: the edge package of this commit on GHCR.
+                CHANNEL=edge; PUSH_GHCR=true
               fi
               ;;
             workflow_dispatch)
@@ -107,10 +115,9 @@ jobs:
               fi
               git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
                 || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
-              REF=refs/heads/main; CHANNEL=edge; PACKAGE=true
-              # The edge channel is the demo box's architecture (arm64). A dry run builds amd64 as well, so the release
-              # legs are proven before any tag exists, and pushes nothing.
-              if [ "${DRY_RUN}" = "true" ]; then ARCHES='["arm64","amd64"]'; else PUSH_GHCR=true; fi
+              REF=refs/heads/main; CHANNEL=edge
+              # A dry run builds and packages both architectures and pushes nothing.
+              [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
           esac
@@ -665,11 +672,15 @@ jobs:
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout
+        env:
+          ARCHES: ${{ needs.resolve.outputs.arches }}
         run: |
           set -euo pipefail
+          ARCH_ARGS=()
+          for a in $(jq -r '.[]' <<<"${ARCHES}"); do ARCH_ARGS+=(--arch "$a"); done
           python3 -I .github/scripts/package.py push --layout "${RUNNER_TEMP}/layout" --tag "${SOURCE_SHA}" --dir pkg/files
           python3 -I .github/scripts/package.py pull --layout "${RUNNER_TEMP}/layout" --tag "${SOURCE_SHA}" \
-            --out "${RUNNER_TEMP}/layout-pulled" --expect-manifest pkg/files/manifest.json
+            --out "${RUNNER_TEMP}/layout-pulled" --expect-manifest pkg/files/manifest.json "${ARCH_ARGS[@]}"
 
       - name: Hand the package on
         uses: actions/upload-artifact@v4
@@ -728,15 +739,19 @@ jobs:
           fi
           rm -f "${AUTH}"
 
+      # Every architecture this run built must be in the published package, an already published one included: a sha
+      # first published for arm64 only is refused here rather than reported as published.
       - name: Pull it back anonymously and verify every file
         env:
           PUSHED: ${{ steps.push.outputs.pushed }}
+          ARCHES: ${{ needs.resolve.outputs.arches }}
         run: |
           set -euo pipefail
           ANON="${RUNNER_TEMP}/anonymous.json"
           echo '{}' > "${ANON}"
           EXPECT=()
           [ "${PUSHED}" = "true" ] && EXPECT=(--expect-manifest dl/pkg/files/manifest.json)
+          for a in $(jq -r '.[]' <<<"${ARCHES}"); do EXPECT+=(--arch "$a"); done
           python3 -I .github/scripts/package.py pull --repository "${REPOSITORY}" --registry-config "${ANON}" \
             --tag "${SOURCE_SHA}" --out "${RUNNER_TEMP}/pulled" "${EXPECT[@]}" || {
             echo "::error::anonymous pull of ${REPOSITORY}:${SOURCE_SHA} failed. If it was refused (denied/unauthorized), the package is private or not linked to openexch/cluster-tools: an org owner sets Package settings > Change visibility > Public and links it to the repository"
@@ -779,7 +794,7 @@ jobs:
             exit 1
           fi
           gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
-            --notes "Built from ${SOURCE_SHA} for linux/amd64 and linux/arm64. manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
+            --notes "Built from ${SOURCE_SHA} for linux/amd64 and linux/arm64 (Ubuntu 24.04, glibc 2.39 or newer). manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
           FILES=$(jq -r '.artifacts[].name' dl/pkg/files/manifest.json)
           for f in ${FILES}; do
             gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "dl/pkg/files/$f"
