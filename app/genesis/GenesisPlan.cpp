@@ -449,12 +449,23 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
         }
     }
 
-    // ME market against core market. The price is one unit on both sides: the core's MeDispatch price is the ME order
-    // price as is (the forwarder copies it, adapters/sbe ForwarderCodec), so the ladders must agree: the same tick, and
-    // the ME band equal to or inside the core band (a core order the ME cannot book is refused by the core instead).
+    // ME market against core market: one ladder. The price is one unit on both sides: the core's MeDispatch price is
+    // the ME order price as is (the forwarder copies it, adapters/sbe ForwarderCodec). Every core market has exactly
+    // one ME market and every ME market exactly one core market, with the same id and symbol; the ME tick equals the
+    // core tick, the ME band [minPrice, maxPrice] equals the core band exactly, and the ME minPrice sits on the tick.
+    std::set<std::int32_t> meIds;
     for (const domain::MarketDef &def : plan.me.markets)
     {
         const std::string name = "ME market " + std::to_string(def.marketId);
+        if (!meIds.insert(def.marketId).second)
+        {
+            errors.push_back("me.markets: marketId " + std::to_string(def.marketId) + " appears twice");
+        }
+        if (0 != def.minPrice % def.tickSize)
+        {
+            errors.push_back(name + ": minPrice " + std::to_string(def.minPrice) + " is not a multiple of tickSize " +
+                std::to_string(def.tickSize));
+        }
         const auto it = std::find_if(plan.markets.begin(), plan.markets.end(),
             [&](const CoreMarket &m) { return m.marketId == def.marketId; });
         if (plan.markets.end() == it)
@@ -471,11 +482,19 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
             errors.push_back(name + ": tickSize " + std::to_string(def.tickSize) + " at the ME and " +
                 std::to_string(it->tickSize) + " at the core (one price unit on both sides: the ticks must be equal)");
         }
-        if (def.minPrice < it->minPrice || def.maxPrice > it->maxPrice)
+        if (def.minPrice != it->minPrice || def.maxPrice != it->maxPrice)
         {
             errors.push_back(name + ": band [" + std::to_string(def.minPrice) + ", " + std::to_string(def.maxPrice) +
-                "] at the ME is not inside the core band [" + std::to_string(it->minPrice) + ", " +
-                std::to_string(it->maxPrice) + "]");
+                "] at the ME is not the core band [" + std::to_string(it->minPrice) + ", " +
+                std::to_string(it->maxPrice) + "] (one ladder: the bands must be equal)");
+        }
+    }
+    for (const CoreMarket &m : plan.markets)
+    {
+        if (0 == meIds.count(m.marketId))
+        {
+            errors.push_back("core market " + std::to_string(m.marketId) + " (" + m.symbol +
+                ") has no ME market: every core market needs exactly one in me.markets");
         }
     }
     if (plan.risk.empty())

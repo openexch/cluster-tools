@@ -429,12 +429,13 @@ TEST_CASE("plan: the core section follows the core's CoreConfig rule")
     const auto band = [&](const char *minPrice, const char *maxPrice) {
         return gn::parsePlan(replaced(example(), coreBtc(), coreBtcLadder("1000000", minPrice, maxPrice)));
     };
-    // edges off the grid but around the ME band, so only the grid rule speaks
+    // edges off the grid: the grid rule names each edge, and the band is no longer the ME's
     CHECK(anyContains(band("999999", "10000000000").errors, "core market 1: minPrice 999999 is not a multiple of tickSize 1000000"));
     CHECK(anyContains(band("1000000", "10000000001").errors,
         "core market 1: maxPrice 10000000001 is not a multiple of tickSize 1000000"));
     const gn::PlanResult both = band("999999", "10000000001");
-    CHECK(2 == both.errors.size());
+    CHECK(3 == both.errors.size());
+    CHECK(anyContains(both.errors, "ME market 1: band [1000000, 10000000000] at the ME is not the core band [999999, 10000000001]"));
     const gn::PlanResult edge = band("1000000", "10000000000");
     REQUIRE_MESSAGE(edge.ok(), (edge.errors.empty() ? "" : edge.errors.front()));
     CHECK(1000000 == edge.plan.markets.front().minPrice);
@@ -474,7 +475,7 @@ TEST_CASE("plan: the core tables are the ones the core compiles")
     CHECK(gn::parsePlan(example()).ok());
 }
 
-TEST_CASE("plan: the ME ladder is the core's ladder (same tick, band inside)")
+TEST_CASE("plan: the ME ladder is the core's ladder (same tick, the same band)")
 {
     const auto ladder = [](const char *tick, const char *minPrice, const char *maxPrice) {
         return gn::parsePlan(replaced(example(), coreBtc(), coreBtcLadder(tick, minPrice, maxPrice)));
@@ -483,15 +484,54 @@ TEST_CASE("plan: the ME ladder is the core's ladder (same tick, band inside)")
     CHECK(anyContains(ladder("1", "1000000", "10000000000").errors,
         "ME market 1: tickSize 1000000 at the ME and 1 at the core (one price unit on both sides: the ticks must be equal)"));
     CHECK(anyContains(ladder("1000000", "2000000", "10000000000").errors,
-        "ME market 1: band [1000000, 10000000000] at the ME is not inside the core band [2000000, 10000000000]"));
+        "ME market 1: band [1000000, 10000000000] at the ME is not the core band [2000000, 10000000000] "
+        "(one ladder: the bands must be equal)"));
     CHECK(anyContains(ladder("1000000", "1000000", "9999000000").errors,
-        "ME market 1: band [1000000, 10000000000] at the ME is not inside the core band [1000000, 9999000000]"));
-    // equal, and a core band wider than the ME's, are accepted
+        "ME market 1: band [1000000, 10000000000] at the ME is not the core band [1000000, 9999000000]"));
+    // only the equal ladder is accepted
     CHECK(ladder("1000000", "1000000", "10000000000").ok());
-    const gn::PlanResult wider = ladder("1000000", "1000000", "1000000000000000");
-    CHECK_MESSAGE(wider.ok(), (wider.errors.empty() ? "" : wider.errors.front()));
+    // a core band wider than the ME's is refused too: one ladder, not a ladder inside another
+    CHECK(anyContains(ladder("1000000", "1000000", "1000000000000000").errors,
+        "ME market 1: band [1000000, 10000000000] at the ME is not the core band [1000000, 1000000000000000]"));
     // the old example's core ladder (tick 1, band [1, 10^15]) is a tick mismatch, not a unit difference
     CHECK(anyContains(ladder("1", "1", "1000000000000000").errors, "ME market 1: tickSize 1000000 at the ME and 1 at the core"));
+}
+
+TEST_CASE("plan: an ME minPrice off the tick grid is refused (min-phase)")
+{
+    const std::string meBtc = "\"symbol\": \"BTC-USD\",\n        \"minPrice\": 1000000";
+    const std::string meBtcHalf = "\"symbol\": \"BTC-USD\",\n        \"minPrice\": 1500000";
+    // the ME alone moved half a tick: off its grid, and no longer the core band
+    const gn::PlanResult meOnly = gn::parsePlan(replaced(example(), meBtc, meBtcHalf));
+    CHECK(anyContains(meOnly.errors, "ME market 1: minPrice 1500000 is not a multiple of tickSize 1000000"));
+    CHECK(anyContains(meOnly.errors, "ME market 1: band [1500000, 10000000000] at the ME is not the core band"));
+    // both sides moved together: the bands agree, the grid refuses both
+    const gn::PlanResult both = gn::parsePlan(
+        replaced(replaced(example(), meBtc, meBtcHalf), coreBtc(), coreBtcLadder("1000000", "1500000", "10000000000")));
+    CHECK(anyContains(both.errors, "ME market 1: minPrice 1500000 is not a multiple of tickSize 1000000"));
+    CHECK(anyContains(both.errors, "core market 1: minPrice 1500000 is not a multiple of tickSize 1000000"));
+    CHECK_FALSE(anyContains(both.errors, "is not the core band"));
+}
+
+TEST_CASE("plan: every core market has exactly one ME market and vice versa")
+{
+    // me.markets comes first in the example: the first market-5 block is the ME's
+    std::string noMe5 = example();
+    const auto at = noMe5.find("\"marketId\": 5,");
+    REQUIRE(std::string::npos != at);
+    REQUIRE(noMe5.find("\"marketId\": 5,") < noMe5.find("\"core\""));
+    const auto start = noMe5.rfind(",\n      {", at);
+    const auto end = noMe5.find("\n      }", at);
+    REQUIRE((std::string::npos != start && std::string::npos != end));
+    noMe5.erase(start, end + 8 - start);
+    const gn::PlanResult missing = gn::parsePlan(noMe5);
+    CHECK(anyContains(missing.errors,
+        "core market 5 (DOGE-USD) has no ME market: every core market needs exactly one in me.markets"));
+    // an ME market twice (market 2 relabelled 1): the duplicate is named, and core market 2 is left without one
+    const gn::PlanResult twice = gn::parsePlan(replaced(example(), "\"marketId\": 2,\n        \"symbol\": \"ETH-USD\",\n        \"minPrice\"",
+        "\"marketId\": 1,\n        \"symbol\": \"ETH-USD\",\n        \"minPrice\""));
+    CHECK(anyContains(twice.errors, "me.markets: marketId 1 appears twice"));
+    CHECK(anyContains(twice.errors, "core market 2 (ETH-USD) has no ME market"));
 }
 
 TEST_CASE("plan: unknown, missing and out-of-range keys are named")
