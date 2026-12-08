@@ -14,9 +14,18 @@
 //   PURGE <position>         purgeSegments of the current recording -> PURGED <id> <newStart>
 //   HOLD_REPLAY              a live replay of the current recording held by this JVM -> HELD <replaySessionId>
 //   RELEASE_REPLAY           stops it -> RELEASED
+//   AUTH                     the session counters of the reader authority (FIXTURE_ARCHIVE_AUTH=journal)
+//                            -> AUTH readers=<n> rejected=<n> denied=<n> stopReplayDenied=<n>
 //   QUIT                     -> BYE, then exits
 // An answer of ERROR <message> means the command failed. Every write waits until the archive has
 // recorded it, so the C++ side never races the recording.
+//
+// With FIXTURE_ARCHIVE_AUTH=journal in the environment the archive enforces the rules of the ME settlement journal
+// archive (match ArchiveAuthority.journal): the fixture's own client is the owner (a random in-JVM credential, any
+// request); a remote session must present the cluster-kit v1 frame ([u8 1][u8 class][i32 keyId LE][32 B secret])
+// of a GATEWAY key of the table below that is named as a reader (key 11 only; key 12 is a GATEWAY key that is not
+// named, key 13 a BRIDGE key), else it is rejected at connect; a reader may send READ_ACTIONS only, StopReplay and
+// every mutation answer UNAUTHORISED_ACTION. Unset: Aeron's default (everyone, everything).
 //
 // Usage: java -cp aeron-all-1.54.3.jar JournalArchiveFixture <aeron-dir> <archive-dir> <control-port>
 //            <fixture-dir> [<max-concurrent-replays>] [<control-host>]
@@ -26,8 +35,28 @@ import io.aeron.Subscription;
 import io.aeron.archive.Archive;
 import io.aeron.archive.ArchiveThreadingMode;
 import io.aeron.archive.client.AeronArchive;
+import io.aeron.archive.codecs.ArchiveIdRequestDecoder;
+import io.aeron.archive.codecs.BoundedReplayRequestDecoder;
+import io.aeron.archive.codecs.FindLastMatchingRecordingRequestDecoder;
+import io.aeron.archive.codecs.KeepAliveRequestDecoder;
+import io.aeron.archive.codecs.ListRecordingRequestDecoder;
+import io.aeron.archive.codecs.ListRecordingSubscriptionsRequestDecoder;
+import io.aeron.archive.codecs.ListRecordingsForUriRequestDecoder;
+import io.aeron.archive.codecs.ListRecordingsRequestDecoder;
+import io.aeron.archive.codecs.MaxRecordedPositionRequestDecoder;
+import io.aeron.archive.codecs.MessageHeaderDecoder;
+import io.aeron.archive.codecs.RecordingPositionRequestDecoder;
+import io.aeron.archive.codecs.ReplayRequestDecoder;
+import io.aeron.archive.codecs.ReplayTokenRequestDecoder;
+import io.aeron.archive.codecs.StartPositionRequestDecoder;
+import io.aeron.archive.codecs.StopPositionRequestDecoder;
+import io.aeron.archive.codecs.StopReplayRequestDecoder;
 import io.aeron.archive.status.RecordingPos;
 import io.aeron.driver.MediaDriver;
+import io.aeron.security.AuthorisationService;
+import io.aeron.security.Authenticator;
+import io.aeron.security.CredentialsSupplier;
+import io.aeron.security.SessionProxy;
 import io.aeron.driver.ThreadingMode;
 import org.agrona.concurrent.SleepingMillisIdleStrategy;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -39,6 +68,11 @@ import java.io.InputStreamReader;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class JournalArchiveFixture {
     static final int JOURNAL_STREAM = 4001;
@@ -63,10 +97,15 @@ public class JournalArchiveFixture {
         final int maxReplays = args.length > 4 ? Integer.parseInt(args[4]) : 20;
         final String host = args.length > 5 ? args[5] : "127.0.0.1";
         archiveId = ARCHIVE_ID_BASE + port;
+        final boolean auth = "journal".equals(System.getenv("FIXTURE_ARCHIVE_AUTH"));
         driver = MediaDriver.launch(new MediaDriver.Context()
                 .aeronDirectoryName(aeronDir).dirDeleteOnStart(true).dirDeleteOnShutdown(true)
                 .threadingMode(ThreadingMode.SHARED).sharedIdleStrategy(new SleepingMillisIdleStrategy(1)));
-        archive = Archive.launch(new Archive.Context()
+        final Archive.Context archiveContext = new Archive.Context();
+        if (auth) {
+            archiveContext.authenticatorSupplier(() -> GATE).authorisationServiceSupplier(() -> ROWS);
+        }
+        archive = Archive.launch(archiveContext
                 .aeronDirectoryName(aeronDir).archiveDir(archiveDir).deleteArchiveOnStart(true)
                 .archiveId(archiveId)
                 .controlChannel("aeron:udp?endpoint=" + host + ":" + port)
@@ -79,7 +118,16 @@ public class JournalArchiveFixture {
         aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(aeronDir));
         client = AeronArchive.connect(new AeronArchive.Context().aeron(aeron)
                 .controlRequestChannel("aeron:ipc").controlRequestStreamId(4011)
-                .controlResponseChannel("aeron:ipc"));
+                .controlResponseChannel("aeron:ipc")
+                .credentialsSupplier(new CredentialsSupplier() {
+                    public byte[] encodedCredentials() {
+                        return OWNER.clone();
+                    }
+
+                    public byte[] onChallenge(final byte[] challenge) {
+                        return new byte[0];
+                    }
+                }));
         System.out.println("READY " + archiveId);
         System.out.flush();
         final BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
@@ -191,6 +239,9 @@ public class JournalArchiveFixture {
                 heldReplay = -1;
                 return "RELEASED";
             }
+            case "AUTH":
+                return "AUTH readers=" + readers.get() + " rejected=" + rejected.get() + " denied=" + denied.get()
+                        + " stopReplayDenied=" + stopReplayDenied.get();
             case "QUIT":
                 return "BYE";
             default:
@@ -252,4 +303,96 @@ public class JournalArchiveFixture {
         }
         return out;
     }
+
+    // ---- the reader authority (FIXTURE_ARCHIVE_AUTH=journal), the rules of match ArchiveAuthority.journal
+
+    static final int GATEWAY = 1;
+    static final int CREDENTIAL_LENGTH = 38;
+    /** keyId -> {class, secret}: the ME key table of this fixture. */
+    static final Map<Integer, Object[]> KEYS = Map.of(
+            11, new Object[]{GATEWAY, hex("c1".repeat(32))},
+            12, new Object[]{GATEWAY, hex("c2".repeat(32))},
+            13, new Object[]{3, hex("c3".repeat(32))});
+    /** SETTLEMENT_JOURNAL_READER_KEY_IDS. */
+    static final int[] READER_KEY_IDS = {11};
+    static final int[] READ_ACTIONS = {
+        ArchiveIdRequestDecoder.TEMPLATE_ID, KeepAliveRequestDecoder.TEMPLATE_ID, ReplayRequestDecoder.TEMPLATE_ID,
+        BoundedReplayRequestDecoder.TEMPLATE_ID, ReplayTokenRequestDecoder.TEMPLATE_ID,
+        ListRecordingsRequestDecoder.TEMPLATE_ID, ListRecordingsForUriRequestDecoder.TEMPLATE_ID,
+        ListRecordingRequestDecoder.TEMPLATE_ID, ListRecordingSubscriptionsRequestDecoder.TEMPLATE_ID,
+        FindLastMatchingRecordingRequestDecoder.TEMPLATE_ID, RecordingPositionRequestDecoder.TEMPLATE_ID,
+        StartPositionRequestDecoder.TEMPLATE_ID, StopPositionRequestDecoder.TEMPLATE_ID,
+        MaxRecordedPositionRequestDecoder.TEMPLATE_ID,
+    };
+    static final byte[] OWNER = new byte[32];
+    static final byte[] OWNER_PRINCIPAL = {0, 'o', 'w', 'n', 'e', 'r'};
+    static final byte[] REJECT = {};
+    static final AtomicLong readers = new AtomicLong();
+    static final AtomicLong rejected = new AtomicLong();
+    static final AtomicLong denied = new AtomicLong();
+    static final AtomicLong stopReplayDenied = new AtomicLong();
+
+    static {
+        new SecureRandom().nextBytes(OWNER);
+    }
+
+    /** The reader principal of a credential, or REJECT: a GATEWAY key of the table, named as a reader, its secret. */
+    static byte[] judge(final byte[] c) {
+        if (c == null || c.length != CREDENTIAL_LENGTH || c[0] != 1) {
+            return REJECT;
+        }
+        final int sessionClass = c[1] & 0xFF;
+        final int keyId = (c[2] & 0xFF) | (c[3] & 0xFF) << 8 | (c[4] & 0xFF) << 16 | (c[5] & 0xFF) << 24;
+        final Object[] key = KEYS.get(keyId);
+        if (key == null || (int)key[0] != sessionClass || sessionClass != GATEWAY
+                || Arrays.stream(READER_KEY_IDS).noneMatch(id -> id == keyId)
+                || !Arrays.equals((byte[])key[1], Arrays.copyOfRange(c, 6, CREDENTIAL_LENGTH))) {
+            return REJECT;
+        }
+        return new byte[]{1, (byte)sessionClass, c[2], c[3], c[4], c[5]};
+    }
+
+    static final Authenticator GATE = new Authenticator() {
+        final Map<Long, byte[]> pending = new HashMap<>();
+
+        public void onConnectRequest(final long sessionId, final byte[] credentials, final long nowMs) {
+            pending.put(sessionId, Arrays.equals(credentials, OWNER) ? OWNER_PRINCIPAL : judge(credentials));
+        }
+
+        public void onChallengeResponse(final long sessionId, final byte[] credentials, final long nowMs) {
+            pending.put(sessionId, REJECT);
+        }
+
+        public void onConnectedSession(final SessionProxy proxy, final long nowMs) {
+            final byte[] principal = pending.get(proxy.sessionId());
+            if (principal == null || principal == REJECT) {
+                pending.remove(proxy.sessionId());
+                rejected.incrementAndGet();
+                proxy.reject();
+            } else if (proxy.authenticate(principal)) {
+                pending.remove(proxy.sessionId());
+                if (principal != OWNER_PRINCIPAL) {
+                    readers.incrementAndGet();
+                }
+            }
+        }
+
+        public void onChallengedSession(final SessionProxy proxy, final long nowMs) {
+            pending.remove(proxy.sessionId());
+            rejected.incrementAndGet();
+            proxy.reject();
+        }
+    };
+
+    static final AuthorisationService ROWS = (protocolId, actionId, type, principal) -> {
+        final boolean ok = protocolId == MessageHeaderDecoder.SCHEMA_ID && (Arrays.equals(principal, OWNER_PRINCIPAL)
+                || Arrays.stream(READ_ACTIONS).anyMatch(a -> a == actionId));
+        if (!ok) {
+            denied.incrementAndGet();
+            if (actionId == StopReplayRequestDecoder.TEMPLATE_ID) {
+                stopReplayDenied.incrementAndGet();
+            }
+        }
+        return ok;
+    };
 }

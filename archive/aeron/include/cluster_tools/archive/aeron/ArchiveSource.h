@@ -5,7 +5,8 @@
 // the FollowerLoop Port of archive/FollowerLoop.h. Async connect polled one step per iteration
 // (the archive Context kept alive with the client), listRecordingsForUri, the 4.3 replay open
 // (storage precheck on the driver dir of the aeron::Context in use, the port-0 subscription, its
-// resolved endpoint, then startReplay), the recording probe, stopReplay, the async error poll.
+// resolved endpoint, then startReplay), the recording probe, stopReplay, the async error poll. The connect
+// request carries ArchiveSourceConfig::credentials (the reader credential of an authenticated archive).
 //
 // Every archive control call is bounded by the message timeout (5 s) and goes through one guard:
 //   - a re-entrancy flag checked BEFORE calling into C (the C client mutex is not recursive): an
@@ -49,6 +50,12 @@ struct ArchiveSourceConfig
     std::int32_t replayStreamId = 0;    // <prefix>REPLAY_STREAM
     std::uint64_t messageTimeoutNs = ARCHIVE_MESSAGE_TIMEOUT_NS;
     bool keyByArchiveId = false;        // list(): the archive id in every recording key (FollowSettings)
+    // The encoded credentials of the archive connect request, set by every caller. The ME settlement journal
+    // archive admits only a reader presenting the cluster-kit v1 frame (38 bytes) of a GATEWAY key its member
+    // names in SETTLEMENT_JOURNAL_READER_KEY_IDS; empty sends none (an archive without an authenticator, such as
+    // the core's order journal archive). Non-empty also marks the session as a READER: the archive refuses its
+    // StopReplay, so stopReplay() sends nothing and the replay ends when the subscription is closed.
+    std::vector<std::uint8_t> credentials;
 };
 
 // Test seams of the 9.3 integration run. In a production build (no CT_TEST_SEAMS) the struct is
@@ -62,6 +69,8 @@ struct ArchiveSourceSeams
 };
 
 std::string udpChannel(const std::string &host, const std::string &port);
+// The connect request's credentials supplier for `credentials` (empty: the wrapper's default, none sent).
+::aeron::archive::client::CredentialsSupplier credentialsSupplier(const std::vector<std::uint8_t> &credentials);
 ArchiveError classifyArchiveError(const std::exception &error, bool fatal);
 
 class ArchiveSource
@@ -88,6 +97,9 @@ public:
     ImageObservation observeImage();
     AsyncErrorPoll pollAsyncError();
     ProbeResult probe(std::int64_t recordingId);
+    // A reader (credentials set) sends no StopReplay: the archive refuses it for readers, and the
+    // closeSubscription() that always follows ends the replay. Without credentials the request is sent and its
+    // failure is recorded in lastError(), never fatal.
     void stopReplay(std::int64_t replaySessionId) noexcept;
     void closeSubscription() noexcept;
 
@@ -135,6 +147,7 @@ public:
     bool connected() const noexcept { return static_cast<bool>(m_archive); }
     const std::string &lastReplayChannel() const noexcept { return m_lastReplayChannel; }
     const std::string &lastError() const noexcept { return m_lastError; }
+    std::uint64_t stopReplayRequests() const noexcept { return m_stopReplayRequests; } // StopReplay requests sent
     std::int64_t archiveId();
 
 #ifdef CT_TEST_SEAMS
@@ -173,6 +186,7 @@ private:
     std::optional<std::string> m_asyncError;
     std::string m_lastReplayChannel;
     std::string m_lastError;
+    std::uint64_t m_stopReplayRequests = 0;
 };
 
 }}}

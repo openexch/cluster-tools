@@ -76,7 +76,9 @@ trap 'exit 143' TERM INT HUP
 
 hex() { printf "$1%.0s" $(seq 1 32); }
 CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*"
-ME_KEYS="4:ADMIN:$(hex 44)::users=*"
+ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*"
+# The bridge's ME journal reader key (GATEWAY 12): the members name it in SETTLEMENT_JOURNAL_READER_KEY_IDS.
+ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
 CORE_BASE=32000
 ME_BASE=33000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
@@ -151,7 +153,7 @@ start_me() {
     mkdir -p "$D/me$i"
     # shellcheck disable=SC2046
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
-        SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        SETTLEMENT_JOURNAL_READER_KEY_IDS=12 SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
         CLUSTER_PORT_BASE=$ME_BASE \
         BASE_DIR="$D/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
         java "${JAVA_OPTS[@]}" -Xmx768m $(engine_dir_opt me "$i") -jar "$ME_JAR" >> "$D/me$i.log" 2>&1 &
@@ -163,7 +165,8 @@ start_bridge() {
         BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost BRIDGE_DRIVER_MODE=external AERON_DIR="$DRIVER_DIR" \
         BRIDGE_DRIVER_TIMEOUT_MS=5000 BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost \
         BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
-        CORE_AUTH_CREDENTIAL="3:BRIDGE:$(hex 33)" BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" \
+        CORE_AUTH_CREDENTIAL="3:BRIDGE:$(hex 33)" ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" BRIDGE_INSTANCE_ID=1 \
+        BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" \
         taskset -c 0-11 "$BRIDGE" >> "$D/bridge.log" 2>&1 &
     PID[bridge]=$!
 }

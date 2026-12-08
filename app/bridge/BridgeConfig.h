@@ -41,7 +41,8 @@ inline constexpr int MAX_CONNECT_ATTEMPTS = 10;
 
 struct BridgeConfig
 {
-    archive::ArchiveSettings archive;     // the keys (BRIDGE_ME_JOURNAL_ARCHIVES .. BRIDGE_JOURNAL_MTU)
+    archive::ArchiveSettings archive;     // the keys (BRIDGE_ME_JOURNAL_ARCHIVES .. BRIDGE_JOURNAL_MTU); its credentials
+                                          // from ME_JOURNAL_READER_CREDENTIAL keyId:GATEWAY:secretHex
     DriverMode driverMode = DriverMode::UNSET; // BRIDGE_DRIVER_MODE
     std::string aeronDir;                 // AERON_DIR (external only)
     std::string driverDir;                // BRIDGE_DRIVER_DIR (embedded only)

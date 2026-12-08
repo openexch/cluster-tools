@@ -53,6 +53,7 @@ const std::vector<std::string> &configKeys()
         "CLUSTER_PORT_STRIDE",
         "BRIDGE_CORE_EGRESS_ENDPOINT",
         "CORE_AUTH_CREDENTIAL",
+        "ME_JOURNAL_READER_CREDENTIAL",
         "BRIDGE_INSTANCE_ID",
         "BRIDGE_HTTP_BIND",
         "BRIDGE_HALT_ON_GAP",
@@ -496,6 +497,16 @@ ConfigResult parseBridgeConfig(const EnvGetter &getenv, const DirProbe &probe)
         {
             c.credentials = parsed.credentials;
         }
+    }
+    // the ME journal archive's reader credential (GATEWAY): presented by every source at archive connect
+    if (const client::CredentialsResult reader = client::parseMeJournalReaderCredential(getenv(
+            client::ME_JOURNAL_READER_CREDENTIAL_ENV)); !reader.ok())
+    {
+        problems.add(client::ME_JOURNAL_READER_CREDENTIAL_ENV, reader.error);
+    }
+    else
+    {
+        c.archive.credentials = reader.credentials.encode();
     }
     if (const std::string id = required("BRIDGE_INSTANCE_ID"); !id.empty())
     {

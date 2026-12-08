@@ -5,6 +5,10 @@
 //                 <port-base> <ct-journal-tail> <ct-journal-tail-seamed>
 // prints SCENARIO PASS <name> or SCENARIO FAIL <name>: <why>. run-it.sh runs them all, then the
 // negative controls (the same scenario with a CT_TEST_DISABLE_<rule> seam set must FAIL).
+// The fixture archive enforces the ME settlement journal archive's reader rules (FIXTURE_ARCHIVE_AUTH=journal,
+// JournalArchiveFixture.java): every source presents the GATEWAY reader credential of key 11 unless a scenario
+// says otherwise; the two scenarios that need a replay slot freed at once by StopReplay run on an archive without an
+// authenticator and present nothing (the core order journal's shape).
 #include "cluster_tools/archive/ArchiveSettings.h"
 #include "cluster_tools/archive/aeron/SourceSet.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
@@ -46,6 +50,29 @@ using Steady = std::chrono::steady_clock;
 namespace {
 
 constexpr std::int64_t EPOCH = 9;
+
+// The fixture's key table (JournalArchiveFixture.java): 11 GATEWAY named as a reader, 12 GATEWAY not named, 13 BRIDGE.
+std::string readerSpec(int keyId, const std::string &cls, const std::string &byte)
+{
+    std::string secret;
+    for (int i = 0; i < 32; ++i)
+    {
+        secret += byte;
+    }
+    return std::to_string(keyId) + ":" + cls + ":" + secret;
+}
+const std::string READER = readerSpec(11, "GATEWAY", "c1");
+
+std::vector<std::uint8_t> frameOf(int keyId, std::uint8_t cls, std::uint8_t secretByte)
+{
+    std::vector<std::uint8_t> f = { 1, cls };
+    for (int shift = 0; shift < 32; shift += 8)
+    {
+        f.push_back(static_cast<std::uint8_t>((static_cast<std::uint32_t>(keyId) >> shift) & 0xFF));
+    }
+    f.insert(f.end(), 32, secretByte);
+    return f;
+}
 
 struct Args
 {
@@ -260,12 +287,15 @@ struct Fixture
     int port;
     std::unique_ptr<Child> jvm;
 
-    explicit Fixture(int controlPort, int maxReplays = 20, const std::string &name = "a") : port(controlPort)
+    explicit Fixture(int controlPort, int maxReplays = 20, const std::string &name = "a", bool auth = true) :
+        port(controlPort)
     {
         jvm = spawn({ "java", "--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "-Xmx512m", "-cp",
                         g.jar + ":" + g.classes, "JournalArchiveFixture", "/dev/shm/ct-archive-it-" + g.scenario + "-" + name,
                         g.work + "/archive-" + name, std::to_string(port), g.fixtures, std::to_string(maxReplays) },
-            {}, g.work + "/fixture-" + name + ".log", true);
+            auth ? std::map<std::string, std::string>{ { "FIXTURE_ARCHIVE_AUTH", "journal" } }
+                 : std::map<std::string, std::string>{},
+            g.work + "/fixture-" + name + ".log", true);
         const std::string ready = jvm->readLine(60s);
         require(ready.rfind("READY", 0) == 0, "fixture did not start: " + ready);
     }
@@ -299,6 +329,21 @@ struct Fixture
     }
 
     std::string endpoint() const { return "127.0.0.1:" + std::to_string(port); }
+
+    // AUTH readers=<n> rejected=<n> denied=<n> stopReplayDenied=<n>
+    std::map<std::string, long> auth()
+    {
+        std::map<std::string, long> counters;
+        std::istringstream in(cmd("AUTH"));
+        std::string word;
+        in >> word;
+        while (in >> word)
+        {
+            const auto eq = word.find('=');
+            counters[word.substr(0, eq)] = std::stol(word.substr(eq + 1));
+        }
+        return counters;
+    }
 };
 
 // ---- the C++ archive side
@@ -406,6 +451,7 @@ struct Bridge
     Keepalive keepalive;
     std::uint64_t maxIterationUs = 0;
     ArchiveSourceSeams seams;
+    std::vector<std::uint8_t> credentials = frameOf(11, 1, 0xc1); // ME_JOURNAL_READER_CREDENTIAL of every source
     std::unique_ptr<SourceSet> set;
 
     Bridge()
@@ -449,6 +495,7 @@ struct Bridge
         s.replayStreamId = 9101;
         s.localHost = localHost;
         s.journalMtu = 1408;
+        s.credentials = credentials;
         return s;
     }
 
@@ -722,7 +769,8 @@ void cHelperSendsPortZeroUnresolved()
         .controlRequestChannel("aeron:udp?endpoint=" + fx.endpoint())
         .controlRequestStreamId(4010)
         .controlResponseChannel("aeron:udp?endpoint=127.0.0.1:0")
-        .messageTimeoutNs(5'000'000'000ULL);
+        .messageTimeoutNs(5'000'000'000ULL)
+        .credentialsSupplier(credentialsSupplier(b.credentials)); // the reader credential the archive admits
     auto archive = ::aeron::archive::client::AeronArchive::connect(ctx);
     ::aeron::archive::client::ReplayParams params;
     params.position(0).length(INT64_MAX);
@@ -822,12 +870,15 @@ void invokerRunsWhileArchiveCallBlocks()
     fx.reset();
 }
 
+// An archive without an authenticator (the core order journal's shape): the detach's StopReplay frees the only
+// replay slot at once. An authenticated reader sends none (authenticatedReaderFollowsWithoutStopReplay).
 void detachStopsReplayFreeingTheSlot()
 {
-    Fixture fx(g.portBase, 1); // maxConcurrentReplays 1
+    Fixture fx(g.portBase, 1, "a", false); // maxConcurrentReplays 1, no authenticator
     fx.cmd("RECORD");
     fx.cmd("SYNTH 1 3 9");
     Bridge b;
+    b.credentials.clear();
     b.create({ fx.endpoint() });
     b.set->start(Steady::now());
     require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames");
@@ -865,10 +916,12 @@ void rejectedRememberedPositionClearsProofs()
 
 void capacityRejectionKeepsProofs()
 {
-    Fixture fx(g.portBase, 1);
+    // the stop before HOLD_REPLAY must free the only slot at once: StopReplay, so no authenticator
+    Fixture fx(g.portBase, 1, "a", false);
     fx.cmd("RECORD");
     fx.cmd("SYNTH 1 3 9");
     Bridge b;
+    b.credentials.clear();
     b.create({ fx.endpoint() });
     b.set->onReport(EPOCH, 1);
     b.set->start(Steady::now());
@@ -1087,7 +1140,15 @@ std::string runTail(const std::string &binary, const std::string &driverDir, con
                            "--journal-stream", "4001", "--channel", "aeron:ipc", "--replay-stream", "9101",
                            "--local-host", "127.0.0.1", "--journal-mtu", "1408", "--from-seq", "2", "--to-seq", "4",
                            "--hex", "--timeout-ms", "30000" },
-        env, g.work + "/tail.err", false, out);
+        [&] {
+            std::map<std::string, std::string> e = { { "ME_JOURNAL_READER_CREDENTIAL", READER } };
+            for (const auto &[k, v] : env)
+            {
+                e[k] = v;
+            }
+            return e;
+        }(),
+        g.work + "/tail.err", false, out);
     status = waitExit(child->pid, 40000ms);
     child->pid = -1;
     std::ifstream in(out);
@@ -1135,7 +1196,109 @@ void journalTailExitsSeventyOnUncaughtException()
     require(status == 70, "exit status " + std::to_string(status) + ", expected 70 (134 = SIGABRT)");
 }
 
+// The ME journal archive's reader rules: the GATEWAY reader credential is admitted, replays and re-attaches, and
+// never sends the StopReplay the archive refuses for readers (the subscription close ends each replay).
+void authenticatedReaderFollowsWithoutStopReplay()
+{
+    Fixture fx(g.portBase);
+    fx.cmd("RECORD");
+    fx.cmd("SYNTH 1 3 9");
+    Bridge b;
+    b.create({ fx.endpoint() });
+    b.set->start(Steady::now());
+    require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames: the reader was not admitted");
+    for (int round = 0; round < 2; ++round)
+    {
+        const std::size_t attaches = b.observer.attaches.size();
+        b.set->reattach(Steady::now()); // detach (subscription closed, no StopReplay) and a new replay
+        require(b.runUntil([&] { return b.observer.attaches.size() > attaches; }, 20s),
+            "re-attach " + std::to_string(round) + " did not succeed");
+    }
+    fx.cmd("SYNTH 4 2 9");
+    require(b.runUntil([&] { return b.sink.frames.size() >= 5 && b.sink.frames.back().seq == 5; }, 20s),
+        "the live tail after the re-attaches did not arrive");
+    b.stopAndIdle();
+    const auto c = fx.auth();
+    note("archive authority: readers " + std::to_string(c.at("readers")) + " rejected " +
+         std::to_string(c.at("rejected")) + " denied " + std::to_string(c.at("denied")) + " stopReplayDenied " +
+         std::to_string(c.at("stopReplayDenied")));
+    require(c.at("readers") >= 1, "no reader session was admitted");
+    require(c.at("stopReplayDenied") == 0, "a reader sent StopReplay (" + std::to_string(c.at("stopReplayDenied")) + " refused)");
+    require(c.at("denied") == 0, "a reader request was refused (" + std::to_string(c.at("denied")) + ")");
+    require(c.at("rejected") == 0, "a session was rejected at connect");
+}
+
+// Every credential the ME journal archive does not admit is rejected at connect: no frame is read.
+void unadmittedReaderCredentialsAreRejected()
+{
+    Fixture fx(g.portBase);
+    fx.cmd("RECORD");
+    fx.cmd("SYNTH 1 3 9");
+    const struct
+    {
+        const char *what;
+        std::vector<std::uint8_t> credentials;
+    } cases[] = {
+        { "GATEWAY key 12, not named a reader", frameOf(12, 1, 0xc2) },
+        { "GATEWAY key 11 with a wrong secret", frameOf(11, 1, 0xee) },
+        { "BRIDGE key 13", frameOf(13, 3, 0xc3) },
+        { "no credentials", {} },
+    };
+    long rejected = fx.auth().at("rejected");
+    for (const auto &k : cases)
+    {
+        {
+            Bridge b;
+            b.credentials = k.credentials;
+            b.create({ fx.endpoint() });
+            b.set->start(Steady::now());
+            b.runUntil([&] { return !b.sink.frames.empty(); }, 4s);
+            require(b.sink.frames.empty(), std::string(k.what) + ": frames were read");
+        }
+        const long now = fx.auth().at("rejected");
+        require(now > rejected, std::string(k.what) + ": not rejected at connect");
+        note(std::string(k.what) + ": rejected (" + std::to_string(now - rejected) + " connects)");
+        rejected = now;
+    }
+}
+
+// ct-journal-tail --profile me: ME_JOURNAL_READER_CREDENTIAL is required, of class GATEWAY, and never echoed.
+void journalTailRequiresReaderCredential()
+{
+    Fixture fx(g.portBase);
+    fx.cmd("RECORD");
+    fx.cmd("SYNTH 1 4 9");
+    Driver driver("/dev/shm/ct-archive-it-tail-" + g.scenario);
+    const struct
+    {
+        const char *value;
+        const char *expected;
+    } refused[] = {
+        { "", "ME_JOURNAL_READER_CREDENTIAL is required" },
+        { "13:BRIDGE:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "is a BRIDGE credential" },
+        { "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3:GATEWAY:11", "field 1 (keyId)" },
+    };
+    for (const auto &r : refused)
+    {
+        int status = 0;
+        std::remove((g.work + "/tail.err").c_str());
+        runTail(g.tail, driver.dir, fx.endpoint(), { { "ME_JOURNAL_READER_CREDENTIAL", r.value } }, status);
+        std::ifstream in(g.work + "/tail.err");
+        const std::string err((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        require(status == 78, std::string("'") + r.expected + "': exit " + std::to_string(status) + ", expected 78");
+        require(err.find(r.expected) != std::string::npos, std::string("stderr does not say '") + r.expected + "': " + err);
+        require(err.find("c3c3c3c3") == std::string::npos, "the secret was echoed: " + err);
+    }
+    int status = 0;
+    const std::string out = runTail(g.tail, driver.dir, fx.endpoint(), {}, status);
+    require(status == 0 && out.rfind("FRAME seq=2 ", 0) == 0, "with the reader credential: exit " + std::to_string(status));
+    require(fx.auth().at("readers") >= 1, "the tail was not admitted as a reader");
+}
+
 const std::map<std::string, std::function<void()>> SCENARIOS = {
+    { "authenticatedReaderFollowsWithoutStopReplay", authenticatedReaderFollowsWithoutStopReplay },
+    { "unadmittedReaderCredentialsAreRejected", unadmittedReaderCredentialsAreRejected },
+    { "journalTailRequiresReaderCredential", journalTailRequiresReaderCredential },
     { "emptyGenesisRecordingThenData", emptyGenesisRecordingThenData },
     { "fixturesRoundTripThroughARealArchive", fixturesRoundTripThroughARealArchive },
     { "chainFollowAcrossRecordingsAndSuccessor", chainFollowAcrossRecordingsAndSuccessor },

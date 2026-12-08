@@ -12,6 +12,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 
 namespace cluster_tools { namespace archive { namespace aeron_archive {
@@ -49,6 +50,22 @@ std::string udpChannel(const std::string &host, const std::string &port)
 {
     const bool v6 = host.find(':') != std::string::npos && host.front() != '[';
     return "aeron:udp?endpoint=" + (v6 ? "[" + host + "]" : host) + ":" + port;
+}
+
+ac::CredentialsSupplier credentialsSupplier(const std::vector<std::uint8_t> &credentials)
+{
+    if (credentials.empty())
+    {
+        return ac::CredentialsSupplier(); // the wrapper's default: no credentials in the connect request
+    }
+    // The C client asks for the credentials on every connect attempt and frees them (delete[], the wrapper's
+    // default on-free) once the request is sent: each call hands over a fresh copy. No challenge is answered
+    // (the cluster-kit authenticator never challenges).
+    return ac::CredentialsSupplier([credentials]() -> std::pair<const char *, std::uint32_t> {
+        char *copy = new char[credentials.size()];
+        std::memcpy(copy, credentials.data(), credentials.size());
+        return { copy, static_cast<std::uint32_t>(credentials.size()) };
+    });
 }
 
 ArchiveError classifyArchiveError(const std::exception &error, bool fatal)
@@ -198,6 +215,8 @@ ConnectPoll ArchiveSource::connectStep()
                 .controlRequestStreamId(m_config.identity.controlStreamId)
                 .controlResponseChannel(udpChannel(m_config.localHost, "0"))
                 .messageTimeoutNs(m_config.messageTimeoutNs)
+                .credentialsSupplier(credentialsSupplier(
+                    disabled(Rule::ADAPTER_CREDENTIALS) ? std::vector<std::uint8_t>{} : m_config.credentials))
                 .errorHandler([this](const std::exception &error) {
                     try
                     {
@@ -603,8 +622,13 @@ void ArchiveSource::stopReplay(std::int64_t replaySessionId) noexcept
     {
         return;
     }
+    if (!m_config.credentials.empty() && !disabled(Rule::ADAPTER_READER_NO_STOP_REPLAY))
+    {
+        return; // a reader: the archive refuses StopReplay; the closeSubscription() that follows ends the replay
+    }
     try
     {
+        ++m_stopReplayRequests;
         guarded([&] { m_archive->stopReplay(replaySessionId); });
     }
     catch (const ReentryError &)
@@ -613,7 +637,9 @@ void ArchiveSource::stopReplay(std::int64_t replaySessionId) noexcept
     }
     catch (const std::exception &error)
     {
-        m_lastError = error.what(); // a replay the archive already ended: UNKNOWN_REPLAY, harmless
+        // a replay the archive already ended (UNKNOWN_REPLAY) or a refused request: the subscription close
+        // that follows ends the replay either way
+        m_lastError = error.what();
     }
 }
 

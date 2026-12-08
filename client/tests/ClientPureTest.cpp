@@ -278,3 +278,43 @@ TEST_CASE("a timeout large enough to overflow now + timeout is refused")
     s.keepAliveRetryIntervalNs = MAX_TIMEOUT_NS + 1;
     CHECK_FALSE(validate(s).empty());
 }
+
+TEST_CASE("ME journal reader credential: required, GATEWAY only, the 38-byte frame, never echoed")
+{
+    const std::string secret = "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
+    const CredentialsResult ok = parseMeJournalReaderCredential(("11:GATEWAY:" + secret).c_str());
+    REQUIRE(ok.ok());
+    const std::vector<std::uint8_t> frame = ok.credentials.encode();
+    REQUIRE(frame.size() == 38);
+    CHECK(frame[0] == 1);
+    CHECK(frame[1] == 1);
+    CHECK(frame[2] == 11);
+    CHECK(frame[6] == 0x01);
+    CHECK(frame[37] == 0x10);
+    CHECK(parseMeJournalReaderCredential(("11:1:" + secret).c_str()).ok());
+
+    const struct
+    {
+        const char *spec;
+        const char *needle;
+    } refused[] = {
+        { nullptr, "ME_JOURNAL_READER_CREDENTIAL is required (no default)" },
+        { " ", "ME_JOURNAL_READER_CREDENTIAL is required (no default)" },
+        { "11:BRIDGE:0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210",
+          "ME_JOURNAL_READER_CREDENTIAL (keyId 11) is a BRIDGE credential; the ME journal archive admits only GATEWAY" },
+        { "11:FORWARDER:0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210", "is a FORWARDER credential" },
+        { "11:REPLICA:0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210", "field 2 (session class)" },
+        { "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210:GATEWAY:11", "field 1 (keyId)" },
+        { "11:GATEWAY:0123", "field 3 (secret) must be exactly 64 hex chars" },
+    };
+    for (const auto &r : refused)
+    {
+        CAPTURE(r.needle);
+        const CredentialsResult result = parseMeJournalReaderCredential(r.spec);
+        CHECK_FALSE(result.ok());
+        CHECK(result.error.find(r.needle) != std::string::npos);
+        CHECK(result.error.find("0123456789abcdef") == std::string::npos);
+        CHECK(result.error.find("fedcba98") == std::string::npos);
+        CHECK(result.credentials.secret == CoreCredentials{}.secret); // a refused result keeps no secret
+    }
+}

@@ -11,12 +11,18 @@
 // after which the tail continues with the next frame. A refused frame with a peek (a HEAD refusal)
 // is selected by its seq; one without a peek (FRAGMENTED, LENGTH, SCHEMA, ...) by its position: it
 // is printed when it sits after the frame of seq from-seq - 1 and before the frame of to-seq + 1.
+// The ME journal archive admits only an authenticated reader: with --profile me the tail presents
+// ME_JOURNAL_READER_CREDENTIAL (environment only, never a flag: argv is world-readable), keyId:GATEWAY:secretHex,
+// a GATEWAY key the members name in SETTLEMENT_JOURNAL_READER_KEY_IDS; unset, malformed or another class exits 78
+// before any Aeron object. The core order journal archive (--profile core-order) has no authenticator: nothing is
+// presented and the variable is not read.
 // Attaches and source faults go to stderr. Exit: 0 after --to-seq (or on SIGTERM/SIGINT), 75 when
 // --timeout-ms passes first, 78 on a usage or settings error, 70 on any fatal error (an Aeron
 // fatal, an uncaught exception, std::terminate), never 134.
 #include "cluster_tools/archive/ArchiveSettings.h"
 #include "cluster_tools/archive/TestSeams.h"
 #include "cluster_tools/archive/aeron/SourceSet.h"
+#include "cluster_tools/client/Credentials.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
 
 #include <atomic>
@@ -69,7 +75,8 @@ const char *USAGE =
     "usage: ct-journal-tail --aeron-dir <dir> --archive <host:port>[,<host:port>...] --control-stream <id>\n"
     "         --journal-stream <id> --channel <aeron:...> --replay-stream <id> --local-host <host> --journal-mtu <n>\n"
     "         [--from-seq <s>] [--to-seq <s>] [--hex] [--cursor <C> --epoch <E>] [--timeout-ms <n>]\n"
-    "         [--profile me|core-order]\n";
+    "         [--profile me|core-order]\n"
+    "env:     ME_JOURNAL_READER_CREDENTIAL=<keyId>:GATEWAY:<secretHex> (required with --profile me)\n";
 
 std::int64_t parseCount(const std::string &flag, const std::string &text, std::int64_t min)
 {
@@ -332,6 +339,17 @@ int run(int argc, char **argv)
             return EXIT_CONFIG;
         }
         settings = *parsed.settings;
+        if (0 == std::strcmp(options.profile.name, ME_JOURNAL.name))
+        {
+            const auto reader = cluster_tools::client::parseMeJournalReaderCredential(
+                std::getenv(cluster_tools::client::ME_JOURNAL_READER_CREDENTIAL_ENV));
+            if (!reader.ok())
+            {
+                std::fprintf(stderr, "ct-journal-tail: %s\n", reader.error.c_str());
+                return EXIT_CONFIG;
+            }
+            settings->credentials = reader.credentials.encode();
+        }
     }
     catch (const UsageError &e)
     {

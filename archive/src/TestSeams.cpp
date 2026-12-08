@@ -71,6 +71,8 @@ const char *ruleName(Rule rule) noexcept
         case Rule::ADAPTER_STORAGE_PRECHECK: return "ADAPTER_STORAGE_PRECHECK";
         case Rule::ADAPTER_RESOLVE_ENDPOINT: return "ADAPTER_RESOLVE_ENDPOINT";
         case Rule::ADAPTER_INVOKER: return "ADAPTER_INVOKER";
+        case Rule::ADAPTER_CREDENTIALS: return "ADAPTER_CREDENTIALS";
+        case Rule::ADAPTER_READER_NO_STOP_REPLAY: return "ADAPTER_READER_NO_STOP_REPLAY";
         case Rule::TAIL_TERMINATE_HANDLER: return "TAIL_TERMINATE_HANDLER";
         case Rule::FOLLOW_RELIST_ON_STOP: return "FOLLOW_RELIST_ON_STOP";
         case Rule::FOLLOW_TIMED_RELIST: return "FOLLOW_TIMED_RELIST";

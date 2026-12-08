@@ -78,6 +78,8 @@ enum class Rule : unsigned
     ADAPTER_STORAGE_PRECHECK, // 4.3 step 2
     ADAPTER_RESOLVE_ENDPOINT, // 4.3 step 5: the port-0 channel is sent unresolved
     ADAPTER_INVOKER,          // 3.3: the archive Context gets no delegating invoker
+    ADAPTER_CREDENTIALS,      // RED shape: the connect request carries no credentials
+    ADAPTER_READER_NO_STOP_REPLAY, // RED shape: a reader sends the StopReplay its archive refuses
     // app/journal-tail
     TAIL_TERMINATE_HANDLER,
     // journal-neutral follow (the second profile and its owner's needs)

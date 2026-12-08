@@ -186,4 +186,31 @@ CredentialsResult credentialsFromEnvironment(SessionClass requiredClass, const c
     return result;
 }
 
+CredentialsResult parseMeJournalReaderCredential(const char *raw)
+{
+    const std::string variable = ME_JOURNAL_READER_CREDENTIAL_ENV;
+    if (nullptr == raw || trim(raw).empty())
+    {
+        CredentialsResult result;
+        result.error = variable + " is required (no default): keyId:GATEWAY:secretHex, a GATEWAY key the ME members "
+            "name in SETTLEMENT_JOURNAL_READER_KEY_IDS";
+        return result;
+    }
+    CredentialsResult result = parseCoreCredentials(raw);
+    if (!result.ok())
+    {
+        result.error = variable + ": " + result.error;
+        result.credentials = CoreCredentials{}; // a refusal keeps no byte of a partly parsed secret
+        return result;
+    }
+    if (ME_JOURNAL_READER_CLASS != result.credentials.sessionClass)
+    {
+        result.error = variable + " (keyId " + std::to_string(result.credentials.keyId) + ") is a " +
+            nameOf(result.credentials.sessionClass) + " credential; the ME journal archive admits only " +
+            nameOf(ME_JOURNAL_READER_CLASS) + " readers";
+        result.credentials = CoreCredentials{}; // no secret kept in a refused result
+    }
+    return result;
+}
+
 }}

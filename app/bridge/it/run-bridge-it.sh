@@ -286,7 +286,8 @@ start_bridge() {
         BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost \
         BRIDGE_DRIVER_MODE="$mode" "$driverEnv" BRIDGE_DRIVER_TIMEOUT_MS=5000 BRIDGE_CORE_CLUSTER_ADDRESSES="$(ae_addresses)" \
         BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
-        CORE_AUTH_CREDENTIAL="${SLOT_KEY[$slot]}" BRIDGE_INSTANCE_ID="${SLOT_ID[$slot]}" \
+        CORE_AUTH_CREDENTIAL="${SLOT_KEY[$slot]}" ME_JOURNAL_READER_CREDENTIAL="11:GATEWAY:$(hex c1)" \
+        BRIDGE_INSTANCE_ID="${SLOT_ID[$slot]}" \
         BRIDGE_HTTP_BIND="127.0.0.1:$(port_of "$slot")" "${extra[@]}" "$binary" >> "$D/ev/$name.log" 2>&1 &
     PID[$pidkey]=$!
     tl "start $name pid ${PID[$pidkey]} mode $mode sources $arch ${extra[*]:-}"

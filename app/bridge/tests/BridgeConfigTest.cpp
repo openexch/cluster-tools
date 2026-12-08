@@ -17,6 +17,7 @@ using namespace cluster_tools::app::bridge;
 namespace {
 
 const std::string SECRET(64, '3');
+const std::string READER_SECRET = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 using Env = std::map<std::string, std::string>;
 
@@ -38,6 +39,7 @@ Env external()
         { "CLUSTER_PORT_STRIDE", "100" },
         { "BRIDGE_CORE_EGRESS_ENDPOINT", "10.0.0.9:0" },
         { "CORE_AUTH_CREDENTIAL", "3:BRIDGE:" + SECRET },
+        { "ME_JOURNAL_READER_CREDENTIAL", "11:GATEWAY:" + READER_SECRET },
         { "BRIDGE_INSTANCE_ID", "1" },
         { "BRIDGE_HTTP_BIND", "127.0.0.1:9600" },
     };
@@ -132,7 +134,7 @@ TEST_CASE("BridgeConfigTest.everyKeyMissingIsRefusedAndNamed")
     CHECK(c.httpHost == "127.0.0.1");
     CHECK(c.httpPort == 9600);
     CHECK(c.credentials.sessionClass == cluster_tools::client::SessionClass::BRIDGE);
-    CHECK(configKeys().size() == 20);
+    CHECK(configKeys().size() == 21);
     CHECK(c.idleMode == cluster_tools::runtime::IdleMode::BACKOFF); // BRIDGE_IDLE_MODE unset = backoff
     CHECK(bridgeIdlePolicy(c) == cluster_tools::runtime::BRIDGE_IDLE);
 }
@@ -239,6 +241,55 @@ TEST_CASE("BridgeConfigTest.credentialClassMustBeBridge")
     CHECK(classRefused); // CONFIG_CLASS_CHECK_OFF RED: the FORWARDER key passes
     env["CORE_AUTH_CREDENTIAL"] = "3:BRIDGE";
     CHECK(mentions(parse(env), "CORE_AUTH_CREDENTIAL: credential must have exactly 3 fields separated by ':' (keyId:class:secretHex)"));
+}
+
+// ME_JOURNAL_READER_CREDENTIAL: required, keyId:GATEWAY:secretHex, the 38-byte cluster-kit v1 frame every archive
+// source presents at connect. Missing, malformed or another class refuses (one problem naming the key), and no
+// refusal carries any text of the value.
+TEST_CASE("BridgeConfigTest.journalReaderCredentialRequiredGatewayNeverEchoed")
+{
+    Env env = external();
+    {
+        const ConfigResult r = parse(env);
+        REQUIRE(r.ok());
+        const std::vector<std::uint8_t> &c = r.config.archive.credentials;
+        REQUIRE(c.size() == 38);
+        CHECK(c[0] == 1);  // version
+        CHECK(c[1] == 1);  // GATEWAY
+        CHECK(c[2] == 11); // keyId 11, little endian
+        CHECK(c[3] == 0);
+        CHECK(c[4] == 0);
+        CHECK(c[5] == 0);
+        CHECK(c[6] == 0xa1);
+        CHECK(c[37] == 0x90);
+    }
+    const auto refusedOnce = [&](const Env &e, const std::string &needle) {
+        const ConfigResult r = parse(e);
+        CAPTURE(all(r));
+        REQUIRE(r.errors.size() == 1);
+        CHECK(r.errors[0].find("ME_JOURNAL_READER_CREDENTIAL") == 0);
+        CHECK(r.errors[0].find(needle) != std::string::npos);
+        CHECK(r.errors[0].find(READER_SECRET.substr(0, 8)) == std::string::npos);
+        CHECK(r.errors[0].find("e5f60718") == std::string::npos);
+    };
+    env.erase("ME_JOURNAL_READER_CREDENTIAL");
+    refusedOnce(env, "is required (no default)");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "  ";
+    refusedOnce(env, "is required (no default)");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:BRIDGE:" + READER_SECRET;
+    refusedOnce(env, "(keyId 11) is a BRIDGE credential; the ME journal archive admits only GATEWAY readers");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:FORWARDER:" + READER_SECRET;
+    refusedOnce(env, "is a FORWARDER credential");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = READER_SECRET + ":GATEWAY:11"; // fields swapped: the secret first
+    refusedOnce(env, "field 1 (keyId) is not an int32");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:GATEWAY:" + READER_SECRET.substr(0, 62) + "zz";
+    refusedOnce(env, "field 3 (secret) is not hex");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:GATEWAY";
+    refusedOnce(env, "exactly 3 fields");
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:gateway:" + READER_SECRET; // the class by name in any case, or code 1
+    CHECK(parse(env).ok());
+    env["ME_JOURNAL_READER_CREDENTIAL"] = "11:1:" + READER_SECRET;
+    CHECK(parse(env).ok());
 }
 
 TEST_CASE("BridgeConfigTest.egressEndpointNotWildcard")

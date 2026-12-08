@@ -156,6 +156,7 @@ fails `find_package` by name. Binaries, test builds and the session stub are nev
 - `FollowSettings::expectedEpoch` (at least 1, given by the owner, or `SourceSet::expectEpoch`) skips recordings of another epoch and counts them in `foreignEpochRecordings`.
 - `relistInterval` (0 by default, so the bridge is unchanged) finds a successor while the old recording still reads ACTIVE.
 - `SourceSet::readerCheckpoint(logicalSeq)` reports the attached source's own recording and position.
+- Archive credentials are explicit per source: `ArchiveSourceConfig::credentials` (and `ArchiveSettings::credentials`, which `SourceSet` copies to every source) are the encoded bytes of the archive connect request. A reader of the ME settlement journal archive sets the 38-byte frame of its `GATEWAY` reader key (`client::parseMeJournalReaderCredential` reads `ME_JOURNAL_READER_CREDENTIAL`; `parseArchiveSettings` does not read it, so `archive_core` stays free of the client library); a reader of the core order journal archive, which has no authenticator, leaves it empty. A source with credentials is a reader: it never sends `StopReplay` (the journal archive refuses it for readers) and ends a replay by closing its subscription.
 - `keyByArchiveId` puts the archive id in recording keys. Enable it only when the archives have a configured, stable `aeron.archive.id`; Aeron's default id changes on every archive start.
 
 ## Session stub (test-only)
@@ -282,7 +283,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
     BRIDGE_JOURNAL_STREAM=4001 BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 BRIDGE_JOURNAL_MTU=1408 \
     BRIDGE_LOCAL_HOST=10.0.0.9 BRIDGE_CORE_CLUSTER_ADDRESSES=10.0.0.1,10.0.0.2,10.0.0.3 BRIDGE_CORE_PORT_BASE=9000 \
     CLUSTER_PORT_STRIDE=100 BRIDGE_CORE_EGRESS_ENDPOINT=10.0.0.9:0 CORE_AUTH_CREDENTIAL=3:BRIDGE:<64 hex> \
-    BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=10.0.0.9:9600 ct-bridge
+    ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=10.0.0.9:9600 ct-bridge
 ```
 
 | Variable | Rule |
@@ -299,6 +300,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
 | `BRIDGE_CORE_CLUSTER_ADDRESSES`, `BRIDGE_CORE_PORT_BASE`, `CLUSTER_PORT_STRIDE` | core member hosts (1..16); ingress port is `base + i * stride + 2` |
 | `BRIDGE_CORE_EGRESS_ENDPOINT` | `host:port` (port 0 = driver-assigned), never `0.0.0.0` |
 | `CORE_AUTH_CREDENTIAL` | `keyId:BRIDGE:secretHex` |
+| `ME_JOURNAL_READER_CREDENTIAL` | `keyId:GATEWAY:secretHex`, required, no default: a `GATEWAY` key of the ME members' `ME_AUTH_KEYS` that each member names in `SETTLEMENT_JOURNAL_READER_KEY_IDS`. Every source presents it at archive connect; unset, malformed or another class exits 78 (the message names the key id, never the secret) |
 | `BRIDGE_INSTANCE_ID` | 1..INT64_MAX |
 | `BRIDGE_HTTP_BIND` | `ipv4:port` |
 | `BRIDGE_HALT_ON_GAP` | refused if present (the core enforces density) |
@@ -315,17 +317,29 @@ Halts, from `/health` and `/ready`:
 4. `CORE_REFUSED`: check every source at `bridge_core_cursor + 1` with `ct-journal-tail`, then restart.
 5. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
 
+ME journal archive access. Each ME member's settlement journal archive authenticates every control session: a remote
+reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`, the same 38 bytes
+a client presents to a cluster) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
+other key, class or secret is rejected at connect, and the source faults and retries every second (the archive's
+answer is in the source fault's detail). A reader may list, query and replay; it may not stop a replay, so the
+bridge never sends `StopReplay`: closing its replay subscription ends the replay on the archive. The archive frees
+that replay's slot once it sees the subscriber gone (the publication connection timeout, about 5 s), not at once.
+
 ### ct-journal-tail
 
 Reads ME journal records from the configured archives and prints them. It writes nothing and contacts no core.
 
 ```bash
+ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> \
 ct-journal-tail --aeron-dir /dev/shm/aeron --archive 10.0.0.1:9010 --control-stream 4010 \
     --journal-stream 4001 --channel aeron:ipc --replay-stream 9101 --local-host 10.0.0.9 \
     --journal-mtu 1408 --from-seq 1234 --to-seq 1234 --hex
 ```
 
-`--profile me|core-order` picks the journal (default `me`); a core order journal frame prints `log=` for the core log position. Each admitted frame prints as `FRAME seq=... template=... epoch=...`; a refused frame prints as
+`--profile me|core-order` picks the journal (default `me`); a core order journal frame prints `log=` for the core log position.
+With `--profile me` the tail presents `ME_JOURNAL_READER_CREDENTIAL` (`keyId:GATEWAY:secretHex`, as for ct-bridge;
+environment only, never a flag) and exits 78 when it is unset, malformed or of another class; the core order journal
+archive has no authenticator and the variable is not read. Each admitted frame prints as `FRAME seq=... template=... epoch=...`; a refused frame prints as
 `REFUSED <reason> ...` and the tail continues. `--cursor C --epoch E` seeds the resume memo. Exit 0 after
 `--to-seq`, 75 on `--timeout-ms`, 78 on a usage error, 70 on a fatal error.
 
