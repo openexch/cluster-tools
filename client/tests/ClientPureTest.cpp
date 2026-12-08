@@ -306,6 +306,8 @@ TEST_CASE("ME journal reader credential: required, GATEWAY only, the 38-byte fra
         { "11:REPLICA:0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210", "field 2 (session class)" },
         { "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210:GATEWAY:11", "field 1 (keyId)" },
         { "11:GATEWAY:0123", "field 3 (secret) must be exactly 64 hex chars" },
+        // the first 31 bytes parse before the bad pair: the refused result must not keep them
+        { "11:GATEWAY:0123456789abcdeffedcba98765432100123456789abcdeffedcba98765432zz", "field 3 (secret) is not hex" },
     };
     for (const auto &r : refused)
     {

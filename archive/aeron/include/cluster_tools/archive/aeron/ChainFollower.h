@@ -22,7 +22,8 @@ public:
         ExitAction exit = &client::aeron_transport::AeronFatalMonitor::exitProcess) :
         m_source(std::move(config), std::move(aeron), std::move(monitor), std::move(invoker), metrics, std::move(seams),
             std::move(exit)),
-        m_policy(sourceIndex, settings, memo, metrics, observer),
+        // a credentialed source (a reader) backs off at least READER_RECONNECT_BACKOFF (ArchiveSource.h)
+        m_policy(sourceIndex, sourceFollowSettings(settings, m_source.config()), memo, metrics, observer),
         m_loop(m_source, m_policy, metrics)
     {
     }

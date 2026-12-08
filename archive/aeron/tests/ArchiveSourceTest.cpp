@@ -157,3 +157,28 @@ TEST_CASE("ArchiveSourceTest.stopReplayWithoutArchiveSendsNothing")
     CHECK(reader.stopReplayRequests() == 0);
     CHECK(reader.config().credentials.size() == 38);
 }
+
+// A credentialed source (a reader) backs off at least READER_RECONNECT_BACKOFF (the archive's replay connect
+// timeout) before it reconnects; an uncredentialed one keeps its setting; a longer setting is kept.
+TEST_CASE("ArchiveSourceTest.readerBackoffCoversTheReplayConnectTimeout")
+{
+    FollowSettings settings; // backoff 1 s
+    ArchiveSourceConfig reader = config();
+    reader.credentials.assign(38, 0xc1);
+    CHECK(sourceFollowSettings(settings, reader).backoff == READER_RECONNECT_BACKOFF);
+    CHECK(READER_RECONNECT_BACKOFF >= std::chrono::milliseconds(5'000));
+    CHECK(sourceFollowSettings(settings, config()).backoff == std::chrono::milliseconds(1'000));
+    settings.backoff = std::chrono::milliseconds(7'000);
+    CHECK(sourceFollowSettings(settings, reader).backoff == std::chrono::milliseconds(7'000));
+}
+
+TEST_CASE("ArchiveSourceTest.wipeClearsTheBytes")
+{
+    std::vector<std::uint8_t> bytes(38, 0xc1);
+    const std::uint8_t *data = bytes.data();
+    wipe(bytes);
+    CHECK(bytes.empty());
+    CHECK(bytes.capacity() >= 38);
+    CHECK(data[0] == 0); // the buffer is still owned (clear keeps the capacity) and now zero
+    CHECK(data[37] == 0);
+}

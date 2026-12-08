@@ -52,20 +52,61 @@ std::string udpChannel(const std::string &host, const std::string &port)
     return "aeron:udp?endpoint=" + (v6 ? "[" + host + "]" : host) + ":" + port;
 }
 
+void wipe(std::vector<std::uint8_t> &bytes) noexcept
+{
+    if (!bytes.empty())
+    {
+        ::explicit_bzero(bytes.data(), bytes.size());
+    }
+    bytes.clear();
+}
+
+namespace {
+
+// The supplier's own copy of the credentials, wiped when the last holder (the archive context's std::function) goes.
+struct HeldCredentials
+{
+    std::vector<std::uint8_t> bytes;
+    ~HeldCredentials() { wipe(bytes); }
+};
+
+}
+
 ac::CredentialsSupplier credentialsSupplier(const std::vector<std::uint8_t> &credentials)
 {
     if (credentials.empty())
     {
         return ac::CredentialsSupplier(); // the wrapper's default: no credentials in the connect request
     }
-    // The C client asks for the credentials on every connect attempt and frees them (delete[], the wrapper's
-    // default on-free) once the request is sent: each call hands over a fresh copy. No challenge is answered
-    // (the cluster-kit authenticator never challenges).
-    return ac::CredentialsSupplier([credentials]() -> std::pair<const char *, std::uint32_t> {
-        char *copy = new char[credentials.size()];
-        std::memcpy(copy, credentials.data(), credentials.size());
-        return { copy, static_cast<std::uint32_t>(credentials.size()) };
-    });
+    // The C client asks for the credentials on every connect attempt and hands them to on-free once the request is
+    // sent: each call hands over a fresh copy, wiped before it is freed. No challenge is answered (the cluster-kit
+    // authenticator never challenges).
+    auto held = std::make_shared<HeldCredentials>();
+    held->bytes = credentials;
+    return ac::CredentialsSupplier(
+        [held]() -> std::pair<const char *, std::uint32_t> {
+            char *copy = new char[held->bytes.size()];
+            std::memcpy(copy, held->bytes.data(), held->bytes.size());
+            return { copy, static_cast<std::uint32_t>(held->bytes.size()) };
+        },
+        ac::defaultCredentialsOnChallenge,
+        [](std::pair<const char *, std::uint32_t> encoded) {
+            if (nullptr != encoded.first)
+            {
+                ::explicit_bzero(const_cast<char *>(encoded.first), encoded.second);
+            }
+            delete[] encoded.first;
+        });
+}
+
+FollowSettings sourceFollowSettings(FollowSettings settings, const ArchiveSourceConfig &config)
+{
+    if (!config.credentials.empty() && !disabled(Rule::ADAPTER_READER_BACKOFF) &&
+        settings.backoff < READER_RECONNECT_BACKOFF)
+    {
+        settings.backoff = READER_RECONNECT_BACKOFF;
+    }
+    return settings;
 }
 
 ArchiveError classifyArchiveError(const std::exception &error, bool fatal)
@@ -113,6 +154,16 @@ ArchiveSource::ArchiveSource(ArchiveSourceConfig config, std::shared_ptr<::aeron
 ArchiveSource::~ArchiveSource()
 {
     disconnect();
+    wipe(m_config.credentials);
+}
+
+std::shared_ptr<::aeron::Image> ArchiveSource::replayImage() const
+{
+    if (!m_subscription || !m_replayImageSession)
+    {
+        return nullptr;
+    }
+    return m_subscription->imageBySessionId(*m_replayImageSession);
 }
 
 bool ArchiveSource::isFatal() const
@@ -399,6 +450,7 @@ SubscriptionResult ArchiveSource::openSubscription(std::int32_t termBufferLength
     try
     {
         m_subscription.reset();
+        m_replayImageSession.reset();
         m_subscriptionRegistration =
             m_aeron->addSubscription(udpChannel(m_config.localHost, "0"), m_config.replayStreamId);
         result.state = SubscriptionResult::State::ADDED;
@@ -486,6 +538,7 @@ StartResult ArchiveSource::startReplay(const ReplayRequest &request)
         result.replaySessionId = guarded([&] {
             return m_archive->startReplay(request.recordingId, m_lastReplayChannel, m_config.replayStreamId, params);
         });
+        m_replayImageSession = static_cast<std::int32_t>(result.replaySessionId); // the replay image's session id
         result.ok = true;
     }
     catch (const ReentryError &)
@@ -511,10 +564,24 @@ ImageObservation ArchiveSource::observeImage()
     try
     {
         o.subscriptionClosed = m_subscription->isClosed();
-        o.imageCount = m_subscription->imageCount();
-        if (o.imageCount > 0)
+        if (disabled(Rule::ADAPTER_REPLAY_IMAGE_FILTER))
         {
-            auto image = m_subscription->imageByIndex(0);
+            o.imageCount = m_subscription->imageCount(); // RED shape: any image counts, the first is observed
+            if (o.imageCount > 0)
+            {
+                auto image = m_subscription->imageByIndex(0);
+                o.endOfStream = image->isEndOfStream();
+                o.imageClosed = image->isClosed();
+                o.position = image->position();
+            }
+            return o;
+        }
+        // Only the image of this source's replay counts: a stale image on a reused ephemeral port is not this
+        // replay's connection, end of stream or position.
+        const auto image = replayImage();
+        o.imageCount = image ? 1 : 0;
+        if (image)
+        {
             o.endOfStream = image->isEndOfStream();
             o.imageClosed = image->isClosed();
             o.position = image->position();
@@ -653,6 +720,7 @@ void ArchiveSource::closeSubscription() noexcept
         }
         m_subscription.reset();
         m_subscriptionRegistration = -1;
+        m_replayImageSession.reset();
         dropOrphans();
     }
     catch (...)

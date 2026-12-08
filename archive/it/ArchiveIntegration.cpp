@@ -1003,8 +1003,24 @@ void activePurgeKeepsTheMemo()
         "the resume after a purge below the proof is not at the proof");
     require(b.metrics.openFailures(OpenFailure::INVALID_POSITION) == 0, "INVALID_POSITION after the purge below the proof");
     b.stopAndIdle();
-    // a purge above the proof: the proof is trimmed, the resume is at the new start
-    fx.cmd("PURGE 2097152");
+    // a purge above the proof: the proof is trimmed, the resume is at the new start. The reader's last replay is not
+    // stopped (a reader sends no StopReplay): it holds the segment until the archive drops it (about 5 s), and the
+    // archive refuses the purge as "replay in progress" until then.
+    const auto purgeDeadline = Steady::now() + 20s;
+    for (;;)
+    {
+        try
+        {
+            fx.cmd("PURGE 2097152");
+            break;
+        }
+        catch (const Failure &e)
+        {
+            require(std::string(e.what()).find("replay in progress") != std::string::npos && Steady::now() < purgeDeadline,
+                e.what());
+            std::this_thread::sleep_for(250ms);
+        }
+    }
     attaches = b.observer.attaches.size();
     b.set->start(Steady::now());
     require(b.runUntil([&] { return b.observer.attaches.size() > attaches; }, 15s), "no attach after the second purge");
@@ -1205,6 +1221,7 @@ void authenticatedReaderFollowsWithoutStopReplay()
     fx.cmd("SYNTH 1 3 9");
     Bridge b;
     b.create({ fx.endpoint() });
+    b.set->onReport(EPOCH, 3); // the re-attaches resume at the proof of seq 3: no frame is delivered twice
     b.set->start(Steady::now());
     require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames: the reader was not admitted");
     for (int round = 0; round < 2; ++round)
@@ -1217,6 +1234,7 @@ void authenticatedReaderFollowsWithoutStopReplay()
     fx.cmd("SYNTH 4 2 9");
     require(b.runUntil([&] { return b.sink.frames.size() >= 5 && b.sink.frames.back().seq == 5; }, 20s),
         "the live tail after the re-attaches did not arrive");
+    require(b.seqs() == std::vector<std::int64_t>{ 1, 2, 3, 4, 5 }, "the reader did not deliver exactly seq 1..5");
     b.stopAndIdle();
     const auto c = fx.auth();
     note("archive authority: readers " + std::to_string(c.at("readers")) + " rejected " +
@@ -1226,6 +1244,94 @@ void authenticatedReaderFollowsWithoutStopReplay()
     require(c.at("stopReplayDenied") == 0, "a reader sent StopReplay (" + std::to_string(c.at("stopReplayDenied")) + " refused)");
     require(c.at("denied") == 0, "a reader request was refused (" + std::to_string(c.at("denied")) + ")");
     require(c.at("rejected") == 0, "a session was rejected at connect");
+}
+
+// A second image on the replay subscription (a stale replay's, or any sender that reached the reused ephemeral
+// port) is never polled or counted: only the image of this source's replay ((int32) replaySessionId) is.
+void strayImageOnReplayPortIsIgnored()
+{
+    Fixture fx(g.portBase);
+    fx.cmd("RECORD");
+    fx.cmd("SYNTH 1 3 9");
+    Bridge b;
+    b.create({ fx.endpoint() });
+    b.set->start(Steady::now());
+    require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames");
+    ArchiveSource &source = b.set->follower(0).source();
+    require(source.replayImageSession().has_value(), "no replay image session recorded");
+    // a stray sender on the replay's own channel and stream: frames of seq 1000.., epoch 9
+    auto stray = b.aeron->addExclusivePublication(source.lastReplayChannel(), 9101);
+    std::shared_ptr<::aeron::ExclusivePublication> pub;
+    for (int i = 0; i < 500 && !(pub = b.aeron->findExclusivePublication(stray)); ++i)
+    {
+        std::this_thread::sleep_for(10ms);
+    }
+    require(nullptr != pub, "the stray publication was not added");
+    require(b.runUntil([&] { return pub->isConnected() && source.subscriptionImageCount() == 2; }, 10s),
+        "the replay subscription never had two images");
+    require(pub->sessionId() != *source.replayImageSession(), "the stray image has the replay's session id");
+    std::vector<std::uint8_t> frame = readFile(g.fixtures + "/java-trade.bin");
+    for (std::int64_t seq = 1000; seq < 1005; ++seq)
+    {
+        for (int k = 0; k < 8; ++k)
+        {
+            frame[8 + k] = static_cast<std::uint8_t>((static_cast<std::uint64_t>(seq) >> (8 * k)) & 0xFF);
+        }
+        ::aeron::concurrent::AtomicBuffer buffer(frame.data(), frame.size());
+        long long r = 0;
+        for (int i = 0; i < 1000 && (r = pub->offer(buffer, 0, static_cast<::aeron::util::index_t>(frame.size()))) < 0; ++i)
+        {
+            std::this_thread::sleep_for(1ms);
+        }
+        require(r > 0, "the stray frame was not offered");
+    }
+    fx.cmd("SYNTH 4 2 9");
+    require(b.runUntil([&] { return !b.sink.frames.empty() && b.sink.frames.back().seq >= 5; }, 20s),
+        "the replay's live tail did not arrive");
+    b.runUntil([] { return false; }, 1s); // anything more the stray image could deliver
+    note("replay image session " + std::to_string(*source.replayImageSession()) + ", stray session " +
+         std::to_string(pub->sessionId()) + ", images " + std::to_string(source.subscriptionImageCount()));
+    for (const auto &f : b.sink.frames)
+    {
+        require(f.seq < 1000, "a frame of the stray image was delivered (seq " + std::to_string(f.seq) + ")");
+    }
+    require(b.seqs() == std::vector<std::int64_t>{ 1, 2, 3, 4, 5 }, "the replay did not deliver exactly seq 1..5");
+    require(b.observer.faults.empty(), "a source fault was counted");
+    pub.reset();
+}
+
+// A reader that faults reconnects only after READER_RECONNECT_BACKOFF (5 s), so its orphan replays cannot pile up.
+// With the archive gone each attempt fails at the connect timeout (5 s): consecutive CONNECT_FAILED faults are then
+// at least backoff + connect timeout apart (about 10 s; about 6 s with the 1 s backoff).
+void readerReconnectBackoffCoversReplayTimeout()
+{
+    Fixture fx(g.portBase);
+    fx.cmd("RECORD");
+    fx.cmd("SYNTH 1 3 9");
+    Bridge b;
+    b.create({ fx.endpoint() });
+    b.set->start(Steady::now());
+    require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames");
+    fx.jvm->kill(SIGKILL); // the archive is gone for good
+    const auto connectFailures = [&] {
+        std::vector<Steady::time_point> at;
+        for (std::size_t i = 0; i < b.observer.faults.size(); ++i)
+        {
+            if (FaultKind::CONNECT_FAILED == b.observer.faults[i].kind)
+            {
+                at.push_back(b.observer.faultTimes[i]);
+            }
+        }
+        return at;
+    };
+    require(b.runUntil([&] { return connectFailures().size() >= 3; }, 60s), "fewer than 3 connect failures in 60 s");
+    const auto at = connectFailures();
+    for (std::size_t i = 1; i < at.size(); ++i)
+    {
+        const double gap = std::chrono::duration<double>(at[i] - at[i - 1]).count();
+        note("connect failure " + std::to_string(i) + " -> " + std::to_string(i + 1) + ": " + std::to_string(gap) + " s");
+        require(gap >= 9.5, "connect attempts " + std::to_string(gap) + " s apart: the reader retried before the 5 s backoff");
+    }
 }
 
 // Every credential the ME journal archive does not admit is rejected at connect: no frame is read.
@@ -1298,6 +1404,8 @@ void journalTailRequiresReaderCredential()
 const std::map<std::string, std::function<void()>> SCENARIOS = {
     { "authenticatedReaderFollowsWithoutStopReplay", authenticatedReaderFollowsWithoutStopReplay },
     { "unadmittedReaderCredentialsAreRejected", unadmittedReaderCredentialsAreRejected },
+    { "strayImageOnReplayPortIsIgnored", strayImageOnReplayPortIsIgnored },
+    { "readerReconnectBackoffCoversReplayTimeout", readerReconnectBackoffCoversReplayTimeout },
     { "journalTailRequiresReaderCredential", journalTailRequiresReaderCredential },
     { "emptyGenesisRecordingThenData", emptyGenesisRecordingThenData },
     { "fixturesRoundTripThroughARealArchive", fixturesRoundTripThroughARealArchive },

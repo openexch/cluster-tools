@@ -323,7 +323,12 @@ a client presents to a cluster) of a `GATEWAY` key named in that member's `SETTL
 other key, class or secret is rejected at connect, and the source faults and retries every second (the archive's
 answer is in the source fault's detail). A reader may list, query and replay; it may not stop a replay, so the
 bridge never sends `StopReplay`: closing its replay subscription ends the replay on the archive. The archive frees
-that replay's slot once it sees the subscriber gone (the publication connection timeout, about 5 s), not at once.
+that replay's slot once it sees the subscriber gone (its replay connect timeout, about 5 s), not at once, so a
+credentialed source backs off at least 5 s (`READER_RECONNECT_BACKOFF`) before it reconnects after a fault: at most
+one orphan replay per source is left, never a pile toward the archive's `maxConcurrentReplays` (20 by default).
+Only the image of the source's own replay (session id = the replay session id, as int32) is polled and observed;
+another image on the reused ephemeral replay port is ignored. The credential bytes are wiped (`explicit_bzero`)
+after each connect request is sent and when the source is destroyed.
 
 ### ct-journal-tail
 
