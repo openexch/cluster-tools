@@ -45,6 +45,39 @@ inline constexpr std::int32_t CORE_MAX_MARKET_ID = CORE_MARKET_SLOTS - 1;
 // The one asset scale the core records: CoreConfigStateMachine.SCALE (core CoreConfigStateMachine.java:40); any other
 // scale makes the CoreConfig INVALID.
 inline constexpr std::int64_t CORE_ASSET_SCALE = 8;
+// The highest basis-point value of the risk collar and the market-buy slippage: 100% (core MarketRisk.valid).
+inline constexpr std::int64_t MAX_BPS = 10'000;
+
+// The core's compiled tables. After it ADOPTs a CoreConfig, every core node cross-checks the recorded tables against
+// the ones compiled into its jar (core CoreConfigStateMachine.crossCheck) and halts on any difference: exactly these
+// five markets (core-common Market.ALL: id, symbol, base and quote asset id) and these six assets (core-common Asset:
+// the enum order is the asset id, the name the code). The genesis input must carry them exactly, so a genesis that
+// would halt the core after its ADOPT is refused before anything is sent.
+struct CompiledMarket
+{
+    std::int32_t marketId;
+    const char *symbol;
+    std::int32_t baseAssetId;
+    std::int32_t quoteAssetId;
+};
+inline constexpr CompiledMarket CORE_COMPILED_MARKETS[] = {
+    { 1, "BTC-USD", 1, 0 },
+    { 2, "ETH-USD", 2, 0 },
+    { 3, "SOL-USD", 3, 0 },
+    { 4, "XRP-USD", 4, 0 },
+    { 5, "DOGE-USD", 5, 0 },
+};
+struct CompiledAsset
+{
+    std::int32_t assetId;
+    const char *code;
+};
+inline constexpr CompiledAsset CORE_COMPILED_ASSETS[] = {
+    { 0, "USD" }, { 1, "BTC" }, { 2, "ETH" }, { 3, "SOL" }, { 4, "XRP" }, { 5, "DOGE" },
+};
+static_assert(sizeof(CORE_COMPILED_MARKETS) / sizeof(CORE_COMPILED_MARKETS[0]) == CORE_MAX_MARKET_ID,
+    "the core compiles one market per id 1..CORE_MAX_MARKET_ID");
+
 inline constexpr std::int32_t MAX_ORDER_EVENT_RING_CAPACITY = 11'184'810; // CoreLimitsSet (money v12): the core refuses above
 
 struct CoreMarket
