@@ -42,8 +42,11 @@
 // One iteration: (1) both clients' doWork (connect steps, keepalive every 1 s, deadlines);
 // (2) core poll, 256 frames, rule S first (a frame of another leadership term than the client's is dropped);
 // (3) the registrar; (4) ME poll, 256 frames (heartbeats to the binder; 22 / 25 / 26 of an ended ME term
-// dropped, then 22 / 25 into the market's ladder and 26 into its trade mark, 23 / 24 / 27 counted as known-ignored,
-// everything else counted unknown); (5) the resync timers and the RequestPendingDispatch offer; (5a)
+// dropped, then 22 / 25 into the market's ladder and 26 into its trade mark, 23 / 24 / 27 counted as known-ignored);
+// on either egress a frame of another schema, a template outside the read and known-ignored lists, or a known-ignored
+// template whose shape is not exactly the schema's halts the agent (exit 78, F11_UNKNOWN_FRAME, naming the session,
+// the term, the cluster time and the frame's ordinal): it is a cluster this binary was not built for, and a skipped
+// frame could be a skipped dispatch; (5) the resync timers and the RequestPendingDispatch offer; (5a)
 // the tick emitter, after the whole ME poll, for every touched or due market in market order (at most one
 // MarketTick 60 per market on the core publication); (6) up to 64 ME offers from the ring,
 // stopping at the first non-OK result (never retried in place); (7) link supervision (reconnects with an
@@ -72,7 +75,7 @@ struct StopReason
 {
     int exitCode = -1;
     char code[24] = {};
-    char detail[232] = {};
+    char detail[320] = {}; // fits an F11 unknown-frame detail with every field at its widest
 
     bool set() const noexcept { return exitCode >= 0; }
 };
@@ -443,6 +446,24 @@ private:
             m_stopReason.detail);
     }
 
+    // The halt for a frame this binary cannot place (F11_UNKNOWN_FRAME, exit 78). Counted under its template too.
+    void haltUnknownFrame(unsigned cluster, const client::EgressMessage &m, std::uint64_t ordinal, const char *why)
+    {
+        std::uint16_t field[4] = {};
+        if (nullptr != m.payload && m.length >= sbe_adapter::forwarder_codec::MESSAGE_HEADER_LENGTH)
+        {
+            std::memcpy(field, m.payload, sizeof(field)); // block, template, schema, version (little endian)
+        }
+        m_counters.unknown(cluster, field[1]);
+        stop(EXIT_CONFIG, "F11_UNKNOWN_FRAME",
+            "%s egress frame #%llu of session %lld (term %lld, cluster time %lld): %s (schema %u template %u version %u "
+            "block %u, %zu bytes)",
+            domain::forwarder::CLUSTER_CORE == cluster ? "core" : "ME", static_cast<unsigned long long>(ordinal),
+            static_cast<long long>(m.clusterSessionId), static_cast<long long>(m.leadershipTermId),
+            static_cast<long long>(m.timestamp), why, static_cast<unsigned>(field[2]), static_cast<unsigned>(field[1]),
+            static_cast<unsigned>(field[3]), static_cast<unsigned>(field[0]), m.length);
+    }
+
     void finish()
     {
         // Polite close on both sessions (one SessionCloseRequest each), then the agent is done.
@@ -773,6 +794,7 @@ private:
         {
             return;
         }
+        const std::uint64_t ordinal = ++m_coreFramesReceived;
         // 6.2 rule S: frames of another term than the client's are dropped before the domain sees them.
         if (!domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_STALE_TERM_FILTER))
         {
@@ -795,12 +817,12 @@ private:
         codec::Header h;
         if (!codec::readHeader(m.payload, m.length, h))
         {
-            m_counters.coreMalformed++;
+            haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "shorter than a message header");
             return;
         }
         if (codec::MONEY_SCHEMA_ID != h.schemaId)
         {
-            m_counters.unknown(domain::forwarder::CLUSTER_CORE, h.templateId);
+            haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "not the money schema");
             return;
         }
         if (codec::MONEY_VERSION != h.version)
@@ -811,6 +833,11 @@ private:
             return;
         }
         m_resync.onCoreFrame(m_now); // T9: every core frame of this term restarts the 108 timer
+        if (codec::T_ADMIN_ACK == h.templateId && !codec::adminAckExact(m.payload, m.length))
+        {
+            haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "an AdminAck whose shape is not the schema's");
+            return;
+        }
         if (m_registrar && m_registrar->onEgress(m))
         {
             // the AdmissionState right after a registration ack is its ORIGIN reply (resets the T3 baseline)
@@ -874,14 +901,25 @@ private:
                 onOrderReject(r);
                 return;
             }
-            case codec::T_ORDER_FAULT:
-            case codec::T_CONFIG_APPLIED:
-                m_counters.coreControlFrames++; // CH_CONTROL, not a trigger
-                return;
             default:
-                m_counters.unknown(domain::forwarder::CLUSTER_CORE, h.templateId);
-                return;
+                break;
         }
+        if (!codec::isIgnoredCoreTemplate(h.templateId))
+        {
+            haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a template this binary neither reads nor ignores");
+            return;
+        }
+        if (!codec::ignoredCoreFrameExact(m.payload, m.length))
+        {
+            haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a known-ignored template whose shape is not the schema's");
+            return;
+        }
+        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId)
+        {
+            m_counters.coreControlFrames++; // CH_CONTROL, not a trigger
+            return;
+        }
+        m_counters.coreKnownIgnored++; // a broadcast before the channel mask applies, or an AdminAck not ours
     }
 
     static void onBatchEntry(void *context, const Dispatch &d)
@@ -1028,15 +1066,16 @@ private:
         }
         m_lastMeFrameNs = m_now;
         m_haveMeFrame = true;
+        const std::uint64_t ordinal = ++m_meFramesReceived;
         codec::Header h;
         if (!codec::readHeader(m.payload, m.length, h))
         {
-            m_counters.unknown(domain::forwarder::CLUSTER_ME, 0);
+            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "shorter than a message header");
             return;
         }
         if (codec::MATCH_SCHEMA_ID != h.schemaId)
         {
-            m_counters.unknown(domain::forwarder::CLUSTER_ME, h.templateId);
+            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "not the order schema");
             return;
         }
         if (codec::MATCH_VERSION != h.version)
@@ -1055,12 +1094,12 @@ private:
             }
             return;
         }
-        onMeMarketData(m, h);
+        onMeMarketData(m, h, ordinal);
     }
 
     // The book egress. The emission decision is NOT taken here: step 5a decides once
     // per iteration after the whole poll, on the newest state of the burst.
-    void onMeMarketData(const client::EgressMessage &m, const sbe_adapter::forwarder_codec::Header &h)
+    void onMeMarketData(const client::EgressMessage &m, const sbe_adapter::forwarder_codec::Header &h, std::uint64_t ordinal)
     {
         namespace codec = sbe_adapter::forwarder_codec;
         namespace seams = domain::forwarder::test_seams;
@@ -1117,12 +1156,17 @@ private:
         }
         const int known = codec::T_TRADES_BATCH == t ? 0 : codec::T_ORDER_STATUS_BATCH == t ? 1 :
             codec::T_OPEN_ORDERS_SNAPSHOT == t ? 2 : -1;
-        if (known >= 0 && !seams::disabled(seams::Rule::AGENT_KNOWN_TEMPLATES))
+        if (known < 0 || seams::disabled(seams::Rule::AGENT_KNOWN_TEMPLATES)) // RED shape: 23 / 24 / 27 are unknown
         {
-            m_counters.meKnownIgnored[known]++; // Known, not used by the forwarder
+            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a template this binary neither reads nor ignores");
             return;
         }
-        m_counters.unknown(domain::forwarder::CLUSTER_ME, t);
+        if (!codec::ignoredMeFrameExact(m.payload, m.length))
+        {
+            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a known-ignored template whose shape is not the schema's");
+            return;
+        }
+        m_counters.meKnownIgnored[known]++; // Known, not used by the forwarder
     }
 
     // ------------------------------------------------------------------ step 5a: ticks
@@ -1405,6 +1449,8 @@ private:
     std::int64_t m_now = 0;
     std::int64_t m_lastMeFrameNs = 0;
     bool m_haveMeFrame = false;
+    std::uint64_t m_coreFramesReceived = 0; // every core egress frame, in arrival order (the F11 halt names its ordinal)
+    std::uint64_t m_meFramesReceived = 0;   // every ME egress frame, in arrival order
     std::int64_t m_lastSentSeq = 0;
     std::int64_t m_ringHeadSinceNs = 0;
 

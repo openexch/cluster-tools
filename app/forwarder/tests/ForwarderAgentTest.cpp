@@ -1073,23 +1073,142 @@ TEST_CASE("ForwarderAgentTest.snapshotNineSecondsLateRepairs")
 
 TEST_CASE("ForwarderAgentTest.knownMeTemplatesAreNotUnknown")
 {
+    // 23 / 24 / 27 at the schema's exact shape are known and ignored: counted, never unknown, no stop
     Rig r;
     r.bringUp();
     r.me_(meOther(23));
     r.me_(meOther(24));
     r.me_(meOther(27));
-    r.me_(meOther(99));
     r.me_(oneLevel(1, 100, 1000));
     r.me_(tradeBatch(1, 5, 1000));
     r.cycles(3);
     const std::uint64_t unknownMe = unknownOf(r, fd::CLUSTER_ME);
-    CHECK( unknownMe == 1 );
-    CHECK(r.agent.counters().unknownTemplate[fd::CLUSTER_ME][99] == 1);
+    CHECK( unknownMe == 0 );
+    CHECK_FALSE(r.agent.stopReason().set());
     CHECK(r.agent.counters().meKnownIgnored[0] == 1);
     CHECK(r.agent.counters().meKnownIgnored[1] == 1);
     CHECK(r.agent.counters().meKnownIgnored[2] == 1);
     const std::string metrics = renderPrometheus(snapOf(r));
     CHECK(metrics.find("forwarder_me_frames_total{template=\"24\"} 1\n") != std::string::npos);
+}
+
+namespace {
+
+void requireUnknownFrameHalt(const Rig &r, const char *needle)
+{
+    REQUIRE(r.agent.stopReason().set());
+    CHECK(r.agent.stopReason().exitCode == 78);
+    CHECK(std::string(r.agent.stopReason().code) == "F11_UNKNOWN_FRAME");
+    const std::string detail = r.agent.stopReason().detail;
+    CAPTURE(detail);
+    CHECK(detail.find(needle) != std::string::npos);
+    CHECK(detail.find("of session ") != std::string::npos);
+    CHECK(detail.find("(term ") != std::string::npos);
+    CHECK(detail.find("cluster time ") != std::string::npos);
+}
+
+}
+
+TEST_CASE("ForwarderAgentTest.anUnknownMeTemplateHaltsNamingTheFrame")
+{
+    Rig r;
+    r.bringUp();
+    r.me_(meOther(23));
+    r.me_(meOther(99));
+    r.cycles(3);
+    requireUnknownFrameHalt(r, "template 99");
+    const std::string detail = r.agent.stopReason().detail;
+    CHECK(detail.find("ME egress frame #") != std::string::npos);
+    CHECK(detail.find("neither reads nor ignores") != std::string::npos);
+    CHECK(r.agent.counters().unknownTemplate[fd::CLUSTER_ME][99] == 1);
+    CHECK(r.agent.counters().meKnownIgnored[0] == 1); // the 23 before it was taken
+}
+
+TEST_CASE("ForwarderAgentTest.aKnownIgnoredMeFrameOffItsShapeHalts")
+{
+    // one byte larger root block, and one trailing byte: neither is the schema's 23
+    Bytes wider = meOther(23);
+    std::uint16_t block = 0;
+    std::memcpy(&block, wider.data(), 2);
+    wider.insert(wider.begin() + 8 + block, 0);
+    block++;
+    std::memcpy(wider.data(), &block, 2);
+    Bytes trailing = meOther(27);
+    trailing.push_back(0);
+    for (const Bytes &bad : { wider, trailing })
+    {
+        Rig r;
+        r.bringUp();
+        r.me_(bad);
+        r.cycles(3);
+        requireUnknownFrameHalt(r, "shape is not the schema's");
+    }
+}
+
+TEST_CASE("ForwarderAgentTest.anotherSchemaOnEitherEgressHalts")
+{
+    {
+        Rig r;
+        r.bringUp();
+        r.me_(header(16, 22, 7, me::MessageHeader::sbeSchemaVersion()));
+        r.cycles(3);
+        requireUnknownFrameHalt(r, "schema 7");
+    }
+    {
+        Rig r;
+        r.bringUp();
+        Bytes foreign = header(8, 104, 9, money::MessageHeader::sbeSchemaVersion());
+        foreign.resize(16, 0);
+        r.core_(foreign);
+        r.cycles(3);
+        requireUnknownFrameHalt(r, "not the money schema");
+    }
+    {
+        Rig r;
+        r.bringUp();
+        r.core_(Bytes{ 1, 2, 3 });
+        r.cycles(3);
+        requireUnknownFrameHalt(r, "shorter than a message header");
+    }
+}
+
+TEST_CASE("ForwarderAgentTest.coreTemplatesAreKnownIgnoredOrHalt")
+{
+    // an exact 112 ConfigApplied is a control frame, an exact 12 BalanceUpdate a pre-mask broadcast: both taken
+    Rig r;
+    r.bringUp();
+    Bytes config = header(money::ConfigApplied::sbeBlockLength(), 112, 2, money::MessageHeader::sbeSchemaVersion());
+    config.resize(8 + money::ConfigApplied::sbeBlockLength(), 0);
+    Bytes balance = header(money::BalanceUpdate::sbeBlockLength(), 12, 2, money::MessageHeader::sbeSchemaVersion());
+    balance.resize(8 + money::BalanceUpdate::sbeBlockLength(), 0);
+    const std::uint64_t control = r.agent.counters().coreControlFrames;
+    const std::uint64_t ignored = r.agent.counters().coreKnownIgnored;
+    r.core_(config);
+    r.core_(balance);
+    r.cycles(3);
+    CHECK_FALSE(r.agent.stopReason().set());
+    CHECK(r.agent.counters().coreControlFrames == control + 1);
+    CHECK(r.agent.counters().coreKnownIgnored == ignored + 1);
+    // the same 12 with one trailing byte halts; a template nobody lists halts
+    {
+        Rig t;
+        t.bringUp();
+        Bytes trailing = balance;
+        trailing.push_back(0);
+        t.core_(trailing);
+        t.cycles(3);
+        requireUnknownFrameHalt(t, "shape is not the schema's");
+    }
+    {
+        Rig u;
+        u.bringUp();
+        Bytes unknown = header(8, 99, 2, money::MessageHeader::sbeSchemaVersion());
+        unknown.resize(16, 0);
+        u.core_(unknown);
+        u.cycles(3);
+        requireUnknownFrameHalt(u, "template 99");
+        CHECK(std::string(u.agent.stopReason().detail).find("core egress frame #") != std::string::npos);
+    }
 }
 
 TEST_CASE("ForwarderAgentTest.bookStaleClearsTicksReadyNotDispatchReady")

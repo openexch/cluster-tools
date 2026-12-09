@@ -20,7 +20,12 @@
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/TradeExecutionBatch.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
+#include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
+#include "com_match_infrastructure_generated/OrderStatusBatch.h"
+#include "com_match_infrastructure_generated/TradesBatch.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
+#include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
@@ -182,10 +187,42 @@ inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = me::Message
     return b;
 }
 
+// An ME frame the forwarder does not act on, at the schema's exact shape for the known-ignored 23 / 24 / 27 (root block
+// plus one empty group of the schema's entry block); any other template gets a 16-byte root and nothing else.
 inline Bytes meOther(std::uint16_t templateId)
 {
-    Bytes b = header(16, templateId, 1, me::MessageHeader::sbeSchemaVersion());
-    b.resize(24, 0);
+    std::uint16_t block = 16;
+    std::uint16_t entry = 0;
+    bool group = false;
+    switch (templateId)
+    {
+        case me::TradesBatch::sbeTemplateId():
+            block = me::TradesBatch::sbeBlockLength();
+            entry = me::TradesBatch::Trades::sbeBlockLength();
+            group = true;
+            break;
+        case me::OrderStatusBatch::sbeTemplateId():
+            block = me::OrderStatusBatch::sbeBlockLength();
+            entry = me::OrderStatusBatch::Orders::sbeBlockLength();
+            group = true;
+            break;
+        case me::OpenOrdersSnapshot::sbeTemplateId():
+            block = me::OpenOrdersSnapshot::sbeBlockLength();
+            entry = me::OpenOrdersSnapshot::Orders::sbeBlockLength();
+            group = true;
+            break;
+        default:
+            break;
+    }
+    Bytes b = header(block, templateId, 1, me::MessageHeader::sbeSchemaVersion());
+    b.resize(8 + block, 0);
+    if (group)
+    {
+        b.push_back(static_cast<std::uint8_t>(entry & 0xFF));
+        b.push_back(static_cast<std::uint8_t>(entry >> 8));
+        b.push_back(0); // numInGroup 0
+        b.push_back(0);
+    }
     return b;
 }
 

@@ -14,12 +14,15 @@
 // F_STORAGE_STARVED: an ingress publication, or the embedded driver's start, refused for storage space for 30 s);
 // 75 EX_TEMPFAIL an inferred refusal (restart allowed); 78 EX_CONFIG configuration, an embedded driver that cannot
 // start (the instance lock, a live driver in the dir, not a directory, host limits; never storage space) or an
-// observed refusal (the unit sets RestartPreventExitStatus=78).
+// observed refusal (the unit sets RestartPreventExitStatus=78), an FWD_* variable it does not read, or an egress frame
+// it cannot place exactly (F11_UNKNOWN_FRAME); 64 EX_USAGE any command-line argument (every setting is an
+// environment variable; the binary takes none).
 //
 // Test builds only (never published, publish.yml refuses them): CT_FORWARDER_NC_PRESET names the seams the
 // ct_forwarder_nc_* negative-control binaries switch off; CT_FORWARDER_TC_CORRUPT is ct_forwarder_tc_corrupt;
 // CT_FORWARDER_TC_CONDUCTORSTALL is ct_forwarder_tc_conductorstall (SIGUSR2 parks the Aeron client conductor).
 #include <signal.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -31,6 +34,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <Aeron.h>
 
@@ -47,6 +51,7 @@
 #include "DutyLoop.h"
 #include "ForwarderAgent.h"
 #include "ForwarderConfig.h"
+#include "common/StrictEnvironment.h"
 #include "ForwarderDriver.h"
 #include "HttpServer.h"
 #include "LogRing.h"
@@ -81,8 +86,14 @@ std::atomic<bool> g_parkConductor{ false };
 
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc > 1)
+    {
+        std::fprintf(stderr, "ct-forwarder: takes no command-line arguments, got '%s' (every setting is an environment "
+            "variable; exit 64)\n", argv[1]);
+        return 64;
+    }
     fwd::Supervisor::blockSignals(); // before any thread (the Aeron conductor and the embedded driver included)
     fwd::Supervisor::ignoreSigpipe();
 #if defined(CT_FORWARDER_TC_CONDUCTORSTALL)
@@ -108,9 +119,19 @@ int main()
 #endif
 
     const fwd::ConfigResult config = fwd::parseForwarderConfig([](const char *name) { return std::getenv(name); });
-    if (!config.ok())
+    std::vector<std::string> extraKeys;
+#if defined(CT_FORWARDER_TC_CAPTURE)
+    extraKeys.push_back("FWD_CAPTURE_DIR"); // ct_forwarder_tc_capture's own key
+#endif
+    const std::vector<std::string> unknownSettings =
+        fwd::unknownForwarderSettings(cluster_tools::app::common::environmentNames(environ), extraKeys);
+    if (!config.ok() || !unknownSettings.empty())
     {
         for (const std::string &error : config.errors)
+        {
+            std::fprintf(stderr, "ct-forwarder config: %s\n", error.c_str());
+        }
+        for (const std::string &error : unknownSettings)
         {
             std::fprintf(stderr, "ct-forwarder config: %s\n", error.c_str());
         }

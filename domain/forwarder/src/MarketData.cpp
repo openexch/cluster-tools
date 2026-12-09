@@ -25,12 +25,12 @@ const char *malformedName(Malformed m) noexcept
 
 Malformed validateBookFrame(const BookFrame &f) noexcept
 {
-    const std::uint16_t blockMin = f.snapshot ? SNAPSHOT_BLOCK_MIN : DELTA_BLOCK_MIN;
-    const std::uint16_t entryMin = f.snapshot ? SNAPSHOT_ENTRY_MIN : DELTA_ENTRY_MIN;
+    const std::uint16_t blockMin = f.snapshot ? SNAPSHOT_BLOCK_LENGTH : DELTA_BLOCK_LENGTH;
+    const std::uint16_t entryMin = f.snapshot ? SNAPSHOT_ENTRY_LENGTH : DELTA_ENTRY_LENGTH;
     const unsigned groups = f.snapshot ? 2 : 1;
     const std::uint16_t countCap = f.snapshot ? LADDER_LEVELS : DELTA_MAX_CHANGES;
 
-    if (f.headerBlockLength < blockMin && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
+    if (f.headerBlockLength != blockMin && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
     {
         return Malformed::HEADER_BLOCK;
     }
@@ -40,7 +40,7 @@ Malformed validateBookFrame(const BookFrame &f) noexcept
         {
             // a group header the frame was too short to hold reads as 0 / 0: that is LENGTH below, not a stated block
             const bool headerUnread = !f.lengthOk && 0 == f.groupBlockLength[g] && 0 == f.statedCount[g];
-            if (f.groupBlockLength[g] < entryMin && !headerUnread)
+            if (f.groupBlockLength[g] != entryMin && !headerUnread)
             {
                 return Malformed::GROUP_BLOCK;
             }
@@ -126,11 +126,11 @@ Malformed validateBookFrame(const BookFrame &f) noexcept
 
 Malformed validateTradeFrame(const TradeFrame &f) noexcept
 {
-    if (f.headerBlockLength < TRADE_BLOCK_MIN && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
+    if (f.headerBlockLength != TRADE_BATCH_BLOCK_LENGTH && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
     {
         return Malformed::HEADER_BLOCK;
     }
-    if (f.entryBlockLength < TRADE_ENTRY_MIN && !seams::disabled(seams::Rule::STITCH_GROUP_BLOCK_LENGTH))
+    if (f.entryBlockLength != TRADE_BATCH_ENTRY_LENGTH && !seams::disabled(seams::Rule::STITCH_GROUP_BLOCK_LENGTH))
     {
         return Malformed::GROUP_BLOCK;
     }

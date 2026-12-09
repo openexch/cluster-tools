@@ -8,10 +8,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <thread>
 #include <vector>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -956,4 +958,49 @@ TEST_CASE("state: the prefix and emptiness switches (the negative-control seams)
     CHECK_FALSE(gn::admit(gn::Phase::FUND, a, true, false).refused());
     CHECK(gn::admit(gn::Phase::ME_GENESIS, a).refused());
     CHECK_FALSE(gn::admit(gn::Phase::ME_GENESIS, a, false, true).refused());
+}
+
+TEST_CASE("settings: an unknown GENESIS_ variable is refused by name")
+{
+    // every GENESIS_* name the parser looks up is on the strict list (so a real setting is never refused) ...
+    std::set<std::string> asked;
+    for (const bool tool : { false, true })
+    {
+        for (const char *mode : { "external", "embedded" })
+        {
+            auto env = baseEnv();
+            env["GENESIS_DRIVER_MODE"] = mode;
+            cluster_tools::runtime::DirProbe probe;
+            probe.isDirectory = [](const std::string &) { return true; };
+            probe.isWritable = [](const std::string &) { return true; };
+            gn::parseGenesisSettings(
+                [&](const char *key) -> const char * {
+                    asked.insert(key);
+                    const auto it = env.find(key);
+                    return env.end() == it ? nullptr : it->second.c_str();
+                },
+                tool, probe);
+        }
+    }
+    const std::vector<std::string> &keys = gn::genesisSettingKeys();
+    for (const std::string &name : asked)
+    {
+        if (0 == name.compare(0, 8, "GENESIS_"))
+        {
+            CAPTURE(name);
+            CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
+        }
+    }
+    // ... a valid environment has nothing to refuse, and a typo is refused by name
+    std::vector<std::string> names;
+    for (const auto &kv : baseEnv())
+    {
+        names.push_back(kv.first);
+    }
+    names.push_back("BRIDGE_TYPO");
+    CHECK(gn::unknownGenesisSettings(names).empty());
+    names.push_back("GENESIS_REPLY_TIMEOUT");
+    const std::vector<std::string> refused = gn::unknownGenesisSettings(names);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused[0].find("GENESIS_REPLY_TIMEOUT is not a ct-genesis setting") != std::string::npos);
 }

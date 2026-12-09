@@ -20,9 +20,14 @@
 // in domain/forwarder MarketData.cpp); encode money 60 MarketTick.
 //
 // Every enum field is read RAW (no generated enum getter, which throws on an unknown value: a kind 4 or a
-// releaseScope 2 must reach the classifier). Frames are bounds-checked before any field is read:
-// a 104 or 105 entry with an acting block below 89, a group that does not fit, or a short frame is
-// malformed (false, nothing delivered). Nothing here throws, allocates or keeps state.
+// releaseScope 2 must reach the classifier). Frames are checked before any field is read, by the exact rule of
+// ExactShape.h: the header names the schema's block for the exact version (a block one byte larger is refused), every
+// group states the schema's entry block, and the frame ends right after its last group (a trailing byte is refused).
+// A frame that breaks it is malformed (false, nothing delivered). Nothing here throws, allocates or keeps state.
+//
+// Known and ignored (IGNORED_CORE_TEMPLATES, IGNORED_ME_TEMPLATES): frames the forwarder legitimately receives and has
+// no use for, each named by id and checked to the same exact shape (ignoredCoreFrameExact / ignoredMeFrameExact).
+// Every other template on either egress is unknown: the agent halts on it, naming where it arrived.
 
 namespace cluster_tools { namespace sbe_adapter { namespace forwarder_codec {
 
@@ -39,6 +44,11 @@ inline constexpr std::uint16_t MONEY_VERSION = 12;
 inline constexpr std::uint16_t MATCH_SCHEMA_ID = 1;
 inline constexpr std::uint16_t MATCH_VERSION = 13;
 
+inline constexpr std::uint16_t T_BALANCE_UPDATE = 12;            // known-ignored (a broadcast before the mask applies)
+inline constexpr std::uint16_t T_SETTLEMENT_APPLIED = 13;        // known-ignored (idem)
+inline constexpr std::uint16_t T_SETTLE_FAULT = 21;              // known-ignored (idem)
+inline constexpr std::uint16_t T_BALANCE_UPDATE_BATCH = 22;      // known-ignored (idem)
+inline constexpr std::uint16_t T_SETTLEMENT_APPLIED_BATCH = 24;  // known-ignored (idem)
 inline constexpr std::uint16_t T_REQUEST_PENDING_DISPATCH = 65;
 inline constexpr std::uint16_t T_REGISTER_SESSION = 80;
 inline constexpr std::uint16_t T_ORDER_REJECT = 101;
@@ -60,6 +70,15 @@ inline constexpr std::uint16_t T_ORDER_STATUS_BATCH = 24;    // known-ignored
 inline constexpr std::uint16_t T_BOOK_DELTA = 25;
 inline constexpr std::uint16_t T_OPEN_ORDERS_SNAPSHOT = 27;  // known-ignored
 inline constexpr std::uint16_t T_TRADE_EXECUTION_BATCH = 26;
+
+// The core egress templates the forwarder receives and does not act on. 12 / 22 / 13 / 24 / 21: the BALANCES and
+// SETTLEMENTS broadcasts reach every session until its RegisterSession sets the channel mask (the core's default mask
+// holds ACKS, BALANCES, SETTLEMENTS and SNAPSHOTS); 112 ConfigApplied and 113 OrderFault: CONTROL broadcasts; 110
+// AdminAck: an ack the registrar did not take (not one for our RegisterSession).
+inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 112, 113, 110 };
+// The ME egress templates the forwarder receives and does not act on: 23 TradesBatch, 24 OrderStatusBatch, 27
+// OpenOrdersSnapshot (the book egress shares the session with them).
+inline constexpr std::uint16_t IGNORED_ME_TEMPLATES[] = { 23, 24, 27 };
 
 inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;
 inline constexpr std::size_t DISPATCH_BLOCK_V7 = 89;
@@ -84,6 +103,15 @@ struct Header
 
 // False if the frame is shorter than a message header.
 bool readHeader(const std::uint8_t *frame, std::size_t length, Header &header) noexcept;
+
+// Known-and-ignored: true when the template is in the list (core: money schema v12; ME: order schema v13).
+bool isIgnoredCoreTemplate(std::uint16_t templateId) noexcept;
+bool isIgnoredMeTemplate(std::uint16_t templateId) noexcept;
+// True when the frame is an ignored template with exactly the schema's shape (the caller checked schema and version).
+bool ignoredCoreFrameExact(const std::uint8_t *frame, std::size_t length) noexcept;
+bool ignoredMeFrameExact(const std::uint8_t *frame, std::size_t length) noexcept;
+// 110 AdminAck at exactly the schema's shape (checked before the registrar reads one).
+bool adminAckExact(const std::uint8_t *frame, std::size_t length) noexcept;
 
 // ---- core frames (the caller already checked schemaId 2 and version 12)
 // A dispatchSeq below 1 makes the frame malformed (the core mints from 1, so only a corrupt core can send
@@ -127,7 +155,7 @@ bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, const Head
 std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity, const PendingRequest &request) noexcept;
 
 // ---- ME frames
-// 21: false if not a heartbeat or the acting block has no meEpoch (version already checked = 13).
+// 21: false if not a heartbeat or not exactly the schema's block (version already checked = 13).
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept;
 // 9 (v13, block 80): returns the frame length (88), 0 if out is too small.
 std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &command) noexcept;
@@ -139,8 +167,8 @@ std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std
 // 22 / 25 / 26 by raw reads. Return true = well formed (out.malformed == NONE). False = malformed (out.malformed names
 // the first rule broken) or the frame is not that template (Malformed::TEMPLATE); out.marketReadable /
 // out.marketId say whether the market could still be read (a malformed 22 / 25 of a market in 1..5 breaks that ladder).
-// A group blockLength above the entry size is skipped by its stated length (the SBE extension rule). Nothing throws,
-// allocates or keeps state; `out` is fully reset first.
+// A header block or a group entry block other than the schema's, or a byte after the last group, is malformed (the
+// exact rule: no extension skipping). Nothing throws, allocates or keeps state; `out` is fully reset first.
 bool decodeBookSnapshot(const std::uint8_t *frame, std::size_t length, const Header &header, BookFrame &out) noexcept;
 bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header &header, BookFrame &out) noexcept;
 // 26: the highest tradeId with its price; a malformed batch is dropped whole (nothing of it is used).

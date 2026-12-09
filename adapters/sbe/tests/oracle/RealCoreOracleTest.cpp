@@ -192,6 +192,7 @@ struct OracleCore : CorePort
                 case EgressKind::SETTLE_REJECTED: domain->onSettleRejected(ev.reject, now); break;
                 case EgressKind::MALFORMED: domain->onMalformedEgress(ev.templateId, now); break;
                 case EgressKind::IGNORED: break;
+                case EgressKind::UNKNOWN: break; // the agent halts on it (app tests); this oracle drives the domain only
             }
         }
     }

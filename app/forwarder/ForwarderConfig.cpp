@@ -7,6 +7,7 @@
 
 #include "cluster_tools/runtime/DriverTimeout.h"
 #include "common/RetiredSettings.h"
+#include "common/StrictEnvironment.h"
 
 #include "AppSeams.h"
 
@@ -152,6 +153,32 @@ client::ClientSettings meClientSettings(const ForwarderConfig &config)
     s.credentials = config.meCredentials.encode();
     s.clientName = "ct-forwarder-me identity=" + std::to_string(forwarderIdentity(config));
     return s;
+}
+
+const std::vector<std::string> &forwarderConfigKeys()
+{
+    static const std::vector<std::string> keys = {
+        "FWD_CORE_INGRESS",
+        "FWD_CORE_RESPONSE_CHANNEL",
+        "FWD_ME_INGRESS",
+        "FWD_ME_RESPONSE_CHANNEL",
+        "FWD_INGRESS_CHANNEL",
+        "FWD_DRIVER_MODE",
+        "FWD_DRIVER_DIR",
+        "FWD_DRIVER_TIMEOUT_MS",
+        "FWD_IDLE_MODE",
+        "FWD_INSTANCE_ID",
+        "FWD_HTTP_BIND",
+    };
+    return keys;
+}
+
+std::vector<std::string> unknownForwarderSettings(const std::vector<std::string> &environmentNames,
+    const std::vector<std::string> &extraKnown)
+{
+    std::vector<std::string> known = forwarderConfigKeys();
+    known.insert(known.end(), extraKnown.begin(), extraKnown.end());
+    return common::unknownSettingRefusals(environmentNames, { "FWD_" }, known, "ct-forwarder");
 }
 
 ConfigResult parseForwarderConfig(const EnvGetter &getenv, const runtime::DirProbe &probe)

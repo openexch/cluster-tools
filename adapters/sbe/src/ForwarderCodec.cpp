@@ -1,16 +1,25 @@
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
+#include "cluster_tools/adapters/sbe/ExactShape.h"
 
 #include <cstring>
 #include <exception>
 
+#include "com_openexchange_core_infrastructure_generated/AdminAck.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatch.h"
 #include "com_openexchange_core_infrastructure_generated/MarketTick.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
+#include "com_openexchange_core_infrastructure_generated/OrderFault.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RequestPendingDispatch.h"
+#include "com_openexchange_core_infrastructure_generated/SettleFault.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
@@ -96,18 +105,18 @@ static_assert(me::TradesBatch::sbeTemplateId() == T_TRADES_BATCH);
 static_assert(me::OrderStatusBatch::sbeTemplateId() == T_ORDER_STATUS_BATCH);
 static_assert(me::OpenOrdersSnapshot::sbeTemplateId() == T_OPEN_ORDERS_SNAPSHOT);
 static_assert(money::MarketTick::sbeTemplateId() == T_MARKET_TICK);
-static_assert(me::BookSnapshot::sbeBlockLength() == domain::forwarder::SNAPSHOT_BLOCK_MIN);
-static_assert(me::BookDelta::sbeBlockLength() == domain::forwarder::DELTA_BLOCK_MIN);
+static_assert(me::BookSnapshot::sbeBlockLength() == domain::forwarder::SNAPSHOT_BLOCK_LENGTH);
+static_assert(me::BookDelta::sbeBlockLength() == domain::forwarder::DELTA_BLOCK_LENGTH);
 // order schema v13: the book roots end with clusterTimeUs (BookSnapshot 36 -> 44, BookDelta 44 -> 52)
 static_assert(me::BookSnapshot::sbeBlockLength() == 44);
 static_assert(me::BookDelta::sbeBlockLength() == 52);
 static_assert(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
 static_assert(me::BookDelta::clusterTimeUsEncodingOffset() == 44);
-static_assert(me::TradeExecutionBatch::sbeBlockLength() == domain::forwarder::TRADE_BLOCK_MIN);
-static_assert(me::BookSnapshot::Bids::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_MIN);
-static_assert(me::BookSnapshot::Asks::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_MIN);
-static_assert(me::BookDelta::Changes::sbeBlockLength() == domain::forwarder::DELTA_ENTRY_MIN);
-static_assert(me::TradeExecutionBatch::Trades::sbeBlockLength() == domain::forwarder::TRADE_ENTRY_MIN);
+static_assert(me::TradeExecutionBatch::sbeBlockLength() == domain::forwarder::TRADE_BATCH_BLOCK_LENGTH);
+static_assert(me::BookSnapshot::Bids::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_LENGTH);
+static_assert(me::BookSnapshot::Asks::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_LENGTH);
+static_assert(me::BookDelta::Changes::sbeBlockLength() == domain::forwarder::DELTA_ENTRY_LENGTH);
+static_assert(me::TradeExecutionBatch::Trades::sbeBlockLength() == domain::forwarder::TRADE_BATCH_ENTRY_LENGTH);
 static_assert(me::BookSnapshot::Bids::sbeHeaderSize() == 4);
 static_assert(me::BookSnapshot::Asks::sbeHeaderSize() == 4);
 static_assert(me::BookDelta::Changes::sbeHeaderSize() == 4);
@@ -139,6 +148,14 @@ static_assert(money::MarketTick::bestAskEncodingOffset() == 20);
 static_assert(money::MarketTick::lastTradePriceEncodingOffset() == 28);
 static_assert(money::MarketTick::lastTradeIdEncodingOffset() == 36);
 static_assert(money::MarketTick::meEpochEncodingOffset() == 44);
+static_assert(money::BalanceUpdate::sbeTemplateId() == T_BALANCE_UPDATE);
+static_assert(money::SettlementApplied::sbeTemplateId() == T_SETTLEMENT_APPLIED);
+static_assert(money::SettleFault::sbeTemplateId() == T_SETTLE_FAULT);
+static_assert(money::BalanceUpdateBatch::sbeTemplateId() == T_BALANCE_UPDATE_BATCH);
+static_assert(money::SettlementAppliedBatch::sbeTemplateId() == T_SETTLEMENT_APPLIED_BATCH);
+static_assert(money::ConfigApplied::sbeTemplateId() == T_CONFIG_APPLIED);
+static_assert(money::OrderFault::sbeTemplateId() == T_ORDER_FAULT);
+static_assert(money::AdminAck::sbeTemplateId() == T_ADMIN_ACK);
 
 namespace {
 
@@ -172,6 +189,99 @@ void readEntry(const std::uint8_t *b, Dispatch &d) noexcept
     d.expectedOldRemaining = read<std::int64_t>(b + 81);
 }
 
+// The exact shapes (money schema v12, order schema v13), from the generated codecs.
+constexpr ExactLayout DISPATCH_LAYOUT{ T_ME_DISPATCH, money::MeDispatch::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout DISPATCH_BATCH_LAYOUT{ T_ME_DISPATCH_BATCH, money::MeDispatchBatch::sbeBlockLength(), 1,
+    { money::MeDispatchBatch::Dispatches::sbeBlockLength(), 0 } };
+constexpr ExactLayout PENDING_END_LAYOUT{ T_PENDING_DISPATCH_END, money::PendingDispatchEnd::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout ADMISSION_LAYOUT{ T_ADMISSION_STATE, money::AdmissionState::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout ORDER_REJECT_LAYOUT{ T_ORDER_REJECT, money::OrderReject::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout ADMIN_ACK_LAYOUT{ T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout HEARTBEAT_LAYOUT{ T_CLUSTER_HEARTBEAT, me::ClusterHeartbeat::sbeBlockLength(), 0, { 0, 0 } };
+
+// IGNORED_CORE_TEMPLATES, same order
+constexpr ExactLayout IGNORED_CORE[] = {
+    { T_BALANCE_UPDATE, money::BalanceUpdate::sbeBlockLength(), 0, { 0, 0 } },
+    { T_BALANCE_UPDATE_BATCH, money::BalanceUpdateBatch::sbeBlockLength(), 1,
+        { money::BalanceUpdateBatch::Updates::sbeBlockLength(), 0 } },
+    { T_SETTLEMENT_APPLIED, money::SettlementApplied::sbeBlockLength(), 0, { 0, 0 } },
+    { T_SETTLEMENT_APPLIED_BATCH, money::SettlementAppliedBatch::sbeBlockLength(), 1,
+        { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 } },
+    { T_SETTLE_FAULT, money::SettleFault::sbeBlockLength(), 0, { 0, 0 } },
+    { T_CONFIG_APPLIED, money::ConfigApplied::sbeBlockLength(), 0, { 0, 0 } },
+    { T_ORDER_FAULT, money::OrderFault::sbeBlockLength(), 0, { 0, 0 } },
+    { T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } },
+};
+// IGNORED_ME_TEMPLATES, same order
+constexpr ExactLayout IGNORED_ME[] = {
+    { T_TRADES_BATCH, me::TradesBatch::sbeBlockLength(), 1, { me::TradesBatch::Trades::sbeBlockLength(), 0 } },
+    { T_ORDER_STATUS_BATCH, me::OrderStatusBatch::sbeBlockLength(), 1, { me::OrderStatusBatch::Orders::sbeBlockLength(), 0 } },
+    { T_OPEN_ORDERS_SNAPSHOT, me::OpenOrdersSnapshot::sbeBlockLength(), 1,
+        { me::OpenOrdersSnapshot::Orders::sbeBlockLength(), 0 } },
+};
+static_assert(sizeof(IGNORED_CORE) / sizeof(IGNORED_CORE[0]) == sizeof(IGNORED_CORE_TEMPLATES) / sizeof(IGNORED_CORE_TEMPLATES[0]));
+static_assert(sizeof(IGNORED_ME) / sizeof(IGNORED_ME[0]) == sizeof(IGNORED_ME_TEMPLATES) / sizeof(IGNORED_ME_TEMPLATES[0]));
+static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4);
+static_assert(money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
+static_assert(me::TradesBatch::Trades::sbeHeaderSize() == 4);
+static_assert(me::OrderStatusBatch::Orders::sbeHeaderSize() == 4);
+static_assert(me::OpenOrdersSnapshot::Orders::sbeHeaderSize() == 4);
+
+// The caller's header (read from the same frame) and the frame itself both state exactly the layout.
+bool exact(const std::uint8_t *frame, std::size_t length, const Header &header, const ExactLayout &layout) noexcept
+{
+    return header.templateId == layout.templateId && header.blockLength == layout.blockLength &&
+        exactShape(frame, length, layout);
+}
+
+template<std::size_t N>
+const ExactLayout *layoutOf(const ExactLayout (&table)[N], const std::uint16_t (&ids)[N], std::uint16_t templateId) noexcept
+{
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        if (table[i].templateId == templateId && ids[i] == templateId)
+        {
+            return &table[i];
+        }
+    }
+    return nullptr;
+}
+
+}
+
+bool isIgnoredCoreTemplate(std::uint16_t templateId) noexcept
+{
+    return nullptr != layoutOf(IGNORED_CORE, IGNORED_CORE_TEMPLATES, templateId);
+}
+
+bool isIgnoredMeTemplate(std::uint16_t templateId) noexcept
+{
+    return nullptr != layoutOf(IGNORED_ME, IGNORED_ME_TEMPLATES, templateId);
+}
+
+bool ignoredCoreFrameExact(const std::uint8_t *frame, std::size_t length) noexcept
+{
+    if (nullptr == frame || length < MESSAGE_HEADER_LENGTH)
+    {
+        return false;
+    }
+    const ExactLayout *layout = layoutOf(IGNORED_CORE, IGNORED_CORE_TEMPLATES, read<std::uint16_t>(frame + 2));
+    return nullptr != layout && exactShape(frame, length, *layout);
+}
+
+bool ignoredMeFrameExact(const std::uint8_t *frame, std::size_t length) noexcept
+{
+    if (nullptr == frame || length < MESSAGE_HEADER_LENGTH)
+    {
+        return false;
+    }
+    const ExactLayout *layout = layoutOf(IGNORED_ME, IGNORED_ME_TEMPLATES, read<std::uint16_t>(frame + 2));
+    return nullptr != layout && exactShape(frame, length, *layout);
+}
+
+bool adminAckExact(const std::uint8_t *frame, std::size_t length) noexcept
+{
+    return exactShape(frame, length, ADMIN_ACK_LAYOUT);
 }
 
 bool readHeader(const std::uint8_t *frame, std::size_t length, Header &header) noexcept
@@ -194,8 +304,7 @@ bool decodeDispatch(const std::uint8_t *frame, std::size_t length, const Header 
     {
         *seqBelowOne = false;
     }
-    if (T_ME_DISPATCH != header.templateId || header.blockLength < DISPATCH_BLOCK_V7 ||
-        length < MESSAGE_HEADER_LENGTH + header.blockLength)
+    if (T_ME_DISPATCH != header.templateId || !exact(frame, length, header, DISPATCH_LAYOUT))
     {
         return false;
     }
@@ -218,21 +327,13 @@ bool decodeDispatchBatch(const std::uint8_t *frame, std::size_t length, const He
     {
         *seqBelowOne = false;
     }
-    if (T_ME_DISPATCH_BATCH != header.templateId || nullptr == sink)
+    if (T_ME_DISPATCH_BATCH != header.templateId || nullptr == sink || !exact(frame, length, header, DISPATCH_BATCH_LAYOUT))
     {
         return false;
     }
     const std::size_t groupOffset = MESSAGE_HEADER_LENGTH + header.blockLength;
-    if (length < groupOffset + 4)
-    {
-        return false;
-    }
     const std::size_t entryBlock = read<std::uint16_t>(frame + groupOffset);
     const std::size_t count = read<std::uint16_t>(frame + groupOffset + 2);
-    if (entryBlock < DISPATCH_BLOCK_V7 || entryBlock * count > length - groupOffset - 4)
-    {
-        return false;
-    }
     const std::uint8_t *entry = frame + groupOffset + 4;
     for (std::size_t i = 0; i < count; i++)
     {
@@ -260,8 +361,7 @@ bool decodePendingEnd(const std::uint8_t *frame, std::size_t length, const Heade
     static_assert(money::PendingDispatchEnd::correlationIdEncodingOffset() == 0);
     static_assert(money::PendingDispatchEnd::countEncodingOffset() == 8);
     static_assert(money::PendingDispatchEnd::headDispatchSeqEncodingOffset() == 12);
-    if (T_PENDING_DISPATCH_END != header.templateId || header.blockLength < 20 ||
-        length < MESSAGE_HEADER_LENGTH + header.blockLength)
+    if (T_PENDING_DISPATCH_END != header.templateId || !exact(frame, length, header, PENDING_END_LAYOUT))
     {
         return false;
     }
@@ -278,8 +378,7 @@ bool decodeAdmission(const std::uint8_t *frame, std::size_t length, const Header
     static_assert(money::AdmissionState::gateStateEncodingOffset() == 4);
     static_assert(money::AdmissionState::gateReasonsEncodingOffset() == 23);
     static_assert(money::AdmissionState::sbeBlockLength() == 27);
-    if (T_ADMISSION_STATE != header.templateId || header.blockLength < 27 ||
-        length < MESSAGE_HEADER_LENGTH + header.blockLength)
+    if (T_ADMISSION_STATE != header.templateId || !exact(frame, length, header, ADMISSION_LAYOUT))
     {
         return false;
     }
@@ -295,8 +394,7 @@ bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, const Head
     static_assert(money::OrderReject::correlationIdEncodingOffset() == 0);
     static_assert(money::OrderReject::refTemplateIdEncodingOffset() == 44);
     static_assert(money::OrderReject::reasonEncodingOffset() == 46);
-    if (T_ORDER_REJECT != header.templateId || header.blockLength < 47 ||
-        length < MESSAGE_HEADER_LENGTH + header.blockLength)
+    if (T_ORDER_REJECT != header.templateId || !exact(frame, length, header, ORDER_REJECT_LAYOUT))
     {
         return false;
     }
@@ -331,8 +429,7 @@ std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept
 {
     static_assert(me::ClusterHeartbeat::meEpochEncodingOffset() == 9);
-    if (T_CLUSTER_HEARTBEAT != header.templateId || header.blockLength < 17 ||
-        length < MESSAGE_HEADER_LENGTH + header.blockLength)
+    if (T_CLUSTER_HEARTBEAT != header.templateId || !exact(frame, length, header, HEARTBEAT_LAYOUT))
     {
         return false;
     }
@@ -464,7 +561,7 @@ bool decodeBookSnapshot(const std::uint8_t *frame, std::size_t length, const Hea
     }
     out.headerBlockLength = header.blockLength;
     readMarket(frame, length, header, out.marketId, out.marketReadable);
-    if (header.blockLength >= domain::forwarder::SNAPSHOT_BLOCK_MIN && length >= MESSAGE_HEADER_LENGTH + domain::forwarder::SNAPSHOT_BLOCK_MIN)
+    if (header.blockLength >= domain::forwarder::SNAPSHOT_BLOCK_LENGTH && length >= MESSAGE_HEADER_LENGTH + domain::forwarder::SNAPSHOT_BLOCK_LENGTH)
     {
         out.bookVersion = read<std::int64_t>(frame + MESSAGE_HEADER_LENGTH + 28);
     }
@@ -483,7 +580,9 @@ bool decodeBookSnapshot(const std::uint8_t *frame, std::size_t length, const Hea
         const std::uint16_t block = out.groupBlockLength[g];
         const std::uint16_t count = out.statedCount[g];
         fits = entriesFit(length, at, block, count);
-        if (fits && block >= domain::forwarder::SNAPSHOT_ENTRY_MIN && count <= LADDER_LEVELS)
+        // entries are read only from a frame of the exact root and entry blocks (anything else is malformed)
+        if (fits && header.blockLength == domain::forwarder::SNAPSHOT_BLOCK_LENGTH &&
+            block == domain::forwarder::SNAPSHOT_ENTRY_LENGTH && count <= LADDER_LEVELS)
         {
             for (std::uint16_t i = 0; i < count; i++)
             {
@@ -496,7 +595,7 @@ bool decodeBookSnapshot(const std::uint8_t *frame, std::size_t length, const Hea
         }
         at += static_cast<std::size_t>(block) * count; // only reached when the entries fit
     }
-    out.lengthOk = fits;
+    out.lengthOk = fits && at == length; // exact: a byte after the ask group is LENGTH
     out.malformed = domain::forwarder::validateBookFrame(out);
     return Malformed::NONE == out.malformed;
 }
@@ -511,7 +610,7 @@ bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header
     }
     out.headerBlockLength = header.blockLength;
     readMarket(frame, length, header, out.marketId, out.marketReadable);
-    if (header.blockLength >= domain::forwarder::DELTA_BLOCK_MIN && length >= MESSAGE_HEADER_LENGTH + domain::forwarder::DELTA_BLOCK_MIN)
+    if (header.blockLength >= domain::forwarder::DELTA_BLOCK_LENGTH && length >= MESSAGE_HEADER_LENGTH + domain::forwarder::DELTA_BLOCK_LENGTH)
     {
         out.bookVersion = read<std::int64_t>(frame + MESSAGE_HEADER_LENGTH + 28);
         out.fromVersion = read<std::int64_t>(frame + MESSAGE_HEADER_LENGTH + 36);
@@ -524,11 +623,15 @@ bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header
         const std::uint16_t block = out.groupBlockLength[0];
         const std::uint16_t count = out.statedCount[0];
         fits = entriesFit(length, at, block, count);
-        if (fits && block >= domain::forwarder::DELTA_ENTRY_MIN && count <= DELTA_MAX_CHANGES)
+        at += static_cast<std::size_t>(block) * count; // only used when the entries fit
+        // entries are read only from a frame of the exact root and entry blocks (anything else is malformed)
+        if (fits && header.blockLength == domain::forwarder::DELTA_BLOCK_LENGTH &&
+            block == domain::forwarder::DELTA_ENTRY_LENGTH && count <= DELTA_MAX_CHANGES)
         {
+            const std::uint8_t *first = frame + at - static_cast<std::size_t>(block) * count;
             for (std::uint16_t i = 0; i < count; i++)
             {
-                const std::uint8_t *e = frame + at + static_cast<std::size_t>(i) * block;
+                const std::uint8_t *e = first + static_cast<std::size_t>(i) * block;
                 out.changes[i].price = read<std::int64_t>(e + 0);
                 out.changes[i].quantity = read<std::int64_t>(e + 8);
                 out.changes[i].orderCount = read<std::int32_t>(e + 16);
@@ -538,7 +641,7 @@ bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header
             out.nChanges = count;
         }
     }
-    out.lengthOk = fits;
+    out.lengthOk = fits && at == length; // exact: a byte after the change group is LENGTH
     out.malformed = domain::forwarder::validateBookFrame(out);
     return Malformed::NONE == out.malformed;
 }
@@ -566,8 +669,10 @@ bool decodeTradeBatch(const std::uint8_t *frame, std::size_t length, const Heade
     if (fits)
     {
         at += 4;
-        fits = entriesFit(length, at, out.entryBlockLength, out.statedCount);
-        if (fits && out.entryBlockLength >= domain::forwarder::TRADE_ENTRY_MIN)
+        fits = entriesFit(length, at, out.entryBlockLength, out.statedCount) &&
+            at + static_cast<std::size_t>(out.entryBlockLength) * out.statedCount == length; // exact: no trailing byte
+        if (fits && header.blockLength == domain::forwarder::TRADE_BATCH_BLOCK_LENGTH &&
+            out.entryBlockLength == domain::forwarder::TRADE_BATCH_ENTRY_LENGTH)
         {
             for (std::uint16_t i = 0; i < out.statedCount; i++)
             {

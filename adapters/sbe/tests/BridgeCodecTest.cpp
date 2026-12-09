@@ -14,6 +14,11 @@
 #include <random>
 
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
+#include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
+#include "com_openexchange_core_infrastructure_generated/SettleFault.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 
 #include "golden/feed_frames.inc"
 #include "golden/golden_frames.inc"
@@ -321,9 +326,126 @@ TEST_CASE("BridgeEgressCodecTest.decodesTheCoreEgressAndEncodesTheControlFramesL
         wrongVersion[6] = static_cast<std::uint8_t>(version);
         CHECK(BridgeCodec::decodeEgress(wrongVersion.data(), wrongVersion.size(), e) == EgressKind::MALFORMED);
     }
-    // other templates are not the domain's
-    CHECK(BridgeCodec::decodeEgress(JAVA_ME_DISPATCH_BATCH.data(), JAVA_ME_DISPATCH_BATCH.size(), e) == EgressKind::IGNORED);
+    // a template the bridge neither reads nor lists as ignored is UNKNOWN (the agent halts on it), not ignored
+    CHECK(BridgeCodec::decodeEgress(JAVA_ME_DISPATCH_BATCH.data(), JAVA_ME_DISPATCH_BATCH.size(), e) == EgressKind::UNKNOWN);
     CHECK(BridgeCodec::decodeEgress(JAVA_REGISTER_SESSION.data(), 4, e) == EgressKind::MALFORMED);
+}
+
+namespace {
+
+Bytes rootBlockPlusOne(const Bytes &frame)
+{
+    Bytes b = frame;
+    std::uint16_t block = 0;
+    std::memcpy(&block, b.data(), 2);
+    b.insert(b.begin() + 8 + block, 0x5A);
+    block++;
+    std::memcpy(b.data(), &block, 2);
+    return b;
+}
+
+Bytes trailingByte(const Bytes &frame)
+{
+    Bytes b = frame;
+    b.push_back(0);
+    return b;
+}
+
+Bytes moneyFrame(std::uint16_t templateId, std::uint16_t block, std::uint16_t entryBlock, bool group)
+{
+    Bytes b(8 + block, 0);
+    put16(b, 0, block);
+    put16(b, 2, templateId);
+    put16(b, 4, cluster_tools::sbe_adapter::bridge_codec::MONEY_SCHEMA_ID);
+    put16(b, 6, cluster_tools::sbe_adapter::bridge_codec::MONEY_VERSION);
+    if (group)
+    {
+        b.resize(b.size() + 4, 0);
+        put16(b, 8 + block, entryBlock);
+        put16(b, 8 + block + 2, 1);
+        b.resize(b.size() + entryBlock, 0);
+    }
+    return b;
+}
+
+}
+
+TEST_CASE("BridgeEgressCodecTest.everyEgressReadIsExact")
+{
+    EgressEvent e;
+    // the three domain frames: exact accepted, a block one byte larger and a trailing byte MALFORMED
+    const struct
+    {
+        const Bytes *golden;
+        EgressKind kind;
+    } reads[] = {
+        { &JAVA_FEED_POSITION_REPORT_V7, EgressKind::REPORT },
+        { &JAVA_SETTLE_REJECTED, EgressKind::SETTLE_REJECTED },
+        { &JAVA_ADMIN_ACK, EgressKind::ADMIN_ACK },
+    };
+    for (const auto &read : reads)
+    {
+        CAPTURE(static_cast<int>(read.kind));
+        CHECK(BridgeCodec::decodeEgress(read.golden->data(), read.golden->size(), e) == read.kind);
+        const Bytes wider = rootBlockPlusOne(*read.golden);
+        CHECK(BridgeCodec::decodeEgress(wider.data(), wider.size(), e) == EgressKind::MALFORMED);
+        const Bytes trailing = trailingByte(*read.golden);
+        CHECK(BridgeCodec::decodeEgress(trailing.data(), trailing.size(), e) == EgressKind::MALFORMED);
+    }
+    // the two app frames (101, 13)
+    using cluster_tools::sbe_adapter::bridge_codec::OrderRejectView;
+    OrderRejectView r;
+    std::int64_t tradeId = 0;
+    CHECK(BridgeCodec::decodeOrderReject(JAVA_ORDER_REJECT_7_INVALID.data(), JAVA_ORDER_REJECT_7_INVALID.size(), r));
+    const Bytes rejectWide = rootBlockPlusOne(JAVA_ORDER_REJECT_7_INVALID);
+    CHECK_FALSE(BridgeCodec::decodeOrderReject(rejectWide.data(), rejectWide.size(), r));
+    const Bytes rejectTrailing = trailingByte(JAVA_ORDER_REJECT_7_INVALID);
+    CHECK_FALSE(BridgeCodec::decodeOrderReject(rejectTrailing.data(), rejectTrailing.size(), r));
+    CHECK(BridgeCodec::decodeSettlementApplied(JAVA_SETTLEMENT_APPLIED.data(), JAVA_SETTLEMENT_APPLIED.size(), tradeId));
+    const Bytes appliedWide = rootBlockPlusOne(JAVA_SETTLEMENT_APPLIED);
+    CHECK_FALSE(BridgeCodec::decodeSettlementApplied(appliedWide.data(), appliedWide.size(), tradeId));
+    const Bytes appliedTrailing = trailingByte(JAVA_SETTLEMENT_APPLIED);
+    CHECK_FALSE(BridgeCodec::decodeSettlementApplied(appliedTrailing.data(), appliedTrailing.size(), tradeId));
+}
+
+TEST_CASE("BridgeEgressCodecTest.knownIgnoredTemplatesAreExactOrMalformed")
+{
+    namespace money = com::openexchange::core::infrastructure::generated;
+    EgressEvent e;
+    const struct
+    {
+        std::uint16_t templateId;
+        std::uint16_t block;
+        std::uint16_t entry;
+        bool group;
+    } shapes[] = {
+        { 12, money::BalanceUpdate::sbeBlockLength(), 0, false },
+        { 22, money::BalanceUpdateBatch::sbeBlockLength(), money::BalanceUpdateBatch::Updates::sbeBlockLength(), true },
+        { 21, money::SettleFault::sbeBlockLength(), 0, false },
+        { 24, money::SettlementAppliedBatch::sbeBlockLength(), money::SettlementAppliedBatch::Settlements::sbeBlockLength(), true },
+        { 109, money::AdmissionState::sbeBlockLength(), 0, false },
+    };
+    for (const auto &shape : shapes)
+    {
+        CAPTURE(shape.templateId);
+        const Bytes f = moneyFrame(shape.templateId, shape.block, shape.entry, shape.group);
+        CHECK(BridgeCodec::decodeEgress(f.data(), f.size(), e) == EgressKind::IGNORED);
+        const Bytes wider = rootBlockPlusOne(f);
+        CHECK(BridgeCodec::decodeEgress(wider.data(), wider.size(), e) == EgressKind::MALFORMED);
+        const Bytes trailing = trailingByte(f);
+        CHECK(BridgeCodec::decodeEgress(trailing.data(), trailing.size(), e) == EgressKind::MALFORMED);
+        if (shape.group)
+        {
+            const Bytes wideEntry = moneyFrame(shape.templateId, shape.block, static_cast<std::uint16_t>(shape.entry + 1), true);
+            CHECK(BridgeCodec::decodeEgress(wideEntry.data(), wideEntry.size(), e) == EgressKind::MALFORMED);
+        }
+    }
+    // not on the list, or another schema: UNKNOWN
+    const Bytes ninetyNine = moneyFrame(99, 8, 0, false);
+    CHECK(BridgeCodec::decodeEgress(ninetyNine.data(), ninetyNine.size(), e) == EgressKind::UNKNOWN);
+    Bytes foreign = JAVA_SETTLE_REJECTED;
+    put16(foreign, 4, 7);
+    CHECK(BridgeCodec::decodeEgress(foreign.data(), foreign.size(), e) == EgressKind::UNKNOWN);
 }
 
 TEST_CASE("BridgeCodecTest.aRecordOffItsTemplateShapeIsNotEncoded")
@@ -412,4 +534,26 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     // any other frame: nothing visited
     const std::size_t nq = codec.encodeQuery(1, out, sizeof(out));
     CHECK(0 == BridgeCodec::visitTrades(out, nq, &onTrade, &b));
+    // exact: a trailing byte on either frame, or a 62 entry block one byte larger, visits nothing
+    CHECK(0 == BridgeCodec::visitTrades(out, 0, &onTrade, &b));
+    const std::size_t n61b = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out));
+    Bytes one(out, out + n61b);
+    one.push_back(0);
+    Visited none;
+    CHECK(0 == BridgeCodec::visitTrades(one.data(), one.size(), &onTrade, &none));
+    const std::size_t n62b = codec.encodeTradeBatch(staged.data(), 2, out, sizeof(out));
+    Bytes batch(out, out + n62b);
+    Bytes batchTrailing = batch;
+    batchTrailing.push_back(0);
+    CHECK(0 == BridgeCodec::visitTrades(batchTrailing.data(), batchTrailing.size(), &onTrade, &none));
+    Bytes widerEntries(batch.begin(), batch.begin() + 12);
+    for (int i = 0; i < 2; i++)
+    {
+        widerEntries.insert(widerEntries.end(), batch.begin() + 12 + i * 109, batch.begin() + 12 + (i + 1) * 109);
+        widerEntries.push_back(0);
+    }
+    put16(widerEntries, 8, 110);
+    CHECK(0 == BridgeCodec::visitTrades(widerEntries.data(), widerEntries.size(), &onTrade, &none));
+    CHECK(none.trades.empty());
+    CHECK(2 == BridgeCodec::visitTrades(batch.data(), batch.size(), &onTrade, &none));
 }

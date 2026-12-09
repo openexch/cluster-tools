@@ -5,6 +5,7 @@
 
 #include "cluster_tools/client/IngressEndpoints.h"
 #include "cluster_tools/runtime/DriverTimeout.h"
+#include "common/StrictEnvironment.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
 
@@ -133,6 +134,39 @@ client::ClientSettings clientSettings(const GenesisSettings &s, const std::strin
     c.credentials = credentials.encode();
     c.clientName = name;
     return c;
+}
+
+const std::vector<std::string> &genesisSettingKeys()
+{
+    static const std::vector<std::string> keys = {
+        "GENESIS_DRIVER_MODE",
+        "GENESIS_DRIVER_DIR",
+        "GENESIS_INSTANCE_ID",
+        "GENESIS_DRIVER_TIMEOUT_MS",
+        "GENESIS_CORE_INGRESS",
+        "GENESIS_ME_INGRESS",
+        "GENESIS_CORE_NODE_ENDPOINTS",
+        "GENESIS_ME_NODE_ENDPOINTS",
+        "GENESIS_NODE_ENDPOINT_TIMEOUT_MS",
+        "GENESIS_RESPONSE_CHANNEL",
+        "GENESIS_INGRESS_CHANNEL",
+        "GENESIS_CORE_ADMIN_CREDENTIAL",
+        "GENESIS_CORE_TOOL_CREDENTIAL",
+        "GENESIS_ME_ADMIN_CREDENTIAL",
+        "GENESIS_ACTIVATION_RECORD",
+        "GENESIS_CONNECT_TIMEOUT_MS",
+        "GENESIS_REPLY_TIMEOUT_MS",
+        "GENESIS_ME_EPOCH_TIMEOUT_MS",
+        "GENESIS_GATE_OPEN_RETRIES",
+        "GENESIS_GATE_OPEN_RETRY_INTERVAL_MS",
+        "GENESIS_JOURNAL_ARM_TIMEOUT_MS",
+    };
+    return keys;
+}
+
+std::vector<std::string> unknownGenesisSettings(const std::vector<std::string> &environmentNames)
+{
+    return common::unknownSettingRefusals(environmentNames, { "GENESIS_" }, genesisSettingKeys(), "ct-genesis");
 }
 
 SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, const runtime::DirProbe &probe)

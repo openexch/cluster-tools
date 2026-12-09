@@ -13,8 +13,9 @@
 // Exit: 0 done; 1 the phase ran and did not complete, a read failed, or verify found it not done; 3 refused before
 // anything was sent (the cluster is not empty, the state is not the exact prefix of the verb, or the members of a
 // cluster do not all report one build on their node endpoint); 64 usage; 78 a
-// configuration or input problem (all listed in one pass); 70 a fatal Aeron error or a dead media driver.
+// configuration or input problem (all listed in one pass; a GENESIS_* variable it does not read is one); 70 a fatal Aeron error or a dead media driver.
 #include <signal.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,7 @@
 #include "genesis/GenesisSeams.h"
 #include "genesis/GenesisSettings.h"
 #include "genesis/MemberHealth.h"
+#include "common/StrictEnvironment.h"
 
 #ifndef CT_BUILD_SOURCE_SHA
 #define CT_BUILD_SOURCE_SHA "unknown"
@@ -140,6 +142,9 @@ int main(int argc, char **argv)
     const gn::SettingsResult settings = gn::parseGenesisSettings(
         [](const char *key) { return std::getenv(key); }, phase && gn::Phase::FUND == *phase);
     problems.insert(problems.end(), settings.errors.begin(), settings.errors.end());
+    const std::vector<std::string> unknownSettings =
+        gn::unknownGenesisSettings(cluster_tools::app::common::environmentNames(environ));
+    problems.insert(problems.end(), unknownSettings.begin(), unknownSettings.end());
     if (!problems.empty())
     {
         for (const std::string &p : problems)

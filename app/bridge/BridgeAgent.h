@@ -103,7 +103,7 @@ struct StopReason
 {
     int exitCode = -1;
     char code[32] = {};
-    char detail[232] = {};
+    char detail[320] = {}; // fits an F11 unknown-frame detail with every field at its widest
 
     bool set() const noexcept { return exitCode >= 0; }
 };
@@ -841,6 +841,25 @@ private:
         m_counters.egressIgnored[templateId < EGRESS_TEMPLATE_LABELS - 1 ? templateId : EGRESS_TEMPLATE_LABELS - 1]++;
     }
 
+    // The halt for a core egress frame this binary cannot place (F11_UNKNOWN_FRAME, exit 78): another schema, a
+    // template it neither reads nor knows to ignore, or a known-ignored template off its exact shape. A wrong core for
+    // this binary; a frame of the settlement stream is never skipped by guess. The detail names where it arrived.
+    void haltUnknownFrame(const client::EgressMessage &m, std::uint64_t ordinal, const char *why)
+    {
+        std::uint16_t field[4] = {};
+        if (nullptr != m.payload && m.length >= sbe_adapter::bridge_codec::MESSAGE_HEADER_LENGTH)
+        {
+            std::memcpy(field, m.payload, sizeof(field)); // block, template, schema, version (little endian)
+        }
+        stop(EXIT_CONFIG, "F11_UNKNOWN_FRAME",
+            "core egress frame #%llu of session %lld (term %lld, cluster time %lld): %s (schema %u template %u version %u "
+            "block %u, %zu bytes)",
+            static_cast<unsigned long long>(ordinal), static_cast<long long>(m.clusterSessionId),
+            static_cast<long long>(m.leadershipTermId), static_cast<long long>(m.timestamp), why,
+            static_cast<unsigned>(field[2]), static_cast<unsigned>(field[1]), static_cast<unsigned>(field[3]),
+            static_cast<unsigned>(field[0]), m.length);
+    }
+
     void malformed(std::uint16_t templateId)
     {
         if (app_seams::disabled(app_seams::Rule::MALFORMED_IS_CONFIG_ERROR))
@@ -884,9 +903,10 @@ private:
                 return;
             }
         }
+        const std::uint64_t ordinal = ++m_coreFramesReceived;
         if (nullptr == m.payload || m.length < codec::MESSAGE_HEADER_LENGTH)
         {
-            m_counters.coreMalformed++;
+            haltUnknownFrame(m, ordinal, "shorter than a message header");
             return;
         }
         const std::uint16_t templateId = le16(m.payload + 2);
@@ -894,7 +914,7 @@ private:
         const std::uint16_t version = le16(m.payload + 6);
         if (codec::MONEY_SCHEMA_ID != schemaId)
         {
-            ignored(templateId);
+            haltUnknownFrame(m, ordinal, "not the money schema");
             return;
         }
         // row 1: this binary speaks exactly the money version it was generated from (codec::MONEY_VERSION), in every
@@ -983,8 +1003,22 @@ private:
                 return;
             }
             default:
-                ignored(templateId); // row 8
-                return;
+            {
+                // row 8: a known-ignored template at its exact shape is counted; anything else halts
+                codec::EgressEvent event;
+                switch (codec::BridgeCodec::decodeEgress(m.payload, m.length, event))
+                {
+                    case codec::EgressKind::IGNORED:
+                        ignored(templateId);
+                        return;
+                    case codec::EgressKind::MALFORMED:
+                        haltUnknownFrame(m, ordinal, "a known-ignored template whose shape is not the schema's");
+                        return;
+                    default:
+                        haltUnknownFrame(m, ordinal, "a template this binary neither reads nor ignores");
+                        return;
+                }
+            }
         }
     }
 
@@ -1477,6 +1511,7 @@ private:
     std::int64_t m_dupNextNs = -1;    // the next RegisterSession retry
     std::int64_t m_dupBackoffNs = 0;
     bool m_stopRequested = false;
+    std::uint64_t m_coreFramesReceived = 0; // every core egress frame, in arrival order (the F11 halt names its ordinal)
     std::int64_t m_stopRequestedAtNs = -1;
     bool m_stopped = false;
     StopReason m_stop;
