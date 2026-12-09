@@ -69,7 +69,7 @@ new constant has to be mapped to its schema in `CMakeLists.txt`.
 
 | Configuration | Needs | Builds | CI |
 |---|---|---|---|
-| `-DWITH_AERON=OFF` (default) | cmake >= 3.16, a C++20 compiler | domain, ports, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
+| `-DWITH_AERON=OFF` (default) | cmake >= 3.19, a C++20 compiler | domain, ports, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
 | `-DWITH_CODECS=ON` | cmake >= 3.21, java 21, the pinned jars and schemas | SBE codegen, EngineConfig codec, codec goldens | `ci.yml` job `codecs` |
 | `-DWITH_AERON=ON` | cmake >= 3.30 | adds Aeron client and `aeronmd` from the verified tarball, `ct-forwarder`, `ct-genesis` | |
 | `-DWITH_AERON=ON -DWITH_BRIDGE=ON` | adds the pinned feed harness jar (`fetch-deps.sh --harness`) | adds the Aeron archive client, `ct-bridge`, `ct-journal-tail` | `aeron.yml`, `publish.yml` |
@@ -203,9 +203,19 @@ id and checked to their exact shape too; one off its shape also stops with F11:
 | ct-forwarder | ME | 23 `TradesBatch`, 24 `OrderStatusBatch`, 27 `OpenOrdersSnapshot` |
 | ct-bridge | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch` (before the class mask applies), 21 `SettleFault`, 24 `SettlementAppliedBatch` (SETTLEMENTS), 109 `AdmissionState` (the reply to its registration) |
 
+The version check is exact as well: a frame of the money schema (core) or the order schema (ME) at any other
+version stops the process (exit 78: F9_MONEY_VERSION / F9_ME_VERSION in ct-forwarder, F10_WRONG_CORE_VERSION in
+ct-bridge). There is no mixed-version window: a money-schema or order-schema version bump is a coordinated
+roll. Install ct-forwarder and ct-bridge built at the new pin first; they refuse the engines' old-version frames
+and stay stopped (78, no restart) while the engines roll; start them again once the engines run the new version.
+Rolling an engine first stops the old ct binaries the same way, with the new frames already flowing. The pinned schemas are also checked in CI (`adapters.sbe_schema_coverage`): every template in them is either
+read, known-ignored or listed as never sent to that process with the reason, so a new engine template fails the
+cluster-tools build, not production.
+
 A release build never carries a test seam: configure refuses (`cmake/ReleaseGuard.cmake`) when a shipped binary
-or an installed library links anything compiled with `CT_TEST_SEAMS` or a negative-control or test-corruption
-preset.
+or an installed library reaches anything compiled with `CT_TEST_SEAMS` or a negative-control or test-corruption
+preset: through any link (a generator expression included), object library, compile definition or option (target,
+source file or directory) or `CMAKE_C/CXX_FLAGS` of any configuration. It runs at the end of the top-level directory.
 
 Driver modes: `external` uses the host `aeronmd` (production); `embedded` starts a driver in the process
 (dev and demo only).

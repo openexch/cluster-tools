@@ -434,6 +434,15 @@ TEST_CASE("BridgeEgressCodecTest.knownIgnoredTemplatesAreExactOrMalformed")
         CHECK(BridgeCodec::decodeEgress(wider.data(), wider.size(), e) == EgressKind::MALFORMED);
         const Bytes trailing = trailingByte(f);
         CHECK(BridgeCodec::decodeEgress(trailing.data(), trailing.size(), e) == EgressKind::MALFORMED);
+        // the version is exact too: the next and the previous money version are refused at the same shape
+        constexpr std::uint16_t moneyVersion = cluster_tools::sbe_adapter::bridge_codec::MONEY_VERSION;
+        for (const std::uint16_t version : { static_cast<std::uint16_t>(moneyVersion + 1), static_cast<std::uint16_t>(moneyVersion - 1) })
+        {
+            CAPTURE(version);
+            Bytes wrongVersion = f;
+            put16(wrongVersion, 6, version);
+            CHECK(BridgeCodec::decodeEgress(wrongVersion.data(), wrongVersion.size(), e) == EgressKind::MALFORMED);
+        }
         if (shape.group)
         {
             const Bytes wideEntry = moneyFrame(shape.templateId, shape.block, static_cast<std::uint16_t>(shape.entry + 1), true);

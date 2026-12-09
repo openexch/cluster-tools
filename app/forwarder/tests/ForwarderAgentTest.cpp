@@ -1172,6 +1172,54 @@ TEST_CASE("ForwarderAgentTest.anotherSchemaOnEitherEgressHalts")
     }
 }
 
+TEST_CASE("ForwarderAgentTest.aShortMeFrameHalts")
+{
+    Rig r;
+    r.bringUp();
+    r.me_(Bytes{ 1, 2, 3 });
+    r.cycles(3);
+    requireUnknownFrameHalt(r, "shorter than a message header");
+    CHECK(std::string(r.agent.stopReason().detail).find("ME egress frame #") != std::string::npos);
+}
+
+TEST_CASE("ForwarderAgentTest.aHeartbeatOffItsShapeHalts")
+{
+    // one trailing byte, and a root block one byte larger: the epoch is never read from either
+    Bytes trailing = heartbeat(EPOCH);
+    trailing.push_back(0);
+    Bytes wider = heartbeat(EPOCH);
+    std::uint16_t block = 0;
+    std::memcpy(&block, wider.data(), 2);
+    wider.insert(wider.begin() + 8 + block, 0);
+    block++;
+    std::memcpy(wider.data(), &block, 2);
+    for (const Bytes &bad : { trailing, wider })
+    {
+        Rig r;
+        r.bringUp();
+        r.me_(bad);
+        r.cycles(3);
+        requireUnknownFrameHalt(r, "a ClusterHeartbeat whose shape is not the schema's");
+    }
+}
+
+TEST_CASE("ForwarderAgentTest.anOffShapeAckOfOurOwnRegistrationHalts")
+{
+    // the AdminAck answering our own RegisterSession, with one trailing byte: halted before the registrar reads it
+    Rig r;
+    r.connectBoth();
+    r.cycles(5);
+    const auto registers = r.coreOffers(80);
+    REQUIRE(!registers.empty());
+    const std::int64_t corr = decode80(registers.back().payload).correlationId;
+    Bytes ack = adminAck(corr, money::AdminResult::ACCEPTED);
+    ack.push_back(0);
+    r.core_(ack);
+    r.cycles(3);
+    requireUnknownFrameHalt(r, "an AdminAck whose shape is not the schema's");
+    CHECK(r.agent.coreLink() != CoreLink::REGISTERED);
+}
+
 TEST_CASE("ForwarderAgentTest.coreTemplatesAreKnownIgnoredOrHalt")
 {
     // an exact 112 ConfigApplied is a control frame, an exact 12 BalanceUpdate a pre-mask broadcast: both taken

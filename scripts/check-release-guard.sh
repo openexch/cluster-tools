@@ -26,7 +26,7 @@ project() { # name body
     printf 'int main(void) { return 0; }\n' > "$dir/main.c"
     printf 'int lib(void) { return 0; }\n' > "$dir/lib.c"
     {
-        echo 'cmake_minimum_required(VERSION 3.16)'
+        echo 'cmake_minimum_required(VERSION 3.19)'
         echo 'project(release_guard_case LANGUAGES C)'
         echo "include(\"$HERE/cmake/ReleaseGuard.cmake\")"
         echo "$2"
@@ -52,19 +52,25 @@ expect() { # name want(ok|refused) needle body
     fi
 }
 
+# the clean control: every path the guard walks, carrying nothing test-only
 expect clean ok "" '
 add_library(core STATIC lib.c)
 target_compile_definitions(core PUBLIC CT_BUILD_SOURCE_SHA="abc")
-add_executable(ct-app main.c)
-target_link_libraries(ct-app PRIVATE core)
+target_compile_options(core PRIVATE -Wall)
+set_source_files_properties(lib.c TARGET_DIRECTORY core PROPERTIES COMPILE_DEFINITIONS CT_CLEAN=1)
+add_library(objs OBJECT lib.c)
+add_library(cond STATIC lib.c)
+add_executable(ct-app main.c $<TARGET_OBJECTS:objs>)
+target_link_libraries(ct-app PRIVATE core $<$<CONFIG:Debug>:cond>)
+string(APPEND CMAKE_C_FLAGS_RELEASE " -DNDEBUG_EXTRA")
 ct_release_guard(ct-app missing-target)'
 
-expect seam_direct refused "carries the test-only definition 'CT_TEST_SEAMS=1'" '
+expect seam_direct refused "ct-app (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
 add_executable(ct-app main.c)
 target_compile_definitions(ct-app PRIVATE CT_TEST_SEAMS=1)
 ct_release_guard(ct-app)'
 
-expect seam_transitive refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only definition 'CT_TEST_SEAMS=1'" '
+expect seam_transitive refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
 add_library(core_seamed STATIC lib.c)
 target_compile_definitions(core_seamed PUBLIC CT_TEST_SEAMS=1)
 add_library(middle INTERFACE)
@@ -75,27 +81,95 @@ add_executable(ct-app main.c)
 target_link_libraries(ct-app PRIVATE upper)
 ct_release_guard(ct-app)'
 
-expect seam_private_library refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only definition 'CT_TEST_SEAMS=1'" '
+expect seam_private_library refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
 add_library(core_seamed STATIC lib.c)
 target_compile_definitions(core_seamed PRIVATE CT_TEST_SEAMS=1)
 add_executable(ct-app main.c)
 target_link_libraries(ct-app PRIVATE core_seamed)
 ct_release_guard(ct-app)'
 
-expect nc_preset refused "CT_FORWARDER_NC_PRESET=\"AGENT_SEND_INVALID\"" '
+expect nc_preset refused "carries the test-only switch 'CT_FORWARDER_NC_PRESET=\"AGENT_SEND_INVALID\"'" '
 add_executable(ct-app main.c)
 target_compile_definitions(ct-app PRIVATE CT_FORWARDER_NC_PRESET="AGENT_SEND_INVALID")
 ct_release_guard(ct-app)'
 
-expect tc_build refused "CT_BRIDGE_TC_DRIVERSTALL=1" '
+expect tc_build refused "carries the test-only switch 'CT_BRIDGE_TC_DRIVERSTALL=1'" '
 add_executable(ct-app main.c)
 target_compile_definitions(ct-app PRIVATE CT_BRIDGE_TC_DRIVERSTALL=1)
 ct_release_guard(ct-app)'
 
-expect directory_definition refused "carries the test-only definition 'CT_TEST_SEAMS'" '
+expect directory_definition refused "COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS'" '
 add_compile_definitions(CT_TEST_SEAMS)
 add_executable(ct-app main.c)
 ct_release_guard(ct-app)'
+
+expect directory_option refused "COMPILE_OPTIONS) carries the test-only switch '-DCT_TEST_SEAMS=1'" '
+add_compile_options(-DCT_TEST_SEAMS=1)
+add_executable(ct-app main.c)
+ct_release_guard(ct-app)'
+
+expect genex_link refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
+add_library(core_seamed STATIC lib.c)
+target_compile_definitions(core_seamed PRIVATE CT_TEST_SEAMS=1)
+add_executable(ct-app main.c)
+target_link_libraries(ct-app PRIVATE $<$<CONFIG:Debug>:core_seamed>)
+ct_release_guard(ct-app)'
+
+expect genex_link_nested refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
+add_library(core_seamed STATIC lib.c)
+target_compile_definitions(core_seamed PRIVATE CT_TEST_SEAMS=1)
+add_library(wrap INTERFACE)
+target_link_libraries(wrap INTERFACE $<$<BOOL:$<TARGET_EXISTS:core_seamed>>:$<LINK_ONLY:core_seamed>>)
+add_executable(ct-app main.c)
+target_link_libraries(ct-app PRIVATE wrap)
+ct_release_guard(ct-app)'
+
+expect compile_option refused "ct-app (COMPILE_OPTIONS) carries the test-only switch '-DCT_TEST_SEAMS=1'" '
+add_executable(ct-app main.c)
+target_compile_options(ct-app PRIVATE -DCT_TEST_SEAMS=1)
+ct_release_guard(ct-app)'
+
+expect interface_compile_option refused "core (INTERFACE_COMPILE_OPTIONS) carries the test-only switch 'SHELL:-D CT_FORWARDER_NC_PRESET=1'" '
+add_library(core STATIC lib.c)
+target_compile_options(core INTERFACE "SHELL:-D CT_FORWARDER_NC_PRESET=1")
+add_executable(ct-app main.c)
+target_link_libraries(ct-app PRIVATE core)
+ct_release_guard(ct-app)'
+
+expect source_definition refused "COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
+add_library(core STATIC lib.c)
+set_source_files_properties(lib.c TARGET_DIRECTORY core PROPERTIES COMPILE_DEFINITIONS CT_TEST_SEAMS=1)
+add_executable(ct-app main.c)
+target_link_libraries(ct-app PRIVATE core)
+ct_release_guard(ct-app)'
+
+expect source_option refused "COMPILE_OPTIONS) carries the test-only switch '-DCT_BRIDGE_TC_X=1'" '
+add_executable(ct-app main.c)
+set_source_files_properties(main.c PROPERTIES COMPILE_OPTIONS -DCT_BRIDGE_TC_X=1)
+ct_release_guard(ct-app)'
+
+expect target_objects refused "objs_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
+add_library(objs_seamed OBJECT lib.c)
+target_compile_definitions(objs_seamed PRIVATE CT_TEST_SEAMS=1)
+add_executable(ct-app main.c $<TARGET_OBJECTS:objs_seamed>)
+ct_release_guard(ct-app)'
+
+expect cxx_flags refused "CMAKE_C_FLAGS) carries the test-only switch ' -DCT_TEST_SEAMS=1'" '
+string(APPEND CMAKE_C_FLAGS " -DCT_TEST_SEAMS=1")
+add_executable(ct-app main.c)
+ct_release_guard(ct-app)'
+
+expect config_flags refused "CMAKE_C_FLAGS_MINSIZEREL) carries the test-only switch '" '
+string(APPEND CMAKE_C_FLAGS_MINSIZEREL " -DCT_TEST_SEAMS=1")
+add_executable(ct-app main.c)
+ct_release_guard(ct-app)'
+
+expect late_link refused "core_seamed (COMPILE_DEFINITIONS) carries the test-only switch 'CT_TEST_SEAMS=1'" '
+add_library(core_seamed STATIC lib.c)
+target_compile_definitions(core_seamed PRIVATE CT_TEST_SEAMS=1)
+add_executable(ct-app main.c)
+ct_release_guard(ct-app)
+target_link_libraries(ct-app PRIVATE core_seamed)'
 
 echo
 if [ "$FAILED" -eq 0 ]; then
