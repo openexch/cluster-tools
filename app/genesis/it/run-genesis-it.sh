@@ -153,7 +153,7 @@ start_me() {
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
         SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
         CLUSTER_PORT_BASE=$ME_BASE \
-        BASE_DIR="$D/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) MATCH_ENGINE_FROM_CONFIG=true \
+        BASE_DIR="$D/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
         java "${JAVA_OPTS[@]}" -Xmx768m $(engine_dir_opt me "$i") -jar "$ME_JAR" >> "$D/me$i.log" 2>&1 &
     PID[me$i]=$!
 }
