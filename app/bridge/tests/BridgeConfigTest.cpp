@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <vector>
 #include <string>
 
 #include "BridgeConfig.h"
 #include "common/RetiredSettings.h"
+#include "common/StrictEnvironment.h"
 
 using namespace cluster_tools::app::bridge;
 
@@ -448,4 +450,44 @@ TEST_CASE("BridgeConfigTest.idleModeIsStrict")
         CHECK(r.errors.size() == 1);
         CHECK(mentions(r, "BRIDGE_IDLE_MODE must be exactly busy_spin, backoff or sleep"));
     }
+}
+
+TEST_CASE("BridgeConfigTest.unknownBridgeVariablesAreRefusedNamed")
+{
+    // every BRIDGE_* name the parser looks up is on the strict list (so a real setting is never refused) ...
+    std::set<std::string> asked;
+    for (const Env &env : { external(), embedded() })
+    {
+        parseBridgeConfig(
+            [&](const char *name) -> const char * {
+                asked.insert(name);
+                const auto it = env.find(name);
+                return it == env.end() ? nullptr : it->second.c_str();
+            },
+            fakeProbe());
+    }
+    const std::vector<std::string> &keys = configKeys();
+    for (const std::string &name : asked)
+    {
+        if (0 == name.compare(0, 7, "BRIDGE_") && !cluster_tools::app::common::isRetiredSetting(name))
+        {
+            CAPTURE(name);
+            CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
+        }
+    }
+    // ... a valid environment has nothing to refuse; other prefixes are not the bridge's; a retired name keeps its own
+    // refusal (naming the replacement) and is not reported twice ...
+    std::vector<std::string> names;
+    for (const auto &kv : embedded())
+    {
+        names.push_back(kv.first);
+    }
+    names.push_back("FWD_TYPO");
+    names.push_back("BRIDGE_AE_PORT_BASE");
+    CHECK(unknownBridgeSettings(names).empty());
+    // ... and a typo is refused by name
+    names.push_back("BRIDGE_JOURNAL_STREM");
+    const std::vector<std::string> refused = unknownBridgeSettings(names);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused[0].find("BRIDGE_JOURNAL_STREM is not a ct-bridge setting") != std::string::npos);
 }

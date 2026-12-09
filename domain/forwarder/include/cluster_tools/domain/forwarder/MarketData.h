@@ -30,23 +30,24 @@ inline constexpr std::uint8_t BOOK_UPDATE_UPDATE = 1;
 inline constexpr std::uint8_t BOOK_UPDATE_DELETE = 2;
 inline constexpr std::uint8_t BOOK_UPDATE_MAX = 2;   // a raw updateType above this is malformed
 
-// Smallest acceptable stated sizes (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated codecs).
+// The exact stated sizes of order schema v13 (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated
+// codecs): a frame stating any other root or entry block is malformed, larger ones included (no extension skipping).
 // Order schema v13 ends both book roots with clusterTimeUs (int64): 36 -> 44 and 44 -> 52.
-inline constexpr std::uint16_t SNAPSHOT_BLOCK_MIN = 44;
-inline constexpr std::uint16_t DELTA_BLOCK_MIN = 52;
-inline constexpr std::uint16_t TRADE_BLOCK_MIN = 12;
-inline constexpr std::uint16_t SNAPSHOT_ENTRY_MIN = 20;
-inline constexpr std::uint16_t DELTA_ENTRY_MIN = 22;
-inline constexpr std::uint16_t TRADE_ENTRY_MIN = 89;
+inline constexpr std::uint16_t SNAPSHOT_BLOCK_LENGTH = 44;
+inline constexpr std::uint16_t DELTA_BLOCK_LENGTH = 52;
+inline constexpr std::uint16_t TRADE_BATCH_BLOCK_LENGTH = 12;
+inline constexpr std::uint16_t SNAPSHOT_ENTRY_LENGTH = 20;
+inline constexpr std::uint16_t DELTA_ENTRY_LENGTH = 22;
+inline constexpr std::uint16_t TRADE_BATCH_ENTRY_LENGTH = 89;
 
 enum class Malformed : std::uint8_t
 {
     NONE = 0,
     TEMPLATE,      // the frame is not the template the decoder was asked for
-    HEADER_BLOCK,  // header blockLength below the template's
-    GROUP_BLOCK,   // a group header blockLength below the entry size
+    HEADER_BLOCK,  // header blockLength other than the template's
+    GROUP_BLOCK,   // a group header blockLength other than the entry size
     COUNT,         // a group count above 20 (22), 80 (25)
-    LENGTH,        // the frame is shorter than header + block + groups
+    LENGTH,        // the frame is shorter than header + block + groups, or carries bytes after the last group
     VERSION,       // bookVersion / fromVersion rules
     ENUM,          // raw side above 1, raw updateType above 2
     VALUE          // price / qty / count / tradeId out of range

@@ -37,9 +37,9 @@ inline BookFrame snapshot(std::int32_t market, std::int64_t version, std::initia
     f.lengthOk = true;
     f.marketId = market;
     f.bookVersion = version;
-    f.headerBlockLength = SNAPSHOT_BLOCK_MIN;
-    f.groupBlockLength[0] = SNAPSHOT_ENTRY_MIN;
-    f.groupBlockLength[1] = SNAPSHOT_ENTRY_MIN;
+    f.headerBlockLength = SNAPSHOT_BLOCK_LENGTH;
+    f.groupBlockLength[0] = SNAPSHOT_ENTRY_LENGTH;
+    f.groupBlockLength[1] = SNAPSHOT_ENTRY_LENGTH;
     for (const Lv &l : bids)
     {
         f.bids[f.nBids++] = BookLevel{ l.price, l.qty, l.count };
@@ -62,8 +62,8 @@ inline BookFrame delta(std::int32_t market, std::int64_t from, std::int64_t to, 
     f.marketId = market;
     f.bookVersion = to;
     f.fromVersion = from;
-    f.headerBlockLength = DELTA_BLOCK_MIN;
-    f.groupBlockLength[0] = DELTA_ENTRY_MIN;
+    f.headerBlockLength = DELTA_BLOCK_LENGTH;
+    f.groupBlockLength[0] = DELTA_ENTRY_LENGTH;
     for (const Ch &c : changes)
     {
         BookChange &out = f.changes[f.nChanges++];
@@ -92,8 +92,8 @@ inline TradeFrame trades(std::int32_t market, std::int64_t maxTradeId, std::int6
     t.marketReadable = true;
     t.lengthOk = true;
     t.marketId = market;
-    t.headerBlockLength = TRADE_BLOCK_MIN;
-    t.entryBlockLength = TRADE_ENTRY_MIN;
+    t.headerBlockLength = TRADE_BATCH_BLOCK_LENGTH;
+    t.entryBlockLength = TRADE_BATCH_ENTRY_LENGTH;
     t.statedCount = count;
     t.maxTradeId = maxTradeId;
     t.priceAtMax = price;

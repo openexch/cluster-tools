@@ -196,6 +196,19 @@ add_subdirectory(app/genesis) # ct_genesis_pure everywhere; the runner WITH_CODE
 # The installed package another repository links (cmake/Package.cmake): the client library and the runtime, by
 # component; and the session stub, a test-only program on the exported client (never installed or published).
 include(cmake/Package.cmake)
+# The test-only switches (CT_TEST_SEAMS, CT_*_NC_*, CT_*_TC_*) never reach a release target: the published binaries,
+# the production tools and every installed package library, with everything they link (cmake/ReleaseGuard.cmake).
+include(cmake/ReleaseGuard.cmake)
+ct_release_guard(ct-forwarder ct-bridge ct-genesis ct-journal-tail ${CT_PACKAGE_TARGETS})
+if(BUILD_TESTING)
+    add_test(NAME release_guard.refuses
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-release-guard.sh" "${CMAKE_COMMAND}")
+    if(TARGET ct-forwarder AND TARGET ct-bridge AND TARGET ct-genesis)
+        add_test(NAME app.strict_start
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-strict-start.sh"
+                "$<TARGET_FILE:ct-forwarder>" "$<TARGET_FILE:ct-bridge>" "$<TARGET_FILE:ct-genesis>")
+    endif()
+endif()
 if(WITH_AERON AND CT_BUILD_MEDIA_DRIVER AND BUILD_TESTING)
     add_subdirectory(tests/aeron-driver) # The Aeron C media driver as built here: aeron_driver.elicit_setup_retry
 endif()

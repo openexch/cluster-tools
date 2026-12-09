@@ -33,7 +33,7 @@ ForwarderAgentTest.storageStarvedIngressExits70|STORAGE_STARVED_EXIT_OFF|a publi
 # library this binary links)
 ForwarderAgentTest.noTickBeforeTheMeEpochIsBound|AGENT_TICK_GATE|ticks offered without the gate: a tick with meEpoch 0 before the bind|CHECK( tickOffers == 0 )
 ForwarderAgentTest.aBurstInOnePollIsDecidedAfterThePoll|AGENT_TICK_AFTER_POLL|the emitter decides inside the ME poll callback: the burst's first (old) state leads and the newest is coalesced away|CHECK( firstTick.bid == burstNewestBid )
-ForwarderAgentTest.knownMeTemplatesAreNotUnknown|AGENT_KNOWN_TEMPLATES|23 / 24 / 27 counted as unknown ME templates|CHECK( unknownMe == 1 )
+ForwarderAgentTest.knownMeTemplatesAreNotUnknown|AGENT_KNOWN_TEMPLATES|23 / 24 / 27 treated as unknown ME templates (halt)|CHECK( unknownMe == 0 )
 ForwarderAgentTest.bookStaleClearsTicksReadyNotDispatchReady|AGENT_BOOK_STALE|no BOOK_STALE condition: a stuck emitter or a dead resnapshot rhythm reads ticks-ready|CHECK( snap.ticksReady == 0 )
 ForwarderAgentTest.unversionedMarketsStayEmptyAndTicksReady|STITCH_UNVERSIONED_EMPTY|a version-0 empty snapshot is malformed: never-versioned markets turn BROKEN and clear tick readiness (rule U)|CHECK( snap.ticksReady == 1 )
 ForwarderAgentTest.resyncRequestPrecedesTicksOnTheCorePublication|AGENT_TICK_BEFORE_REQUEST|step 5a before step 5: the ticks take the core publication ahead of the 65|CHECK( r.coreOffers(65).size() == 1 )

@@ -80,6 +80,10 @@ const std::vector<std::string> &configKeys();
 
 ConfigResult parseBridgeConfig(const EnvGetter &getenv, const DirProbe &probe = systemDirProbe());
 
+// Strict environment: one refusal line per BRIDGE_* variable of `environmentNames` that is not a configKeys() entry
+// (common/StrictEnvironment.h). main refuses the start (exit 78) on any.
+std::vector<std::string> unknownBridgeSettings(const std::vector<std::string> &environmentNames);
+
 // The bridge-duty thread's idle policy for the configured mode (backoff = runtime::BRIDGE_IDLE).
 runtime::IdlePolicy bridgeIdlePolicy(const BridgeConfig &config) noexcept;
 

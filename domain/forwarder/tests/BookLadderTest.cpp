@@ -601,11 +601,17 @@ TEST_CASE("BookLadderTest.groupBlockLengthBelowEntryIsMalformed")
     f25.groupBlockLength[0] = 21;
     CHECK(d.apply(f25, 1) == LadderOutcome::BROKE);
     CHECK(d.breakCause() == BreakCause::MALFORMED);
-    // a LARGER stated group block is the SBE extension rule: the codec skipped it, the ladder accepts the frame
+    // a LARGER stated group block is malformed too: exact, no SBE extension skipping
     BookLadder x = okLadder(100);
     BookFrame big = delta(1, 100, 101, { bidUpd(100, 1) });
-    big.groupBlockLength[0] = 30;
-    CHECK(x.apply(big, 1) == LadderOutcome::DELTA_APPLIED);
+    big.groupBlockLength[0] = 23;
+    CHECK(x.apply(big, 1) == LadderOutcome::BROKE);
+    CHECK(x.breakCause() == BreakCause::MALFORMED);
+    // and a larger root block
+    BookLadder y = okLadder(100);
+    BookFrame wideRoot = delta(1, 100, 101, { bidUpd(100, 1) });
+    wideRoot.headerBlockLength = DELTA_BLOCK_LENGTH + 1;
+    CHECK(y.apply(wideRoot, 1) == LadderOutcome::BROKE);
 }
 
 TEST_CASE("BookLadderTest.foreignMarketIsCountedNotMalformed")
@@ -659,9 +665,15 @@ TEST_CASE("BookLadderTest.tradeBatchMalformedRules")
     CHECK(st.counters().tradeMalformed[0] == 5);
     CHECK(st.counters().tradeBatches[0] == 0);
     CHECK(st.ladder(1).state() == LadderState::EMPTY); // the ladder is unchanged by a trade frame
-    // a well-formed batch moves the mark; a LARGER entry block is the extension rule
+    // a LARGER entry or root block is malformed too (exact); a well-formed batch moves the mark
+    TradeFrame wide = trades(1, 5, 100);
+    wide.entryBlockLength = TRADE_BATCH_ENTRY_LENGTH + 1;
+    CHECK(st.onTradeFrame(wide) == 0);
+    TradeFrame wideRoot = trades(1, 5, 100);
+    wideRoot.headerBlockLength = TRADE_BATCH_BLOCK_LENGTH + 1;
+    CHECK(st.onTradeFrame(wideRoot) == 0);
+    CHECK(st.counters().tradeMalformed[0] == 7);
     TradeFrame ok = trades(1, 5, 100);
-    ok.entryBlockLength = 120;
     CHECK(st.onTradeFrame(ok) == 1);
     CHECK(m.tradeId() == 5);
     CHECK(m.price() == 100);

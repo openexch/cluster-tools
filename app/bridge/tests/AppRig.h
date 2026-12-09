@@ -34,6 +34,7 @@
 #include "BridgeMetricsRender.h"
 
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
@@ -61,6 +62,15 @@ inline const std::string CORE_ENDPOINTS = "0=10.0.0.1:19302,1=10.0.0.2:19402,2=1
 inline Bytes moneyFrame(std::size_t capacity)
 {
     return Bytes(capacity, 0);
+}
+
+// a BalanceUpdate 12 at its exact shape (all zero): a broadcast the bridge knows and ignores
+inline Bytes balanceUpdateFrame()
+{
+    Bytes b = moneyFrame(8 + money::BalanceUpdate::sbeBlockLength());
+    money::BalanceUpdate e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size());
+    return b;
 }
 
 inline Bytes reportFrame(const FeedPositionReport &r)

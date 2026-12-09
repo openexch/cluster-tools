@@ -13,6 +13,7 @@
 
 #include "cluster_tools/runtime/DriverTimeout.h"
 #include "common/RetiredSettings.h"
+#include "common/StrictEnvironment.h"
 
 #include "AppSeams.h"
 
@@ -57,6 +58,11 @@ const std::vector<std::string> &configKeys()
         "BRIDGE_HALT_ON_GAP",
     };
     return keys;
+}
+
+std::vector<std::string> unknownBridgeSettings(const std::vector<std::string> &environmentNames)
+{
+    return common::unknownSettingRefusals(environmentNames, { "BRIDGE_" }, configKeys(), "ct-bridge");
 }
 
 DirProbe systemDirProbe()

@@ -10,6 +10,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "ForwarderConfig.h"
 #include "common/RetiredSettings.h"
@@ -507,4 +509,51 @@ TEST_CASE("ForwarderConfigTest.idleModeIsStrict")
     const ConfigResult r = parse(env);
     CHECK_FALSE(r.ok());
     CHECK(mentions(r, "FORWARDER_IDLE_MODE is not a ct-forwarder setting: the idle mode is FWD_IDLE_MODE"));
+}
+
+TEST_CASE("ForwarderConfigTest.unknownFwdVariablesAreRefusedNamed")
+{
+    // every FWD_* name the parser looks up is on the strict list (so a real setting is never refused) ...
+    std::set<std::string> asked;
+    for (const char *mode : { "external", "embedded" })
+    {
+        auto env = validEnv();
+        env["FWD_DRIVER_MODE"] = mode;
+        parseForwarderConfig(
+            [&](const char *name) -> const char * {
+                asked.insert(name);
+                const auto it = env.find(name);
+                return it == env.end() ? nullptr : it->second.c_str();
+            },
+            fakeDirs());
+    }
+    const std::vector<std::string> &keys = forwarderConfigKeys();
+    for (const std::string &name : asked)
+    {
+        if (0 == name.compare(0, 4, "FWD_"))
+        {
+            CAPTURE(name);
+            CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
+        }
+    }
+    // ... a valid environment has nothing to refuse, other prefixes are not the forwarder's ...
+    std::vector<std::string> names;
+    for (const auto &kv : validEnv())
+    {
+        names.push_back(kv.first);
+    }
+    names.push_back("BRIDGE_TYPO");
+    names.push_back("PATH");
+    CHECK(unknownForwarderSettings(names).empty());
+    // ... and a typo is refused by name, once, sorted; a test build's own key passes only when it says so
+    names.push_back("FWD_IDLE_MOD");
+    names.push_back("FWD_CAPTURE_DIR");
+    names.push_back("FWD_IDLE_MOD");
+    const std::vector<std::string> refused = unknownForwarderSettings(names);
+    REQUIRE(refused.size() == 2);
+    CHECK(refused[0].find("FWD_CAPTURE_DIR is not a ct-forwarder setting") != std::string::npos);
+    CHECK(refused[1].find("FWD_IDLE_MOD is not a ct-forwarder setting") != std::string::npos);
+    const std::vector<std::string> capture = unknownForwarderSettings(names, { "FWD_CAPTURE_DIR" });
+    REQUIRE(capture.size() == 1);
+    CHECK(capture[0].find("FWD_IDLE_MOD") != std::string::npos);
 }

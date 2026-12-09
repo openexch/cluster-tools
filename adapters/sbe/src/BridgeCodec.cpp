@@ -1,4 +1,5 @@
 #include "cluster_tools/adapters/sbe/BridgeCodec.h"
+#include "cluster_tools/adapters/sbe/ExactShape.h"
 #include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 
 #include "cluster_tools/archive/FramePeek.h"
@@ -13,6 +14,9 @@
 #include "com_match_infrastructure_mejournal_generated/Terminal.h"
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
+#include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
 #include "com_openexchange_core_infrastructure_generated/FeedHalt.h"
 #include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
 #include "com_openexchange_core_infrastructure_generated/MeCommandOutcome.h"
@@ -24,8 +28,10 @@
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/QueryFeedPosition.h"
+#include "com_openexchange_core_infrastructure_generated/SettleFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettleRejected.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 
 namespace cluster_tools { namespace sbe_adapter { namespace bridge_codec {
 
@@ -468,6 +474,39 @@ std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *o
     return MESSAGE_HEADER_LENGTH + e.encodedLength();
 }
 
+namespace {
+
+// IGNORED_EGRESS_TEMPLATES, same order: the exact shapes of money schema v12
+constexpr ExactLayout IGNORED_EGRESS[] = {
+    { 12, money::BalanceUpdate::sbeBlockLength(), 0, { 0, 0 } },
+    { 22, money::BalanceUpdateBatch::sbeBlockLength(), 1, { money::BalanceUpdateBatch::Updates::sbeBlockLength(), 0 } },
+    { 21, money::SettleFault::sbeBlockLength(), 0, { 0, 0 } },
+    { 24, money::SettlementAppliedBatch::sbeBlockLength(), 1,
+        { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 } },
+    { 109, money::AdmissionState::sbeBlockLength(), 0, { 0, 0 } },
+};
+static_assert(sizeof(IGNORED_EGRESS) / sizeof(IGNORED_EGRESS[0]) ==
+    sizeof(IGNORED_EGRESS_TEMPLATES) / sizeof(IGNORED_EGRESS_TEMPLATES[0]));
+static_assert(money::BalanceUpdate::sbeTemplateId() == 12 && money::BalanceUpdateBatch::sbeTemplateId() == 22 &&
+    money::SettleFault::sbeTemplateId() == 21 && money::SettlementAppliedBatch::sbeTemplateId() == 24 &&
+    money::AdmissionState::sbeTemplateId() == 109);
+static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4 &&
+    money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
+
+const ExactLayout *ignoredLayout(std::uint16_t templateId) noexcept
+{
+    for (std::size_t i = 0; i < sizeof(IGNORED_EGRESS) / sizeof(IGNORED_EGRESS[0]); ++i)
+    {
+        if (IGNORED_EGRESS[i].templateId == templateId && IGNORED_EGRESS_TEMPLATES[i] == templateId)
+        {
+            return &IGNORED_EGRESS[i];
+        }
+    }
+    return nullptr;
+}
+
+}
+
 EgressKind BridgeCodec::decodeEgress(const std::uint8_t *frame, std::size_t length, EgressEvent &out) noexcept
 {
     out = EgressEvent{};
@@ -481,10 +520,24 @@ EgressKind BridgeCodec::decodeEgress(const std::uint8_t *frame, std::size_t leng
     const std::uint16_t schemaId = le16(frame + 4);
     const std::uint16_t version = le16(frame + 6);
     out.templateId = templateId;
-    if (MONEY_SCHEMA_ID != schemaId || (bridge::T_FEED_POSITION_REPORT != templateId &&
-                                        bridge::T_ADMIN_ACK != templateId && bridge::T_SETTLE_REJECTED != templateId))
+    if (MONEY_SCHEMA_ID != schemaId)
     {
-        out.kind = EgressKind::IGNORED;
+        out.kind = EgressKind::UNKNOWN;
+        return out.kind;
+    }
+    if (bridge::T_FEED_POSITION_REPORT != templateId && bridge::T_ADMIN_ACK != templateId &&
+        bridge::T_SETTLE_REJECTED != templateId)
+    {
+        const ExactLayout *ignored = ignoredLayout(templateId);
+        if (nullptr == ignored)
+        {
+            out.kind = EgressKind::UNKNOWN; // read by no one here and not known-ignored (13 / 101 are the app's reads)
+        }
+        else
+        {
+            out.kind = MONEY_VERSION == version && exactShape(frame, length, *ignored) ? EgressKind::IGNORED :
+                EgressKind::MALFORMED;
+        }
         return out.kind;
     }
     const bool versionOk = disabled(Rule::EGRESS_VERSION_FLOOR) ? version >= 6 : MONEY_VERSION == version;
@@ -495,9 +548,12 @@ EgressKind BridgeCodec::decodeEgress(const std::uint8_t *frame, std::size_t leng
         case bridge::T_ADMIN_ACK: need = money::AdminAck::sbeBlockLength(); break;
         default: need = money::SettleRejected::sbeBlockLength(); break;
     }
-    // RED shape EGRESS_VERSION_FLOOR: an older block is read as far as it goes (the v7 tail then reads zeros)
-    const bool blockOk = disabled(Rule::EGRESS_VERSION_FLOOR) ? block >= 8 : block >= need;
-    if (!versionOk || !blockOk || length < MESSAGE_HEADER_LENGTH + block)
+    // Exact: the schema's block and nothing after it. RED shape EGRESS_VERSION_FLOOR: an older block is read as far as
+    // it goes (the v7 tail then reads zeros)
+    const bool seam = disabled(Rule::EGRESS_VERSION_FLOOR);
+    const bool blockOk = seam ? block >= 8 : block == need;
+    const bool lengthOk = seam ? length >= MESSAGE_HEADER_LENGTH + block : length == MESSAGE_HEADER_LENGTH + block;
+    if (!versionOk || !blockOk || !lengthOk)
     {
         out.kind = EgressKind::MALFORMED;
         return out.kind;
@@ -582,8 +638,11 @@ bool moneyHeaderIs(const std::uint8_t *frame, std::size_t length, std::uint16_t 
     {
         return false;
     }
-    const bool versionOk = disabled(Rule::EGRESS_VERSION_FLOOR) ? version >= 6 : MONEY_VERSION == version;
-    return versionOk && block >= need && length >= MESSAGE_HEADER_LENGTH + block;
+    if (disabled(Rule::EGRESS_VERSION_FLOOR))
+    {
+        return version >= 6 && block >= need && length >= MESSAGE_HEADER_LENGTH + block; // RED shape
+    }
+    return MONEY_VERSION == version && block == need && length == MESSAGE_HEADER_LENGTH + block; // exact
 }
 
 std::int64_t rd64(const std::uint8_t *p) noexcept
@@ -636,7 +695,7 @@ std::size_t BridgeCodec::visitTrades(const std::uint8_t *frame, std::size_t leng
     const std::uint16_t templateId = le16(frame + 2);
     if (bridge::T_ME_JOURNAL_TRADE == templateId)
     {
-        if (length < MESSAGE_HEADER_LENGTH + BLOCK)
+        if (BLOCK != le16(frame) || length != MESSAGE_HEADER_LENGTH + BLOCK)
         {
             return 0;
         }
@@ -644,14 +703,15 @@ std::size_t BridgeCodec::visitTrades(const std::uint8_t *frame, std::size_t leng
         visitor(context, rd64(b + ID), rd64(b + TS));
         return 1;
     }
-    if (bridge::T_ME_JOURNAL_TRADE_BATCH != templateId || length < MESSAGE_HEADER_LENGTH + 4)
+    if (bridge::T_ME_JOURNAL_TRADE_BATCH != templateId || length < MESSAGE_HEADER_LENGTH + 4 ||
+        money::MeJournalTradeBatch::sbeBlockLength() != le16(frame))
     {
         return 0;
     }
-    const std::uint8_t *g = frame + MESSAGE_HEADER_LENGTH + le16(frame); // the root block is 0
+    const std::uint8_t *g = frame + MESSAGE_HEADER_LENGTH; // the root block is exactly 0
     const std::uint16_t entryBlock = le16(g);
     const std::uint16_t n = le16(g + 2);
-    if (entryBlock < BLOCK || g + 4 + static_cast<std::size_t>(entryBlock) * n > frame + length)
+    if (entryBlock != BLOCK || g + 4 + static_cast<std::size_t>(entryBlock) * n != frame + length)
     {
         return 0;
     }

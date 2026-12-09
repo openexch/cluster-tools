@@ -105,6 +105,12 @@ struct SettingsResult
 using EnvGetter = std::function<const char *(const char *)>;
 
 // requireTool: the verb sends deposits (fund), so the TOOL credential is required.
+// Every GENESIS_* variable the tool reads (the strict-environment list).
+const std::vector<std::string> &genesisSettingKeys();
+// Strict environment: one refusal line per GENESIS_* variable of `environmentNames` that is not a genesisSettingKeys()
+// entry (common/StrictEnvironment.h). main refuses (exit 78) on any.
+std::vector<std::string> unknownGenesisSettings(const std::vector<std::string> &environmentNames);
+
 SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool,
     const runtime::DirProbe &probe = runtime::systemDirProbe());
 

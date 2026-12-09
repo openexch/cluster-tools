@@ -697,16 +697,64 @@ TEST_CASE("BridgeAgentTest.egressDispatchOrder")
     r.inject(settlementAppliedFrame(99), r.term);        // 13: the ack map (unknown trade)
     r.inject(orderRejectFrame(1, 9), r.term);            // an OrderReject naming a money command: ignored
     r.inject(orderRejectFrame(61, 18), r.term);          // naming a feed template, another reason: counted
-    Bytes other = adminAckFrame(1, 66, 0);
-    other[2] = 102; // OrderEvent 102 (any template the bridge does not consume)
-    r.inject(other, r.term);
+    r.inject(balanceUpdateFrame(), r.term);              // 12 at its exact shape: a pre-mask broadcast, known-ignored
     r.step();
     CHECK(r.agent->registrar().counters().acksIgnored == ignoredAcks + 1);
     CHECK(r.agent->ackMap().unknown() == 1);
     CHECK(r.agent->counters().egressIgnored[101] == 1);
     CHECK(r.agent->counters().orderReject[18] == 1);
-    CHECK(r.agent->counters().egressIgnored[102] == 1);
+    CHECK(r.agent->counters().egressIgnored[12] == 1);
     CHECK_FALSE(r.agent->stopped());
+}
+
+namespace {
+
+void requireUnknownFrameHalt(AppRig &r, const char *needle)
+{
+    REQUIRE(r.runUntil([&] { return r.agent->stopped(); }));
+    CHECK(r.agent->stopReason().exitCode == 78);
+    CHECK(std::string(r.agent->stopReason().code) == "F11_UNKNOWN_FRAME");
+    const std::string detail = r.agent->stopReason().detail;
+    CAPTURE(detail);
+    CHECK(detail.find(needle) != std::string::npos);
+    CHECK(detail.find("core egress frame #") != std::string::npos);
+    CHECK(detail.find("of session ") != std::string::npos);
+    CHECK(detail.find("(term ") != std::string::npos);
+    CHECK(detail.find("cluster time ") != std::string::npos);
+}
+
+}
+
+TEST_CASE("BridgeAgentTest.anUnknownEgressFrameHaltsNamingIt")
+{
+    // a template the bridge neither reads nor ignores, another schema, a payload shorter than a header,
+    // and a known-ignored template off its exact shape: each halts F11 (exit 78), never counted and dropped
+    Bytes unknown = adminAckFrame(1, 66, 0);
+    unknown[2] = 102; // OrderEvent 102
+    Bytes foreign = adminAckFrame(1, 66, 0);
+    foreign[4] = 7;   // schema 7
+    Bytes trailing = balanceUpdateFrame();
+    trailing.push_back(0);
+    const struct
+    {
+        Bytes frame;
+        const char *needle;
+    } cases[] = {
+        { unknown, "template 102" },
+        { foreign, "schema 7" },
+        { Bytes{ 1, 2, 3 }, "shorter than a message header" },
+        { trailing, "shape is not the schema's" },
+    };
+    for (const auto &c : cases)
+    {
+        CAPTURE(c.needle);
+        AppRig r(1);
+        r.journal(0, 1, 5);
+        r.bringUp();
+        REQUIRE(r.runUntil([&] { return r.core.cursor == 5; }));
+        r.inject(c.frame, r.term);
+        requireUnknownFrameHalt(r, c.needle);
+    }
 }
 
 TEST_CASE("BridgeAgentTest.readyBitsEachFail")

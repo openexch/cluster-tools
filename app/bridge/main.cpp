@@ -10,13 +10,16 @@
 // Exit codes: 0 stopped (SIGTERM/SIGINT); 70 EX_SOFTWARE process health (an Aeron fatal from the conductor
 // thread incl. a dead or stale driver in either mode, the duty watchdog, the conductor heartbeat check, an escaped
 // exception, the stop join bound, a domain fatal, an INVALID reject of our own 7 / 66); 75 EX_TEMPFAIL an inferred
-// registration refusal; 78 EX_CONFIG configuration or an observed refusal (the unit sets RestartPreventExitStatus=78).
+// registration refusal; 78 EX_CONFIG configuration (a BRIDGE_* variable it does not read included) or an observed
+// refusal (the unit sets RestartPreventExitStatus=78), a core egress frame it cannot place exactly (F11_UNKNOWN_FRAME)
+// among them; 64 EX_USAGE any command-line argument (every setting is an environment variable; the binary takes none).
 //
 // Test builds only (never published, publish.yml refuses them): CT_BRIDGE_NC_PRESET names the seams the
 // ct_bridge_nc_* / ct_bridge_negctl binaries switch off; CT_BRIDGE_TC_DRIVERSTALL (embedded driver on a manual duty
 // cycle that SIGUSR2 stops) and CT_BRIDGE_TC_CONDUCTORSTALL (SIGUSR2 parks the client conductor) are the (b) / (d)
 // test-corruption builds.
 #include <signal.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cinttypes>
@@ -27,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <Aeron.h>
 
@@ -47,6 +51,7 @@
 #include "AppSeams.h"
 #include "BridgeAgent.h"
 #include "BridgeConfig.h"
+#include "common/StrictEnvironment.h"
 #include "BridgeDuty.h"
 #include "EmbeddedDriver.h"
 #include "ObserverTap.h"
@@ -127,9 +132,15 @@ int run()
 
     // 3.3 step 2: the strict configuration, before any Aeron object (a 78 after connectAeron would become a 70)
     const br::ConfigResult config = br::parseBridgeConfig([](const char *name) { return std::getenv(name); });
-    if (!config.ok())
+    const std::vector<std::string> unknownSettings =
+        br::unknownBridgeSettings(cluster_tools::app::common::environmentNames(environ));
+    if (!config.ok() || !unknownSettings.empty())
     {
         for (const std::string &error : config.errors)
+        {
+            std::fprintf(stderr, "ct-bridge config: %s\n", error.c_str());
+        }
+        for (const std::string &error : unknownSettings)
         {
             std::fprintf(stderr, "ct-bridge config: %s\n", error.c_str());
         }
@@ -323,9 +334,15 @@ int run()
 
 }
 
-int main()
+int main(int argc, char **argv)
 {
     std::set_terminate(&onTerminate); // first: nothing ends the process with SIGABRT (3.1)
+    if (argc > 1)
+    {
+        std::fprintf(stderr, "ct-bridge: takes no command-line arguments, got '%s' (every setting is an environment "
+            "variable; exit 64)\n", argv[1]);
+        return 64;
+    }
     try
     {
         return run();

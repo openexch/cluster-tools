@@ -64,8 +64,9 @@ struct ForwarderCounters
     std::uint64_t coreFutureTerm = 0;
     std::uint64_t coreMalformed = 0;
     std::uint64_t dispatchSeqBelowOne = 0; // 104/105 frames refused for an entry with dispatchSeq < 1
-    std::uint64_t unknownTemplate[2][TEMPLATE_BUCKETS] = {};
+    std::uint64_t unknownTemplate[2][TEMPLATE_BUCKETS] = {}; // the frame that halted the agent (F11_UNKNOWN_FRAME), or a 101 naming another request
     std::uint64_t coreControlFrames = 0; // OrderFault / ConfigApplied on CH_CONTROL: counted, dropped
+    std::uint64_t coreKnownIgnored = 0;  // 12 / 22 / 13 / 24 / 21 before the channel mask applies, an AdminAck not ours
 
     std::uint64_t connectClusterErrors[2] = {};
     std::uint64_t meEpochReconnects = 0;

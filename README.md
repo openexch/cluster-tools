@@ -176,13 +176,36 @@ printf 'await registered 10000\nthrottle 500 1\nsleep 60000\nstatus\nquit\n' | \
 ## Binaries
 
 Both processes take their whole configuration from the environment. Every key is required and has no
-default: a missing or malformed key exits 78 with every problem listed. Both offer GET `/health`, `/ready`
+default: a missing or malformed key exits 78 with every problem listed. The environment is strict: a variable
+under the process's own prefix (`FWD_`, `BRIDGE_`; `GENESIS_` for ct-genesis) that the binary does not read, a
+typo or a setting of another build, also exits 78, naming the variable. Neither takes a command-line argument:
+any argument exits 64. Both offer GET `/health`, `/ready`
 (503 names each failing condition) and `/metrics` (Prometheus); alert rules are in `app/forwarder/alerts.yml`
 and `app/bridge/alerts.yml`.
 
 Exit codes, both processes: 0 on SIGTERM/SIGINT; 70 process health (dead or stale media driver, wedged
 client conductor, duty watchdog, escaped exception, storage starvation for 30 s); 75 a restartable refusal;
-78 configuration or an observed refusal. Run them with `RestartPreventExitStatus=78` and `RestartSec >= 2s`.
+78 configuration or an observed refusal; 64 a command-line argument. Run them with `RestartPreventExitStatus=78` and
+`RestartSec >= 2s`.
+
+Egress is read exactly. A frame of a template the process acts on must carry the schema's version, the schema's
+block length for that version, the schema's entry block in each group and nothing after its last group; anything
+else is malformed and is never read (a dispatch or admission frame starts a resync, a book frame breaks the
+ladder). A frame of another schema, or of a template the process neither reads nor lists as known, stops the
+process with exit 78 and `F11_UNKNOWN_FRAME`. The line names the egress, the frame's ordinal on it, the session,
+the leadership term and the cluster timestamp, and the frame's schema, template, version, block and length
+(egress frames carry no log position). The templates each process receives but does not act on are listed by
+id and checked to their exact shape too; one off its shape also stops with F11:
+
+| Process | Egress | Known and not acted on |
+|---|---|---|
+| ct-forwarder | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch`, 13 `SettlementApplied`, 24 `SettlementAppliedBatch`, 21 `SettleFault` (sent before the session's class mask applies), 112 `ConfigApplied`, 113 `OrderFault` (CONTROL), 110 `AdminAck` the registration did not take |
+| ct-forwarder | ME | 23 `TradesBatch`, 24 `OrderStatusBatch`, 27 `OpenOrdersSnapshot` |
+| ct-bridge | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch` (before the class mask applies), 21 `SettleFault`, 24 `SettlementAppliedBatch` (SETTLEMENTS), 109 `AdmissionState` (the reply to its registration) |
+
+A release build never carries a test seam: configure refuses (`cmake/ReleaseGuard.cmake`) when a shipped binary
+or an installed library links anything compiled with `CT_TEST_SEAMS` or a negative-control or test-corruption
+preset.
 
 Driver modes: `external` uses the host `aeronmd` (production); `embedded` starts a driver in the process
 (dev and demo only).
@@ -341,7 +364,7 @@ of the ingress lists), `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIA
 required); waits with defaults: `GENESIS_CONNECT_TIMEOUT_MS` 60000, `GENESIS_REPLY_TIMEOUT_MS` 30000,
 `GENESIS_ME_EPOCH_TIMEOUT_MS` 30000, `GENESIS_JOURNAL_ARM_TIMEOUT_MS` 30000, `GENESIS_GATE_OPEN_RETRIES` 600,
 `GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
-10000, `GENESIS_INGRESS_CHANNEL` `aeron:udp`. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
+10000, `GENESIS_INGRESS_CHANNEL` `aeron:udp`. Any other `GENESIS_` variable is refused (78), naming it. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
 was sent, 64 usage, 78 configuration or input, 70 a fatal Aeron error.
 
 ## Aeron patches

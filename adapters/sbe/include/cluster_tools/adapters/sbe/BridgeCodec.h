@@ -31,10 +31,19 @@ inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;
 inline constexpr std::size_t FEED_HALT_FRAME_LENGTH = MESSAGE_HEADER_LENGTH + 41;
 inline constexpr std::size_t QUERY_FRAME_LENGTH = MESSAGE_HEADER_LENGTH + 8;
 
+// The core egress templates the bridge receives and does not act on, each checked to the schema's exact shape:
+// 12 BalanceUpdate and 22 BalanceUpdateBatch (BALANCES broadcasts reach a session until its RegisterSession sets the
+// channel mask), 21 SettleFault and 24 SettlementAppliedBatch (SETTLEMENTS broadcasts, the bridge's own channel), 109
+// AdmissionState (the core's ORIGIN reply after every RegisterSession). 13 SettlementApplied and 101 OrderReject are
+// read by the app (decodeSettlementApplied, decodeOrderReject); 17, 110 and 114 by the domain (decodeEgress).
+inline constexpr std::uint16_t IGNORED_EGRESS_TEMPLATES[] = { 12, 22, 21, 24, 109 };
+
 enum class EgressKind : std::uint8_t
 {
-    IGNORED,         // another template (or another schema): not the domain's
-    MALFORMED,       // a 17 / 110 / 114 with a wrong version or a short block (a malformed 17 counts as invalid)
+    IGNORED,         // a known-ignored template (IGNORED_EGRESS_TEMPLATES) at its exact shape: not the domain's
+    UNKNOWN,         // another schema, or a template neither read nor known-ignored: the owner halts on it
+    MALFORMED,       // a 17 / 110 / 114 or a known-ignored template with a wrong version, a block other than the
+                     // schema's, a group entry block other than the schema's, or bytes after its end
     REPORT,          // FeedPositionReport 17 v7
     ADMIN_ACK,       // AdminAck 110
     SETTLE_REJECTED  // SettleRejected 114
@@ -81,8 +90,8 @@ public:
     // Raw bytes for every enum (an unknown haltReason or reject reason is mapped by the domain, never thrown).
     static EgressKind decodeEgress(const std::uint8_t *frame, std::size_t length, EgressEvent &out) noexcept;
 
-    // OrderReject 101 / SettlementApplied 13: false when the frame is not that template at money v12 with its full
-    // v7 block (EGRESS_VERSION_FLOOR RED: a v6 frame accepted).
+    // OrderReject 101 / SettlementApplied 13: false when the frame is not that template at money v12 with exactly the
+    // schema's block and nothing after it (EGRESS_VERSION_FLOOR RED: a v6 frame accepted).
     static bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, OrderRejectView &out) noexcept;
     static bool decodeSettlementApplied(const std::uint8_t *frame, std::size_t length, std::int64_t &tradeId) noexcept;
     // Visits every trade of a 61 / 62 money frame (the generated offsets); returns the number visited (0 for any

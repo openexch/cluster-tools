@@ -12,7 +12,18 @@
 
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 
+#include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
+#include "com_match_infrastructure_generated/OrderStatusBatch.h"
+#include "com_match_infrastructure_generated/TradesBatch.h"
+#include "com_openexchange_core_infrastructure_generated/AdminAck.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
+#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
+#include "com_openexchange_core_infrastructure_generated/OrderFault.h"
+#include "com_openexchange_core_infrastructure_generated/SettleFault.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
+#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "cluster_tools/domain/forwarder/DispatchRules.h"
 #include "cluster_tools/domain/forwarder/SendRing.h"
 
@@ -20,6 +31,8 @@
 
 using namespace cluster_tools::domain::forwarder;
 namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
+namespace money = com::openexchange::core::infrastructure::generated;
+namespace me = com::match::infrastructure::generated;
 
 namespace {
 
@@ -296,6 +309,131 @@ TEST_CASE("ForwarderCodecTest.heartbeatEpochDecodes")
     CHECK(epoch == 0x0A1B2C3D4E5F6071LL);
 }
 
+namespace {
+
+// One byte more than the schema's: the root block grows by one (a byte appended to the block, the header says so).
+Bytes rootBlockPlusOne(const Bytes &frame)
+{
+    Bytes b = frame;
+    std::uint16_t block = 0;
+    std::memcpy(&block, b.data(), 2);
+    b.insert(b.begin() + 8 + block, 0x5A);
+    block++;
+    std::memcpy(b.data(), &block, 2);
+    return b;
+}
+
+Bytes trailingByte(const Bytes &frame)
+{
+    Bytes b = frame;
+    b.push_back(0);
+    return b;
+}
+
+template<typename Decode>
+void exactOnly(const Bytes &golden, Decode decode)
+{
+    CHECK(decode(golden));                              // the schema's exact shape is accepted
+    CHECK_FALSE(decode(rootBlockPlusOne(golden)));      // a block one byte larger is refused
+    CHECK_FALSE(decode(trailingByte(golden)));          // a byte after the frame's end is refused
+    Bytes shorter = golden;
+    shorter.pop_back();
+    CHECK_FALSE(decode(shorter));                       // and a byte short, as before
+}
+
+}
+
+TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
+{
+    // the lists, by id
+    for (const std::uint16_t t : { 12, 22, 13, 24, 21, 112, 113, 110 })
+    {
+        CAPTURE(t);
+        CHECK(codec::isIgnoredCoreTemplate(t));
+    }
+    for (const std::uint16_t t : { 23, 24, 27 })
+    {
+        CAPTURE(t);
+        CHECK(codec::isIgnoredMeTemplate(t));
+    }
+    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 255 })
+    {
+        CAPTURE(t);
+        CHECK_FALSE(codec::isIgnoredCoreTemplate(t));
+    }
+    for (const std::uint16_t t : { 0, 9, 10, 21, 22, 25, 26, 99 })
+    {
+        CAPTURE(t);
+        CHECK_FALSE(codec::isIgnoredMeTemplate(t));
+    }
+    // an empty-group frame of each ignored template, at the schema's blocks: exact, one larger, trailing
+    struct Shape
+    {
+        std::uint16_t templateId;
+        std::uint16_t schemaId;
+        std::uint16_t version;
+        std::uint16_t block;
+        int groups;
+        std::uint16_t groupBlock;
+    };
+    const Shape shapes[] = {
+        { 12, 2, 12, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
+        { 22, 2, 12, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
+        { 13, 2, 12, money::SettlementApplied::sbeBlockLength(), 0, 0 },
+        { 24, 2, 12, money::SettlementAppliedBatch::sbeBlockLength(), 1,
+            money::SettlementAppliedBatch::Settlements::sbeBlockLength() },
+        { 21, 2, 12, money::SettleFault::sbeBlockLength(), 0, 0 },
+        { 112, 2, 12, money::ConfigApplied::sbeBlockLength(), 0, 0 },
+        { 113, 2, 12, money::OrderFault::sbeBlockLength(), 0, 0 },
+        { 110, 2, 12, money::AdminAck::sbeBlockLength(), 0, 0 },
+        { 23, 1, 13, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
+        { 24, 1, 13, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
+        { 27, 1, 13, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
+    };
+    for (const Shape &shape : shapes)
+    {
+        CAPTURE(shape.templateId);
+        Bytes f(8 + shape.block, 0);
+        std::memcpy(f.data(), &shape.block, 2);
+        std::memcpy(f.data() + 2, &shape.templateId, 2);
+        std::memcpy(f.data() + 4, &shape.schemaId, 2);
+        std::memcpy(f.data() + 6, &shape.version, 2);
+        if (1 == shape.groups)
+        {
+            // one entry of the group's block
+            const std::uint16_t one = 1;
+            f.resize(f.size() + 4);
+            std::memcpy(f.data() + 8 + shape.block, &shape.groupBlock, 2);
+            std::memcpy(f.data() + 8 + shape.block + 2, &one, 2);
+            f.resize(f.size() + shape.groupBlock, 0);
+        }
+        const auto exact = [&](const Bytes &b) {
+            return 2 == shape.schemaId ? codec::ignoredCoreFrameExact(b.data(), b.size()) :
+                                         codec::ignoredMeFrameExact(b.data(), b.size());
+        };
+        CHECK(exact(f));
+        CHECK_FALSE(exact(rootBlockPlusOne(f)));
+        CHECK_FALSE(exact(trailingByte(f)));
+        if (1 == shape.groups)
+        {
+            Bytes wideEntry = f;
+            const std::uint16_t wider = static_cast<std::uint16_t>(shape.groupBlock + 1);
+            std::memcpy(wideEntry.data() + 8 + shape.block, &wider, 2);
+            wideEntry.push_back(0);
+            CHECK_FALSE(exact(wideEntry));
+        }
+        if (110 == shape.templateId)
+        {
+            CHECK(codec::adminAckExact(f.data(), f.size()));
+            CHECK_FALSE(codec::adminAckExact(trailingByte(f).data(), f.size() + 1));
+        }
+    }
+    // the core list is not the ME list
+    const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
+    CHECK_FALSE(codec::ignoredMeFrameExact(hb.data(), hb.size()));
+    CHECK_FALSE(codec::ignoredCoreFrameExact(hb.data(), hb.size()));
+}
+
 TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
 {
     Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
@@ -320,12 +458,51 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     CHECK(delivered == 0);
     codec::Header tiny;
     CHECK_FALSE(codec::readHeader(single.data(), 7, tiny));
-    // a larger acting block (a later schema appending fields) still decodes the v7 prefix
+    // exact: a larger acting block (a later schema appending fields) is refused, never read as the v7 prefix
     Bytes wide = JAVA_ME_DISPATCH_AMEND_V7;
     wide.insert(wide.end(), { 1, 2, 3, 4 });
     wide[0] = 93;
-    REQUIRE(codec::decodeDispatch(wide.data(), wide.size(), headerOf(wide), d));
-    CHECK(d.expectedOldRemaining == 0x3132333435363738LL);
+    CHECK_FALSE(codec::decodeDispatch(wide.data(), wide.size(), headerOf(wide), d));
+}
+
+TEST_CASE("ForwarderCodecTest.everyCoreAndMeReadIsExact")
+{
+    Dispatch d;
+    exactOnly(JAVA_ME_DISPATCH_AMEND_V7, [&](const Bytes &f) { return codec::decodeDispatch(f.data(), f.size(), headerOf(f), d); });
+    int delivered = 0;
+    auto count = [](void *context, const Dispatch &) { (*static_cast<int *>(context))++; };
+    exactOnly(JAVA_ME_DISPATCH_BATCH_V7,
+        [&](const Bytes &f) { return codec::decodeDispatchBatch(f.data(), f.size(), headerOf(f), count, &delivered); });
+    codec::PendingEnd end;
+    exactOnly(JAVA_PENDING_DISPATCH_END, [&](const Bytes &f) { return codec::decodePendingEnd(f.data(), f.size(), headerOf(f), end); });
+    codec::Admission a;
+    exactOnly(JAVA_ADMISSION_STATE_V7, [&](const Bytes &f) { return codec::decodeAdmission(f.data(), f.size(), headerOf(f), a); });
+    codec::OrderRejectView r;
+    exactOnly(JAVA_ORDER_REJECT_65_INVALID,
+        [&](const Bytes &f) { return codec::decodeOrderReject(f.data(), f.size(), headerOf(f), r); });
+    std::int64_t epoch = 0;
+    exactOnly(JAVA_CLUSTER_HEARTBEAT_V13,
+        [&](const Bytes &f) { return codec::decodeHeartbeatEpoch(f.data(), f.size(), headerOf(f), epoch); });
+
+    // a 105 entry block one byte larger (every entry padded by one byte) is refused whole: nothing is delivered
+    const Bytes batch = JAVA_ME_DISPATCH_BATCH_V7;
+    std::uint16_t entries = 0;
+    std::memcpy(&entries, batch.data() + 10, 2);
+    Bytes padded(batch.begin(), batch.begin() + 12);
+    for (std::uint16_t i = 0; i < entries; i++)
+    {
+        padded.insert(padded.end(), batch.begin() + 12 + i * 89, batch.begin() + 12 + (i + 1) * 89);
+        padded.push_back(0);
+    }
+    padded[8] = 90;
+    delivered = 0;
+    CHECK_FALSE(codec::decodeDispatchBatch(padded.data(), padded.size(), headerOf(padded), count, &delivered));
+    CHECK(delivered == 0);
+    // the caller's header must agree with the frame: a header naming another block is refused too
+    codec::Header lying = headerOf(JAVA_ME_DISPATCH_AMEND_V7);
+    lying.blockLength = 90;
+    const Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
+    CHECK_FALSE(codec::decodeDispatch(single.data(), single.size(), lying, d));
 }
 
 TEST_CASE("ForwarderCodecTest.dispatchSeqBelowOneMakesTheFrameMalformed")
@@ -600,9 +777,9 @@ TEST_CASE("ForwarderCodecTest.groupBlockLengthBelowTheEntryIsMalformed")
     CHECK(snapshotOf(asks) == Malformed::GROUP_BLOCK);
 }
 
-TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsSkippedByItsStatedLength")
+TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsMalformed")
 {
-    // the SBE extension rule: entries 24 bytes apart (4 bytes of a later schema after each 20-byte entry) decode
+    // exact, no SBE extension skipping: entries 24 bytes apart (4 bytes of a later schema after each 20-byte entry)
     const Bytes full = JAVA_BOOK_SNAPSHOT_20x20;
     Bytes snap(full.begin(), full.begin() + static_cast<long>(SNAP_BIDS_HDR)); // message header + the 44 B root
     auto push16 = [&snap](std::uint16_t v)
@@ -623,19 +800,66 @@ TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsSkippedByItsStatedLength"
         snap.insert(snap.end(), { 0xEE, 0xEE, 0xEE, 0xEE });
     }
     BookFrame f;
-    REQUIRE(snapshotOf(snap, &f) == Malformed::NONE);
-    REQUIRE(f.nBids == 1);
-    REQUIRE(f.nAsks == 2);
-    CHECK(f.bids[0].price == 1'499'000'000LL);
-    CHECK(f.asks[0].price == 1'500'000'000LL);
-    CHECK(f.asks[1].price == 1'501'000'000LL); // the stride is the STATED 24, not 20
-    CHECK(f.asks[1].orderCount == 22);
+    CHECK( snapshotOf(snap, &f) == Malformed::GROUP_BLOCK );
+    CHECK(f.nBids == 0); // nothing of it is read
+    CHECK(f.nAsks == 0);
+    // one byte larger on a 25 change and a 26 trade entry (every entry padded by one)
+    const Bytes delta = JAVA_BOOK_DELTA_80;
+    std::uint16_t n = 0;
+    std::memcpy(&n, delta.data() + DELTA_GRP_HDR + 2, 2);
+    Bytes wideDelta(delta.begin(), delta.begin() + static_cast<long>(DELTA_GRP_HDR + 4));
+    for (std::uint16_t i = 0; i < n; i++)
+    {
+        const std::size_t at = DELTA_GRP_HDR + 4 + i * DELTA_ENTRY;
+        wideDelta.insert(wideDelta.end(), delta.begin() + static_cast<long>(at), delta.begin() + static_cast<long>(at + DELTA_ENTRY));
+        wideDelta.push_back(0);
+    }
+    put16(wideDelta, DELTA_GRP_HDR, DELTA_ENTRY + 1);
+    CHECK(deltaOf(wideDelta) == Malformed::GROUP_BLOCK);
+    const Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
+    std::memcpy(&n, trade.data() + TRADE_GRP_HDR + 2, 2);
+    Bytes wideTrade(trade.begin(), trade.begin() + static_cast<long>(TRADE_GRP_HDR + 4));
+    for (std::uint16_t i = 0; i < n; i++)
+    {
+        const std::size_t at = TRADE_GRP_HDR + 4 + i * TRADE_ENTRY;
+        wideTrade.insert(wideTrade.end(), trade.begin() + static_cast<long>(at), trade.begin() + static_cast<long>(at + TRADE_ENTRY));
+        wideTrade.push_back(0);
+    }
+    put16(wideTrade, TRADE_GRP_HDR, TRADE_ENTRY + 1);
+    TradeFrame t;
+    CHECK(tradeOf(wideTrade, &t) == Malformed::GROUP_BLOCK);
+    CHECK(t.maxTradeId == 0); // dropped whole
+}
+
+TEST_CASE("ForwarderCodecTest.aByteAfterTheLastGroupIsMalformed")
+{
+    // exact total length: the goldens plus one byte
+    Bytes snap = JAVA_BOOK_SNAPSHOT_20x20;
+    snap.push_back(0);
+    Bytes delta = JAVA_BOOK_DELTA_80;
+    delta.push_back(0);
+    Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
+    trade.push_back(0);
+    Bytes empty = JAVA_BOOK_SNAPSHOT_EMPTY;
+    empty.push_back(0);
+    CHECK( snapshotOf(snap) == Malformed::LENGTH );
+    CHECK(deltaOf(delta) == Malformed::LENGTH);
+    CHECK(tradeOf(trade) == Malformed::LENGTH);
+    CHECK(snapshotOf(empty) == Malformed::LENGTH);
+    // and the goldens themselves are exact
+    CHECK(snapshotOf(JAVA_BOOK_SNAPSHOT_20x20) == Malformed::NONE);
+    CHECK(deltaOf(JAVA_BOOK_DELTA_80) == Malformed::NONE);
+    CHECK(tradeOf(JAVA_TRADE_EXECUTION_BATCH_3) == Malformed::NONE);
 }
 
 TEST_CASE("ForwarderCodecTest.groupCountAboveTheCapIsMalformed")
 {
+    // 21 bids, all of them in the frame (a 21st copied from bid 0): the count alone is wrong
     Bytes snap = JAVA_BOOK_SNAPSHOT_20x20;
-    put16(snap, SNAP_BIDS_HDR + 2, 21); // 21 bids (the frame holds 20: the count is checked before the length)
+    snap.insert(snap.begin() + static_cast<long>(SNAP_BIDS_HDR + 4 + 20 * SNAP_ENTRY),
+        JAVA_BOOK_SNAPSHOT_20x20.begin() + static_cast<long>(SNAP_BIDS_HDR + 4),
+        JAVA_BOOK_SNAPSHOT_20x20.begin() + static_cast<long>(SNAP_BIDS_HDR + 4 + SNAP_ENTRY));
+    put16(snap, SNAP_BIDS_HDR + 2, 21);
     Bytes delta = JAVA_BOOK_DELTA_80;
     put16(delta, DELTA_GRP_HDR + 2, 81);
     BookFrame f;
@@ -775,21 +999,19 @@ TEST_CASE("ForwarderCodecTest.anEmptyTradeBatchIsWellFormedAndMarksNothing")
     CHECK(f.statedCount == 0);
 }
 
-TEST_CASE("ForwarderCodecTest.aLargerRootBlockOffsetsTheGroupsByItsStatedLength")
+TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
 {
-    // a later schema appending 4 bytes to the 25 root: the group header moves with header.blockLength
+    // a later schema appending 4 bytes to the 25 root, and one byte on 22 and 26: refused, never read at an offset
     const Bytes g = JAVA_BOOK_DELTA_RAW_ENUMS;
     Bytes wide(g.begin(), g.begin() + 8 + 52);
     wide.insert(wide.end(), { 1, 2, 3, 4 });
     wide.insert(wide.end(), g.begin() + 8 + 52, g.end());
     put16(wide, 0, 56);
-    // restore valid raw enums of entry 1 (the golden carries 2 and 3 there)
     wide[8 + 56 + 4 + DELTA_ENTRY + 20] = 1;
     wide[8 + 56 + 4 + DELTA_ENTRY + 21] = 1;
     BookFrame f;
-    REQUIRE(deltaOf(wide, &f) == Malformed::NONE);
-    CHECK(f.headerBlockLength == 56);
-    CHECK(f.bookVersion == 2000);
-    REQUIRE(f.nChanges == 2);
-    CHECK(f.changes[1].price == 1'500'000'000LL);
+    CHECK(deltaOf(wide, &f) == Malformed::HEADER_BLOCK);
+    CHECK(f.nChanges == 0);
+    CHECK(snapshotOf(rootBlockPlusOne(JAVA_BOOK_SNAPSHOT_20x20)) == Malformed::HEADER_BLOCK);
+    CHECK(tradeOf(rootBlockPlusOne(JAVA_TRADE_EXECUTION_BATCH_3)) == Malformed::HEADER_BLOCK);
 }
