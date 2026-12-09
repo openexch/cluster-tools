@@ -18,11 +18,8 @@
 # condition guards it (conservative: a genex that could select a seamed target refuses the configure).
 # A release target that does not exist in this configuration is skipped (the guard runs in every configuration).
 #
+# cmake_language(DEFER) needs CMake 3.19, the project's cmake_minimum_required.
 # scripts/check-release-guard.sh proves every path on a scratch project (release_guard.refuses).
-
-if(CMAKE_VERSION VERSION_LESS 3.19)
-    message(FATAL_ERROR "cmake/ReleaseGuard.cmake needs CMake 3.19 or later (cmake_language(DEFER)); this is ${CMAKE_VERSION}")
-endif()
 
 # A test switch anywhere in a text: a definition, an option (-DCT_TEST_SEAMS, /DCT_..., SHELL:-D ...), a flag string,
 # a generator expression.

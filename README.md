@@ -69,7 +69,7 @@ new constant has to be mapped to its schema in `CMakeLists.txt`.
 
 | Configuration | Needs | Builds | CI |
 |---|---|---|---|
-| `-DWITH_AERON=OFF` (default) | cmake >= 3.16, a C++20 compiler | domain, ports, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
+| `-DWITH_AERON=OFF` (default) | cmake >= 3.19, a C++20 compiler | domain, ports, pure client, archive, forwarder and bridge cores, their tests | `ci.yml` job `domain` |
 | `-DWITH_CODECS=ON` | cmake >= 3.21, java 21, the pinned jars and schemas | SBE codegen, EngineConfig codec, codec goldens | `ci.yml` job `codecs` |
 | `-DWITH_AERON=ON` | cmake >= 3.30 | adds Aeron client and `aeronmd` from the verified tarball, `ct-forwarder`, `ct-genesis` | |
 | `-DWITH_AERON=ON -DWITH_BRIDGE=ON` | adds the pinned feed harness jar (`fetch-deps.sh --harness`) | adds the Aeron archive client, `ct-bridge`, `ct-journal-tail` | `aeron.yml`, `publish.yml` |

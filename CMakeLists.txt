@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 project(cluster_tools LANGUAGES C CXX)
 
 # C++20 for every runtime component (AGENTS.md); the domain-only build keeps the low

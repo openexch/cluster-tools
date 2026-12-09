@@ -4,7 +4,7 @@
 # a clean release target configures. Each case is a scratch project in a temporary directory (configure only, no
 # build). Registered as the ctest release_guard.refuses in every configuration; runnable by hand too.
 #
-# Usage: scripts/check-release-guard.sh <cmake> (3.19 or later)
+# Usage: scripts/check-release-guard.sh <cmake>
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -26,7 +26,7 @@ project() { # name body
     printf 'int main(void) { return 0; }\n' > "$dir/main.c"
     printf 'int lib(void) { return 0; }\n' > "$dir/lib.c"
     {
-        echo 'cmake_minimum_required(VERSION 3.16)'
+        echo 'cmake_minimum_required(VERSION 3.19)'
         echo 'project(release_guard_case LANGUAGES C)'
         echo "include(\"$HERE/cmake/ReleaseGuard.cmake\")"
         echo "$2"
