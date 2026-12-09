@@ -187,6 +187,16 @@ if(BUILD_TESTING)
     target_compile_options(ct_journal_codec_tests PRIVATE -Wall -Wextra)
     add_test(NAME adapters.sbe_journal_trade_codec COMMAND ct_journal_codec_tests)
 
+    # The drift guard: every template of the pinned money / order schemas is read, known-ignored or listed as not
+    # received by each process that holds a session on that cluster (a new engine template fails here, not in production)
+    add_executable(ct_schema_coverage_tests tests/TestMain.cpp tests/SchemaCoverageTest.cpp)
+    target_link_libraries(ct_schema_coverage_tests PRIVATE ct_forwarder_codec ct_bridge_codec_seamed ct_sbe_codecs)
+    target_include_directories(ct_schema_coverage_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    target_compile_definitions(ct_schema_coverage_tests PRIVATE
+        CT_MONEY_SCHEMA_FILE="${MONEY_SCHEMA}" CT_MATCH_SCHEMA_FILE="${MATCH_SCHEMA}")
+    target_compile_options(ct_schema_coverage_tests PRIVATE -Wall -Wextra)
+    add_test(NAME adapters.sbe_schema_coverage COMMAND ct_schema_coverage_tests)
+
     add_executable(ct_forwarder_codec_tests tests/ForwarderCodecTest.cpp)
     # The seamed domain flavour, so the 4.2 frame-validation rules (MarketData.cpp) can be switched off
     target_link_libraries(ct_forwarder_codec_tests PRIVATE ct_forwarder_codec ct_forwarder_domain_seamed ct_sbe_codecs)

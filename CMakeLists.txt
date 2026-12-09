@@ -197,7 +197,8 @@ add_subdirectory(app/genesis) # ct_genesis_pure everywhere; the runner WITH_CODE
 # component; and the session stub, a test-only program on the exported client (never installed or published).
 include(cmake/Package.cmake)
 # The test-only switches (CT_TEST_SEAMS, CT_*_NC_*, CT_*_TC_*) never reach a release target: the published binaries,
-# the production tools and every installed package library, with everything they link (cmake/ReleaseGuard.cmake).
+# the production tools and every installed package library, with everything they reach (cmake/ReleaseGuard.cmake;
+# the walk runs deferred, at the end of this directory, so links added below are seen too).
 include(cmake/ReleaseGuard.cmake)
 ct_release_guard(ct-forwarder ct-bridge ct-genesis ct-journal-tail ${CT_PACKAGE_TARGETS})
 if(BUILD_TESTING)

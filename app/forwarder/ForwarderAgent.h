@@ -1088,10 +1088,13 @@ private:
         if (codec::T_CLUSTER_HEARTBEAT == h.templateId)
         {
             std::int64_t meEpoch = 0;
-            if (codec::decodeHeartbeatEpoch(m.payload, m.length, h, meEpoch))
+            if (!codec::decodeHeartbeatEpoch(m.payload, m.length, h, meEpoch))
             {
-                onEpochVerdict(m_binder.onHeartbeat(meEpoch, m_now), meEpoch);
+                // off the schema's exact shape: never read, never skipped
+                haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a ClusterHeartbeat whose shape is not the schema's");
+                return;
             }
+            onEpochVerdict(m_binder.onHeartbeat(meEpoch, m_now), meEpoch);
             return;
         }
         onMeMarketData(m, h, ordinal);
