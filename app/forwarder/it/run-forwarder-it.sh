@@ -164,7 +164,7 @@ start_me() { # node
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
         CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me$i" \
         ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
-        MATCH_ENGINE_FROM_CONFIG=true java "${JAVA_OPTS[@]}" -Xmx768m -Daeron.dir="$SHM/me" -jar "$ME_JAR" >> "$W/me$i.log" 2>&1 &
+        java "${JAVA_OPTS[@]}" -Xmx768m -Daeron.dir="$SHM/me" -jar "$ME_JAR" >> "$W/me$i.log" 2>&1 &
     PID[me$i]=$!
 }
 
