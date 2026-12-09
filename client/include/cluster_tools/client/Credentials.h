@@ -56,6 +56,16 @@ CredentialsResult parseCoreCredentials(std::string_view spec);
 CredentialsResult credentialsFromEnvironment(
     SessionClass requiredClass, const char *variable = CoreCredentials::ENV);
 
+// The reader credential of the ME settlement journal archive: keyId:GATEWAY:secretHex, a GATEWAY key of the ME
+// members' ME_AUTH_KEYS that each member names in SETTLEMENT_JOURNAL_READER_KEY_IDS. Presented as the archive
+// connect request's credentials (the same 38-byte frame). Required by every ME journal reader, no default.
+inline constexpr const char *ME_JOURNAL_READER_CREDENTIAL_ENV = "ME_JOURNAL_READER_CREDENTIAL";
+inline constexpr SessionClass ME_JOURNAL_READER_CLASS = SessionClass::GATEWAY;
+
+// `raw` is the setting's value (nullptr = unset). Unset, empty, malformed or another class than GATEWAY is an
+// error naming ME_JOURNAL_READER_CREDENTIAL; no message carries any byte of the value.
+CredentialsResult parseMeJournalReaderCredential(const char *raw);
+
 }}
 
 #endif

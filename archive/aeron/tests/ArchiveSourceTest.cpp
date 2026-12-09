@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstring>
 #include <stdexcept>
 
 using namespace cluster_tools::archive;
@@ -115,4 +116,69 @@ TEST_CASE("ArchiveSourceTest.channelsCarryTheLocalHost")
 {
     CHECK(udpChannel("10.0.0.9", "0") == "aeron:udp?endpoint=10.0.0.9:0");
     CHECK(udpChannel("fd00::9", "0") == "aeron:udp?endpoint=[fd00::9]:0");
+}
+
+// The connect request's credentials: the configured bytes exactly, a fresh copy per connect attempt (the C client
+// frees each with the wrapper's on-free, delete[]); none configured = the wrapper's default (nothing sent).
+TEST_CASE("ArchiveSourceTest.connectCredentialsAreTheConfiguredFrame")
+{
+    std::vector<std::uint8_t> frame = { 1, 1, 11, 0, 0, 0 };
+    frame.insert(frame.end(), 32, 0xc1);
+    auto supplier = credentialsSupplier(frame);
+    const auto first = supplier.m_encodedCredentials();
+    const auto second = supplier.m_encodedCredentials();
+    REQUIRE(first.second == 38);
+    REQUIRE(second.second == 38);
+    CHECK(first.first != second.first); // one copy per connect attempt
+    CHECK(0 == std::memcmp(first.first, frame.data(), frame.size()));
+    CHECK(0 == std::memcmp(second.first, frame.data(), frame.size()));
+    supplier.m_onFree(first);
+    supplier.m_onFree(second);
+    const auto challenged = supplier.m_onChallenge({ "x", 1 });
+    CHECK(challenged.first == nullptr); // a challenge is never answered
+    CHECK(challenged.second == 0);
+
+    const auto none = credentialsSupplier({}).m_encodedCredentials();
+    CHECK(none.first == nullptr);
+    CHECK(none.second == 0);
+}
+
+// A reader never sends StopReplay, connected or not; without credentials the call is the old request (nothing to
+// stop when not connected). Without an archive only the not-connected path is reachable here; the connected reader
+// path is the integration scenario authenticatedReaderFollowsWithoutStopReplay.
+TEST_CASE("ArchiveSourceTest.stopReplayWithoutArchiveSendsNothing")
+{
+    ArchiveMetrics metrics;
+    auto monitor = std::make_shared<AeronFatalMonitor>([](const std::string &) {});
+    ArchiveSourceConfig c = config();
+    c.credentials.assign(38, 0xc1);
+    ArchiveSource reader(c, nullptr, monitor, nullptr, &metrics, {}, [](const std::string &) {});
+    reader.stopReplay(7);
+    CHECK(reader.stopReplayRequests() == 0);
+    CHECK(reader.config().credentials.size() == 38);
+}
+
+// A credentialed source (a reader) backs off at least READER_RECONNECT_BACKOFF (the archive's replay connect
+// timeout) before it reconnects; an uncredentialed one keeps its setting; a longer setting is kept.
+TEST_CASE("ArchiveSourceTest.readerBackoffCoversTheReplayConnectTimeout")
+{
+    FollowSettings settings; // backoff 1 s
+    ArchiveSourceConfig reader = config();
+    reader.credentials.assign(38, 0xc1);
+    CHECK(sourceFollowSettings(settings, reader).backoff == READER_RECONNECT_BACKOFF);
+    CHECK(READER_RECONNECT_BACKOFF >= std::chrono::milliseconds(5'000));
+    CHECK(sourceFollowSettings(settings, config()).backoff == std::chrono::milliseconds(1'000));
+    settings.backoff = std::chrono::milliseconds(7'000);
+    CHECK(sourceFollowSettings(settings, reader).backoff == std::chrono::milliseconds(7'000));
+}
+
+TEST_CASE("ArchiveSourceTest.wipeClearsTheBytes")
+{
+    std::vector<std::uint8_t> bytes(38, 0xc1);
+    const std::uint8_t *data = bytes.data();
+    wipe(bytes);
+    CHECK(bytes.empty());
+    CHECK(bytes.capacity() >= 38);
+    CHECK(data[0] == 0); // the buffer is still owned (clear keeps the capacity) and now zero
+    CHECK(data[37] == 0);
 }

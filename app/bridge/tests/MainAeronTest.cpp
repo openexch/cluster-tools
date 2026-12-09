@@ -240,6 +240,7 @@ std::map<std::string, std::string> bridgeEnv(const std::string &mode, const std:
         { "CLUSTER_PORT_STRIDE", "100" },
         { "BRIDGE_CORE_EGRESS_ENDPOINT", "127.0.0.1:0" },
         { "CORE_AUTH_CREDENTIAL", "3:BRIDGE:" + SECRET },
+        { "ME_JOURNAL_READER_CREDENTIAL", "11:GATEWAY:" + SECRET },
         { "BRIDGE_INSTANCE_ID", "1" },
         { "BRIDGE_HTTP_BIND", "127.0.0.1:0" },
     };

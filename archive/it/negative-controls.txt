@@ -19,3 +19,7 @@ appliedHeadKeepsDutyBounded|MEMO_PROVE_FROM_SKIP|memo off: the second resume res
 journalTailExitsSeventyOnUncaughtException|TAIL_TERMINATE_HANDLER|terminate handler not installed: 134|exit status 134
 imageLostMidFollowEndsSync|FOLLOW_ROW7A_IGNORE,FOLLOW_ROW9_ARCHIVE_GONE,FOLLOW_ASYNC_DISCONNECT|rows 7a, 9 and the async disconnect path off: the dead source is followed silently|the dead source was followed silently
 chainFollowWithLateSuccessor|FOLLOW_CONTINUATION|Seam off: the chain is re-replayed while the successor is missing|the chain was re-replayed
+authenticatedReaderFollowsWithoutStopReplay|ADAPTER_READER_NO_STOP_REPLAY|the reader sends StopReplay on every detach: the archive refuses it|a reader sent StopReplay
+authenticatedReaderFollowsWithoutStopReplay|ADAPTER_CREDENTIALS|the connect request carries no credentials: rejected at connect|the reader was not admitted
+strayImageOnReplayPortIsIgnored|ADAPTER_REPLAY_IMAGE_FILTER|every image of the replay subscription is polled: the stray frames are delivered|a frame of the stray image was delivered
+readerReconnectBackoffCoversReplayTimeout|ADAPTER_READER_BACKOFF|the reader retries the connect after the 1 s backoff|the reader retried before the 5 s backoff

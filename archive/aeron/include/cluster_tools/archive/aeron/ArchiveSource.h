@@ -5,7 +5,8 @@
 // the FollowerLoop Port of archive/FollowerLoop.h. Async connect polled one step per iteration
 // (the archive Context kept alive with the client), listRecordingsForUri, the 4.3 replay open
 // (storage precheck on the driver dir of the aeron::Context in use, the port-0 subscription, its
-// resolved endpoint, then startReplay), the recording probe, stopReplay, the async error poll.
+// resolved endpoint, then startReplay), the recording probe, stopReplay, the async error poll. The connect
+// request carries ArchiveSourceConfig::credentials (the reader credential of an authenticated archive).
 //
 // Every archive control call is bounded by the message timeout (5 s) and goes through one guard:
 //   - a re-entrancy flag checked BEFORE calling into C (the C client mutex is not recursive): an
@@ -27,6 +28,7 @@
 #include <Aeron.h>
 #include <client/archive/AeronArchive.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -42,6 +44,13 @@ using FreeBytesProbe = std::function<std::optional<std::uint64_t>(const std::str
 
 inline constexpr std::uint64_t ARCHIVE_MESSAGE_TIMEOUT_NS = 5'000'000'000ULL; // the projector's value
 
+// The archive's replay connect timeout (Aeron's default connect timeout, 5 s): a replay whose subscriber went away
+// (a reader cannot stop it) holds its slot until the archive's replay publication times out, at most this long. A
+// credentialed source (a reader) backs off at least this long before it reconnects, so a source that faults and
+// re-attaches leaves at most one orphan replay behind at a time instead of piling them toward the archive's
+// maxConcurrentReplays (20 by default).
+inline constexpr std::chrono::milliseconds READER_RECONNECT_BACKOFF{ 5'000 };
+
 struct ArchiveSourceConfig
 {
     SourceIdentity identity;
@@ -49,6 +58,12 @@ struct ArchiveSourceConfig
     std::int32_t replayStreamId = 0;    // <prefix>REPLAY_STREAM
     std::uint64_t messageTimeoutNs = ARCHIVE_MESSAGE_TIMEOUT_NS;
     bool keyByArchiveId = false;        // list(): the archive id in every recording key (FollowSettings)
+    // The encoded credentials of the archive connect request, set by every caller. The ME settlement journal
+    // archive admits only a reader presenting the cluster-kit v1 frame (38 bytes) of a GATEWAY key its member
+    // names in SETTLEMENT_JOURNAL_READER_KEY_IDS; empty sends none (an archive without an authenticator, such as
+    // the core's order journal archive). Non-empty also marks the session as a READER: the archive refuses its
+    // StopReplay, so stopReplay() sends nothing and the replay ends when the subscription is closed.
+    std::vector<std::uint8_t> credentials;
 };
 
 // Test seams of the 9.3 integration run. In a production build (no CT_TEST_SEAMS) the struct is
@@ -62,6 +77,14 @@ struct ArchiveSourceSeams
 };
 
 std::string udpChannel(const std::string &host, const std::string &port);
+// The connect request's credentials supplier for `credentials` (empty: the wrapper's default, none sent). Each
+// connect attempt gets a fresh copy, wiped (explicit_bzero) before it is freed; the supplier's own copy is wiped
+// when the archive context that holds it is destroyed.
+::aeron::archive::client::CredentialsSupplier credentialsSupplier(const std::vector<std::uint8_t> &credentials);
+// The follow settings of a source: a credentialed source (a reader) backs off at least READER_RECONNECT_BACKOFF.
+FollowSettings sourceFollowSettings(FollowSettings settings, const ArchiveSourceConfig &config);
+// Wipe and clear a credential buffer.
+void wipe(std::vector<std::uint8_t> &bytes) noexcept;
 ArchiveError classifyArchiveError(const std::exception &error, bool fatal);
 
 class ArchiveSource
@@ -88,6 +111,9 @@ public:
     ImageObservation observeImage();
     AsyncErrorPoll pollAsyncError();
     ProbeResult probe(std::int64_t recordingId);
+    // A reader (credentials set) sends no StopReplay: the archive refuses it for readers, and the
+    // closeSubscription() that always follows ends the replay. Without credentials the request is sent and its
+    // failure is recorded in lastError(), never fatal.
     void stopReplay(std::int64_t replaySessionId) noexcept;
     void closeSubscription() noexcept;
 
@@ -122,7 +148,14 @@ public:
         };
         try
         {
-            return m_subscription->controlledPoll(fragment, fragmentLimit);
+            if (test_seams::disabled(test_seams::Rule::ADAPTER_REPLAY_IMAGE_FILTER))
+            {
+                return m_subscription->controlledPoll(fragment, fragmentLimit); // RED shape: every image is polled
+            }
+            // Only the image of this source's replay: a stale image on a reused ephemeral port (an earlier replay's,
+            // or anything else that reached the port) is never polled.
+            const auto image = replayImage();
+            return image ? image->controlledPoll(fragment, fragmentLimit) : 0;
         }
         catch (const std::exception &error)
         {
@@ -135,9 +168,18 @@ public:
     bool connected() const noexcept { return static_cast<bool>(m_archive); }
     const std::string &lastReplayChannel() const noexcept { return m_lastReplayChannel; }
     const std::string &lastError() const noexcept { return m_lastError; }
+    // The image session id of the replay this source started ((int32) replaySessionId), if one is open.
+    std::optional<std::int32_t> replayImageSession() const noexcept { return m_replayImageSession; }
+    // Every image of the replay subscription, this replay's and any other (tests and diagnostics).
+    int subscriptionImageCount() const noexcept { return m_subscription ? m_subscription->imageCount() : 0; }
+    std::uint64_t stopReplayRequests() const noexcept { return m_stopReplayRequests; } // StopReplay requests sent
     std::int64_t archiveId();
 
 #ifdef CT_TEST_SEAMS
+    // Test seam (ArchiveSourceTest.replayImageFilter): the replay this source would have started.
+    void setReplayImageSessionForTest(std::optional<std::int32_t> session) noexcept { m_replayImageSession = session; }
+    // Test seam: the subscription a test built, as if openSubscription() and pollEndpoint() had run.
+    void setSubscriptionForTest(std::shared_ptr<::aeron::Subscription> subscription) { m_subscription = std::move(subscription); }
     // Test seam (ArchiveSourceTest.reentryFromInvokerExits70): run `body` as if inside an archive
     // call, so an archive call made from it hits the re-entrancy guard.
     void runAsArchiveCallForTest(const std::function<void()> &body);
@@ -152,6 +194,7 @@ private:
     void invokeOwner() noexcept;
     void dropOrphans() noexcept;
     std::string replayHost(const std::string &resolved) const;
+    std::shared_ptr<::aeron::Image> replayImage() const;
 
     ArchiveSourceConfig m_config;
     std::shared_ptr<::aeron::Aeron> m_aeron;
@@ -173,6 +216,8 @@ private:
     std::optional<std::string> m_asyncError;
     std::string m_lastReplayChannel;
     std::string m_lastError;
+    std::uint64_t m_stopReplayRequests = 0;
+    std::optional<std::int32_t> m_replayImageSession;
 };
 
 }}}

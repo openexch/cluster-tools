@@ -113,7 +113,10 @@ hex() { printf "$1%.0s" $(seq 1 32); }
 # core keys (core TestAuth layout, users=* on every key): one key per role; fwdA, fwdB and the tap are three
 # FORWARDER keys.
 CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;7:FORWARDER:$(hex 77)::users=*;8:FORWARDER:$(hex 88)::users=*;9:TREASURY:$(hex 99)::users=*"
-ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;7:FORWARDER:$(hex 7a)::users=*;8:FORWARDER:$(hex 8a)::users=*"
+ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;7:FORWARDER:$(hex 7a)::users=*;8:FORWARDER:$(hex 8a)::users=*;12:GATEWAY:$(hex c2)::users=*"
+# The bridge's ME journal reader key (GATEWAY 12): the members name it in SETTLEMENT_JOURNAL_READER_KEY_IDS.
+ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
+export ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" # ct-journal-tail reads it from the environment
 export T1_ADMIN_KEY="1:ADMIN:$(hex 11)" T1_TOOL_KEY="2:TOOL:$(hex 22)" T1_BRIDGE_KEY="3:BRIDGE:$(hex 33)"
 export T1_GATEWAY_KEY="5:GATEWAY:$(hex 55)" T1_TAP_KEY="8:FORWARDER:$(hex 88)" T1_ME_ADMIN_KEY="4:ADMIN:$(hex 44)"
 # ItMeDriver resend opens an ME FORWARDER session on key 8, which no forwarder uses
@@ -160,7 +163,8 @@ start_me() { # node
     mkdir -p "$W/me$i"
     # With the bridge the ME journals its settlement records (schema 4) into its journal archive
     local journalEnv=()
-    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_DIR="$W/me-journal")
+    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_READER_KEY_IDS=12
+        SETTLEMENT_JOURNAL_DIR="$W/me-journal")
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
         CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me$i" \
         ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
@@ -363,7 +367,7 @@ start_bridge() { # [binary]
         BRIDGE_JOURNAL_MTU=1408 BRIDGE_LOCAL_HOST=localhost BRIDGE_DRIVER_MODE="$mode" "$driverEnv" BRIDGE_DRIVER_TIMEOUT_MS=5000 \
         BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost BRIDGE_CORE_PORT_BASE=$CORE_BASE \
         CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE \
-        BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 CORE_AUTH_CREDENTIAL="$T1_BRIDGE_KEY" BRIDGE_INSTANCE_ID=1 \
+        BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 CORE_AUTH_CREDENTIAL="$T1_BRIDGE_KEY" ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" BRIDGE_INSTANCE_ID=1 \
         BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" taskset -c 0-11 "$bin" >> "$W/bridge.log" 2>&1 &
     PID[bridge]=$!
 }

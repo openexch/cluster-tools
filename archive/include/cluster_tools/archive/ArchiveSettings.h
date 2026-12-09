@@ -35,6 +35,11 @@ struct ArchiveSettings
     std::string localHost;                 // <prefix>LOCAL_HOST
     std::int32_t journalMtu = 0;           // <prefix>JOURNAL_MTU
     std::string driverDir;                 // <prefix>DRIVER_DIR (scope EMBEDDED only)
+    // The encoded credentials every source presents at archive connect (ArchiveSourceConfig::credentials). Not
+    // parsed here (this library stays free of the client library): the owner sets it from its own credential
+    // setting. A reader of the ME settlement journal sets the 38-byte frame of ME_JOURNAL_READER_CREDENTIAL (a
+    // GATEWAY key); a reader of an archive without an authenticator leaves it empty.
+    std::vector<std::uint8_t> credentials;
 };
 
 // The key names of one owner. The default is the bridge's: BRIDGE_ME_JOURNAL_ARCHIVES and BRIDGE_<key>, the MTU
