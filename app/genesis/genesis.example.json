@@ -1,5 +1,6 @@
 {
   "genesisId": 7301000000000001,
+  "gate": "OPEN_AT_GENESIS",
   "me": {
     "configVersion": 1,
     "impl": "array",

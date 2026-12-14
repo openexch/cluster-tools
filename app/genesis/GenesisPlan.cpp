@@ -549,6 +549,11 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
 
 }
 
+const char *gateModeName(GateMode mode) noexcept
+{
+    return GateMode::HELD_FOR_GO_LIVE == mode ? "HELD_FOR_GO_LIVE" : "OPEN_AT_GENESIS";
+}
+
 PlanResult parsePlan(const std::string &text)
 {
     PlanResult result;
@@ -567,6 +572,22 @@ PlanResult parsePlan(const std::string &text)
         return result;
     }
     plan.genesisId = f.integer("genesisId", 1, I64_MAX);
+    if (const Value *gate = f.take("gate", true))
+    {
+        if (Value::Kind::STRING == gate->kind && "HELD_FOR_GO_LIVE" == gate->text)
+        {
+            plan.gate = GateMode::HELD_FOR_GO_LIVE;
+        }
+        else if (Value::Kind::STRING == gate->kind && "OPEN_AT_GENESIS" == gate->text)
+        {
+            plan.gate = GateMode::OPEN_AT_GENESIS;
+        }
+        else
+        {
+            f.error("the genesis input.gate must be \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\", got " +
+                (Value::Kind::STRING == gate->kind ? "\"" + gate->text + "\"" : std::string(json::kindName(gate->kind))));
+        }
+    }
     if (const Value *me = f.object("me"))
     {
         parseMe(*me, plan, errors);

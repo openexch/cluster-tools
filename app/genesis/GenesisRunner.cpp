@@ -88,6 +88,17 @@ ActivationSeen FileActivationStore::read()
         return seen;
     }
     seen.genesisId = id->integer;
+    if (const json::Value *gate = parsed.value.find("gate"))
+    {
+        if (json::Value::Kind::STRING != gate->kind ||
+            ("HELD_FOR_GO_LIVE" != gate->text && "OPEN_AT_GENESIS" != gate->text))
+        {
+            seen.problem = m_path + ": gate is not \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\"";
+            seen.present = false;
+            return seen;
+        }
+        seen.gateMode = gate->text;
+    }
     return seen;
 }
 
@@ -605,6 +616,16 @@ int GenesisRunner::phaseCoreGenesis()
             return fail(Phase::CORE_GENESIS, what + " refused: " + ackText(ack));
         }
     }
+    if (GateMode::HELD_FOR_GO_LIVE == m_plan.gate)
+    {
+        // nothing opens the gate here: the go-live's open_gate sends the one ADMIN OPEN
+        if (!expectDone(Phase::CORE_GENESIS, error))
+        {
+            return fail(Phase::CORE_GENESIS, error);
+        }
+        m_out << "ct-genesis: global gate held SUSPENDED/GENESIS for the go-live\n";
+        return EXIT_OK;
+    }
     // The global gate opens only once a bridge's bind of the ME epoch is in the log: retried, bounded by the setting
     CoreFrame last;
     bool opened = false;
@@ -788,6 +809,7 @@ std::string GenesisRunner::activationRecord(const Observed &o) const
     j << "{\n"
       << "  \"schema\": \"ct-genesis-activation/1\",\n"
       << "  \"genesisId\": " << m_plan.genesisId << ",\n"
+      << "  \"gate\": \"" << gateModeName(m_plan.gate) << "\",\n"
       << "  \"meEpoch\": " << o.meEpoch << ",\n"
       << "  \"core\": {\"configVersion\": " << c.configVersion << ", \"behaviorVersion\": " << c.behaviorVersion
       << ", \"genesisId\": " << c.genesisId << ", \"gate\": \"" << (GATE_OPEN == c.gateState ? "OPEN" : "SUSPENDED")
@@ -817,10 +839,14 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
     m_out << "limits: version " << o.core.limitsVersion << " requestPerUserCap " << o.core.requestPerUserCap
           << " requestTtlMs " << o.core.requestTtlMs << " orderEventRingCapacity " << o.core.orderEventRingCapacity << "\n";
     m_out << "config: version " << o.core.configVersion << " behaviour " << o.core.behaviorVersion << " genesisId "
-          << o.core.genesisId << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "SUSPENDED") << "\n";
+          << o.core.genesisId << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "SUSPENDED") << " reasons 0x"
+          << std::hex << o.core.gateReasons << std::dec << "\n";
+    m_out << "mode: " << gateModeName(m_plan.gate) << "\n";
     m_out << "activation record: "
           << (!o.activation.problem.empty() ? "unreadable: " + o.activation.problem :
-              o.activation.present ? "present, genesis " + str(o.activation.genesisId) : std::string("absent"))
+              o.activation.present ? "present, genesis " + str(o.activation.genesisId) + ", gate mode " +
+                      (o.activation.gateMode.empty() ? std::string("OPEN_AT_GENESIS (no key)") : o.activation.gateMode) :
+                  std::string("absent"))
           << "\n";
     m_out << "last complete phase: " << (a.lastComplete ? phaseName(*a.lastComplete) : "none") << "\n";
     switch (a.overall)
@@ -870,9 +896,13 @@ int GenesisRunner::verify()
     {
         why = std::string("the state is ") + overallName(a.overall) + (a.detail.empty() ? "" : ": " + a.detail);
     }
-    else if (GATE_OPEN != o.core.gateState)
+    else if (const std::string mode = activationModeRule(m_plan, o.activation); !mode.empty())
     {
-        why = "the global gate is not OPEN";
+        why = mode;
+    }
+    else if (const std::string gate = gateRule(m_plan, o.core); !gate.empty())
+    {
+        why = gate;
     }
     else if (o.core.requestPerUserCap != m_plan.limits.requestPerUserCap)
     {
@@ -885,7 +915,93 @@ int GenesisRunner::verify()
         return EXIT_FAILED;
     }
     m_out << "verify: genesis " << m_plan.genesisId << " DONE: every phase complete, behaviour 4, request cap "
-          << o.core.requestPerUserCap << ", gate OPEN, activation record written\n";
+          << o.core.requestPerUserCap << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "HELD (SUSPENDED/GENESIS)")
+          << ", activation record written\n";
+    return EXIT_OK;
+}
+
+int GenesisRunner::openGate()
+{
+    if (GateMode::HELD_FOR_GO_LIVE != m_plan.gate)
+    {
+        m_out << "open_gate: this genesis opens its gate itself (OPEN_AT_GENESIS)\n";
+        return EXIT_REFUSED;
+    }
+    Observed before;
+    std::string error;
+    if (!readState(before, error))
+    {
+        m_out << "open_gate: cannot read the clusters: " << error << "\n";
+        return EXIT_FAILED;
+    }
+    if (const std::string mode = activationModeRule(m_plan, before.activation); !mode.empty())
+    {
+        m_out << "open_gate: " << mode << "\n";
+        return EXIT_REFUSED;
+    }
+    const Assessment a = assess(m_plan, before);
+    if (Overall::COMPLETE != a.overall)
+    {
+        m_out << "open_gate: the genesis " << m_plan.genesisId << " is not complete: the state is "
+              << overallName(a.overall) << (a.detail.empty() ? "" : ": " + a.detail) << "\n";
+        return EXIT_REFUSED;
+    }
+    const std::string was = gateText(before.core);
+    if (GATE_OPEN == before.core.gateState)
+    {
+        m_out << "open_gate: before " << was << ", after " << was << "\n";
+        m_out << "open_gate: the global gate is already OPEN (nothing sent)\n";
+        m_out << "open_gate: global gate OPEN (already OPEN)\n";
+        return EXIT_OK;
+    }
+    if (!heldGate(before.core))
+    {
+        m_out << "open_gate: before " << was << ", after " << was << "\n";
+        char bits[16];
+        std::snprintf(bits, sizeof(bits), "%x", before.core.gateReasons);
+        m_out << "open_gate: the global gate is " << (GATE_OPEN == before.core.gateState ? "OPEN" : "SUSPENDED")
+              << " (reasons 0x" << bits << ": " << gateReasonNames(before.core.gateReasons)
+              << "); go-live opens only a gate held for it (0x20: GENESIS)\n";
+        return EXIT_REFUSED;
+    }
+    CoreFrame ack;
+    const std::int64_t corr = nextCorrelation();
+    if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0), corr, ack,
+            error))
+    {
+        m_out << "open_gate: before " << was << ", after not read\n";
+        if (CoreFrame::Kind::ORDER_REJECT == ack.kind && corr == ack.correlationId)
+        {
+            // an answer: the core refused the command itself (not an AdminAck)
+            m_out << "open_gate: the OPEN was refused: OrderReject reason " << str(ack.reason) << " "
+                  << wire::coreReasonName(ack.reason) << "\n";
+            return EXIT_FAILED;
+        }
+        m_out << "open_gate: the OPEN was sent and not answered: " << error
+              << "; run open_gate again: it reads the gate first\n";
+        return EXIT_FAILED;
+    }
+    if (wire::ADMIN_ACCEPTED != ack.result && wire::ADMIN_DUPLICATE != ack.result)
+    {
+        m_out << "open_gate: before " << was << ", after not read\n";
+        m_out << "open_gate: the OPEN was refused: " << ackText(ack) << "\n";
+        return EXIT_FAILED;
+    }
+    const char *answer = wire::adminResultName(ack.result);
+    Observed after;
+    if (!readState(after, error))
+    {
+        m_out << "open_gate: before " << was << ", after not read\n";
+        m_out << "open_gate: the OPEN was " << answer << " but the gate cannot be read back: " << error << "\n";
+        return EXIT_FAILED;
+    }
+    m_out << "open_gate: before " << was << ", after " << gateText(after.core) << "\n";
+    if (GATE_OPEN != after.core.gateState)
+    {
+        m_out << "open_gate: the OPEN was " << answer << " but the gate reads " << gateText(after.core) << "\n";
+        return EXIT_FAILED;
+    }
+    m_out << "open_gate: global gate OPEN (" << answer << ")\n";
     return EXIT_OK;
 }
 

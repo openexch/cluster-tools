@@ -103,6 +103,11 @@ public:
     int runPhase(Phase phase);
     int status();
     int verify();
+    // The go-live's ADMIN OPEN of a held genesis (HELD_FOR_GO_LIVE), once: refused (3, nothing sent) unless the plan
+    // holds the gate and the genesis is COMPLETE; nothing sent when the gate is already OPEN (0); one OPEN when the gate
+    // is held (SUSPENDED, exactly the GENESIS reason) and OPEN read back (0); refused (3) when any other reason is
+    // set; 1 when the OPEN was refused, not answered, or answered without the gate reading OPEN after it.
+    int openGate();
 
     // The state as read (the last read), for tests.
     bool readState(Observed &observed, std::string &error);

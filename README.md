@@ -361,13 +361,29 @@ ct-genesis <verb> genesis.json
 |---|---|---|
 | `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 12), then the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN |
+| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 12), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED with exactly the GENESIS reason, or OPEN) |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (the input's `limits` block: required, every key) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
-| `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN |
+| `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN (or held) |
 | `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 4) and a record naming this `genesisId` |
-| `status` | nothing | prints every phase, the last complete one and the next |
-| `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 4, the request cap, the gate OPEN, the record |
+| `status` | nothing | prints every phase, the last complete one and the next, the gate's reasons and the input's gate mode |
+| `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 4, the request cap, the gate OPEN (or held), the record |
+| `open_gate` | at most one ADMIN OPEN of the global gate, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
+
+The input's required `"gate"` key says who opens the core's global order-entry gate. `"OPEN_AT_GENESIS"`:
+`core_genesis` opens it, and the pair trades once the gateway set runs. `"HELD_FOR_GO_LIVE"`: nothing in the
+genesis opens it (orders are refused, deposits, withdrawals and queries flow), and `open_gate` sends the one ADMIN
+OPEN later, at a go-live. `open_gate` runs only on a complete genesis of a held input (else exit 3, nothing sent);
+it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS
+holds it (exit 3); after the OPEN it reads the gate back and prints both readings
+(`open_gate: before <gate>, after <gate>`); a refused OPEN, an OPEN not answered, or an answer without the gate
+reading OPEN is exit 1 (a refusal keeps the core's reason, an AdminAck or an OrderReject), and a rerun reads the
+gate first, so it never opens twice. A refusal for another reason names the reason bits (`SUSPENDED (reasons
+0x30: ME_CAPACITY, GENESIS)`). The activation record names the input's gate mode, and `status` prints it; `verify`
+and `open_gate` refuse an input whose mode is not the one the genesis ran with (a record written before the key is
+read as `OPEN_AT_GENESIS`). A held `core_genesis` judged with an `OPEN_AT_GENESIS` input reads PARTIAL, like an open
+one killed between its CoreConfig and its OPEN: no verb continues from it, so a recomposed input never opens a held
+gate.
 
 The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector and the bridges,
 `core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
