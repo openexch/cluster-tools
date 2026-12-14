@@ -10,11 +10,14 @@
 // same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
 // ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
 // duplicate ack), SetMoneyJournal has no reply. A "kill" budget ends every link's sends after n commands (the
-// process died; the clusters keep what they applied).
+// process died; the clusters keep what they applied). For the go-live's open_gate: every reply can arrive 1..N polls
+// after the command (replyDelayMax), the OPEN's AdminAck can be lost after the OPEN applied (gateAckLost), another
+// OPEN can commit first (beforeGate), and an answer can come without the gate opening (gateAckWithoutEffect).
 
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -104,6 +107,18 @@ struct Clusters
     std::vector<std::uint16_t> meCommands;
     std::int64_t sendBudget = -1; // -1 = unlimited; 0 = every later send fails (the process was killed)
     std::int64_t sends = 0;
+    // ---- the go-live's OPEN
+    int replyDelayMax = 0;              // > 0: each reply is held back 1..replyDelayMax polls (a seeded draw)
+    std::uint64_t delaySeed = 0x9E3779B97F4A7C15ULL;
+    bool gateAckLost = false;           // the OPEN applies, its AdminAck never arrives (the tool timed out)
+    bool gateAckWithoutEffect = false;  // the OPEN is answered DUPLICATE and changes nothing
+    std::function<void(Clusters &)> beforeGate; // runs before an OPEN is applied (another OPEN committed first)
+
+    int nextDelay()
+    {
+        delaySeed = delaySeed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return 1 + static_cast<int>((delaySeed >> 33) % static_cast<std::uint64_t>(replyDelayMax));
+    }
 
     void bindIfBridged()
     {
@@ -171,7 +186,17 @@ public:
             m_c.sendBudget--;
         }
         m_c.sends++;
+        const std::size_t before = m_inbox.size();
         handle(frame);
+        if (m_c.replyDelayMax > 0)
+        {
+            // the replies of this command arrive later: none is in the egress the next poll sees
+            while (m_inbox.size() > before)
+            {
+                m_later.emplace_back(m_c.nextDelay(), std::move(m_inbox.back()));
+                m_inbox.pop_back();
+            }
+        }
         return true;
     }
 
@@ -181,13 +206,33 @@ public:
         {
             m_inbox.push_back(heartbeat()); // the keep-warm of an idle ME
         }
-        while (!m_inbox.empty())
+        for (;;)
         {
-            const Bytes f = std::move(m_inbox.front());
-            m_inbox.pop_front();
-            if (onFrame(f.data(), f.size()))
+            while (!m_inbox.empty())
             {
-                return true;
+                const Bytes f = std::move(m_inbox.front());
+                m_inbox.pop_front();
+                if (onFrame(f.data(), f.size()))
+                {
+                    return true;
+                }
+            }
+            if (m_later.empty())
+            {
+                break;
+            }
+            // one poll passes: a held-back reply whose wait is over enters the egress
+            for (auto it = m_later.begin(); it != m_later.end();)
+            {
+                if (--it->first <= 0)
+                {
+                    m_inbox.push_back(std::move(it->second));
+                    it = m_later.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
             }
         }
         if (0 != timeoutMs)
@@ -317,10 +362,22 @@ private:
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 41, 0)); // REJECTED ME_LANE_INACTIVE
                     return;
                 }
+                if (m_c.beforeGate)
+                {
+                    m_c.beforeGate(m_c);
+                }
+                if (m_c.gateAckWithoutEffect)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 1, 0, 0));
+                    return;
+                }
                 const bool already = 0 == m_c.gate;
                 m_c.gate = 0;
                 m_c.gateReasons = 0;
-                m_inbox.push_back(adminAck(m.correlationId(), t, already ? 1 : 0, 0, 0));
+                if (!m_c.gateAckLost)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, already ? 1 : 0, 0, 0));
+                }
                 return;
             }
             case money::RiskConfigSet::sbeTemplateId():
@@ -521,6 +578,7 @@ private:
     Clusters &m_c;
     Principal m_p;
     std::deque<Bytes> m_inbox;
+    std::deque<std::pair<int, Bytes>> m_later; // replies held back, with the polls they still wait
 };
 
 class FakeLinks : public LinkFactory

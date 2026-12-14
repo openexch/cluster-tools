@@ -1,9 +1,13 @@
-// ct-genesis - the genesis of an empty ME and core pair, one phase per invocation, plus two read verbs.
+// ct-genesis - the genesis of an empty ME and core pair, one phase per invocation, plus two read verbs and open_gate.
 //
 //   ct-genesis <verb> <genesis.json>
 //   verbs, in order: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate
-//   read verbs:      status (the phase table, the last complete phase, the next one) and verify (exit 0 only when the
-//                    genesis is complete: every phase, behaviour 4, the request cap, the gate OPEN, the record)
+//   read verbs:      status (the phase table, the last complete phase, the next one, the gate's reasons and the
+//                    input's gate mode) and verify (exit 0 only when the genesis is complete: every phase, behaviour 4,
+//                    the request cap, the gate OPEN (or held, with "gate": "HELD_FOR_GO_LIVE"), the record)
+//   open_gate:       the one ADMIN OPEN of the global gate a HELD_FOR_GO_LIVE genesis left SUSPENDED (a go-live);
+//                    it reads the gate first: nothing is sent when it is OPEN, or when a reason other than GENESIS is
+//                    set (exit 3); after the OPEN it reads the gate back and prints both readings
 //
 // The operator (or the console's genesis operation) starts processes between the phases in the cut's order:
 // me_genesis, arm_money_journal, the money projector, the bridges, core_genesis, configure_risk, fund, verify_funded,
@@ -65,7 +69,8 @@ int usage()
     std::fprintf(stderr,
         "usage: ct-genesis <verb> <genesis.json>\n"
         "  phases: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate\n"
-        "  reads:  status verify\n");
+        "  reads:  status verify\n"
+        "  go-live: open_gate\n");
     return EXIT_USAGE;
 }
 
@@ -114,7 +119,7 @@ int main(int argc, char **argv)
     }
     const std::string verb = args[0];
     const auto phase = gn::phaseByName(verb);
-    if (!phase && "status" != verb && "verify" != verb)
+    if (!phase && "status" != verb && "verify" != verb && "open_gate" != verb)
     {
         std::fprintf(stderr, "ct-genesis: unknown verb '%s'\n", verb.c_str());
         return usage();
@@ -243,6 +248,10 @@ int main(int argc, char **argv)
         else if ("status" == verb)
         {
             rc = runner.status();
+        }
+        else if ("open_gate" == verb)
+        {
+            rc = runner.openGate();
         }
         else
         {

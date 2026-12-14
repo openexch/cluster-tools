@@ -12,6 +12,7 @@
 //
 //   {
 //     "genesisId": 7301...,                 // [1, 2^63-1], the ME meEpoch and the core genesisId (one value)
+//     "gate": "HELD_FOR_GO_LIVE",           // or "OPEN_AT_GENESIS": who opens the global order-entry gate (GateMode)
 //     "me": { the EngineConfig of adapters/json without "genesisId" (configVersion, impl, bookCapacity,
 //             maxMatchesPerOrder, maxOrdersPerLevel, behaviorVersion, commandLedgerCapacity, maxWireVersion,
 //             markets[{marketId, symbol, minPrice, maxPrice, tickSize}]) },
@@ -131,9 +132,22 @@ struct Funding
     std::int64_t requestIdLow = 0;
 };
 
+// Who opens the core's global order-entry gate. OPEN_AT_GENESIS: core_genesis sends the ADMIN OPEN itself (a fresh
+// cluster trades once the genesis is done). HELD_FOR_GO_LIVE: core_genesis leaves the gate SUSPENDED with exactly the
+// GENESIS reason, and `open_gate` sends the one ADMIN OPEN later (a go-live approval). Required in the input, no
+// default: every verb judges the same cluster with the same rule, so it travels with the one document all of them read.
+enum class GateMode : std::uint8_t
+{
+    OPEN_AT_GENESIS,
+    HELD_FOR_GO_LIVE,
+};
+
+const char *gateModeName(GateMode mode) noexcept;
+
 struct GenesisPlan
 {
     std::int64_t genesisId = 0;
+    GateMode gate = GateMode::OPEN_AT_GENESIS; // always set by parsePlan from the required "gate" key
     domain::EngineConfig me;          // normalized, genesisId = genesisId
     std::vector<CoreMarket> markets;  // ascending marketId
     std::vector<CoreAsset> assets;    // ascending assetId

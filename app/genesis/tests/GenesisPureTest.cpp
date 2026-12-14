@@ -1004,3 +1004,73 @@ TEST_CASE("settings: an unknown GENESIS_ variable is refused by name")
     REQUIRE(refused.size() == 1);
     CHECK(refused[0].find("GENESIS_REPLY_TIMEOUT is not a ct-genesis setting") != std::string::npos);
 }
+
+// ------------------------------------------------------------------ the gate mode
+
+TEST_CASE("plan: the gate mode is required, one of two strings, never defaulted")
+{
+    CHECK(gn::GateMode::OPEN_AT_GENESIS == gn::parsePlan(example()).plan.gate);
+    const gn::PlanResult held = gn::parsePlan(replaced(example(), "\"OPEN_AT_GENESIS\"", "\"HELD_FOR_GO_LIVE\""));
+    REQUIRE(held.ok());
+    CHECK(gn::GateMode::HELD_FOR_GO_LIVE == held.plan.gate);
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "  \"gate\": \"OPEN_AT_GENESIS\",\n", "")).errors,
+        "the genesis input.gate is required"));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"OPEN_AT_GENESIS\"", "\"OPEN\"")).errors,
+        "the genesis input.gate must be \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\", got \"OPEN\""));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"OPEN_AT_GENESIS\"", "1")).errors,
+        "the genesis input.gate must be \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\", got "));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"gate\": \"OPEN_AT_GENESIS\",",
+                                       "\"gate\": \"OPEN_AT_GENESIS\", \"gate\": \"HELD_FOR_GO_LIVE\",")).errors,
+        "duplicate key \"gate\""));
+}
+
+TEST_CASE("state: a held genesis is done at SUSPENDED/GENESIS exactly; any other reason is foreign")
+{
+    gn::GenesisPlan p = plan();
+    p.gate = gn::GateMode::HELD_FOR_GO_LIVE;
+    gn::Observed o;
+    o.meEpoch = p.genesisId;
+    o.core.journalEnabled = true;
+    o.core.configVersion = 1;
+    o.core.behaviorVersion = 4;
+    o.core.genesisId = p.genesisId;
+    o.core.gateState = gn::GATE_SUSPENDED;
+    o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+    const auto coreLine = [&](const gn::GenesisPlan &plan_) { return gn::assess(plan_, o).lines[2]; };
+    CHECK(gn::PhaseStatus::DONE == coreLine(p).status);
+    CHECK(std::string::npos != coreLine(p).detail.find("held for the go-live"));
+    o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT | (1u << 2); // BRIDGE_HALT beside GENESIS
+    CHECK(gn::PhaseStatus::FOREIGN == coreLine(p).status);
+    CHECK(coreLine(p).detail == "the global gate is SUSPENDED (reasons 0x24), a held genesis expects SUSPENDED/GENESIS (0x20)");
+    // the same held gate under an OPEN_AT_GENESIS plan is a core_genesis that has not opened it yet
+    o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+    CHECK(gn::PhaseStatus::PARTIAL == coreLine(plan()).status);
+}
+
+TEST_CASE("state: the funded check takes the gate rule of the plan's mode")
+{
+    gn::GenesisPlan held = plan();
+    held.gate = gn::GateMode::HELD_FOR_GO_LIVE;
+    gn::CoreObserved c;
+    c.gateState = gn::GATE_SUSPENDED;
+    c.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+    CHECK(gn::gateRule(held, c).empty());
+    CHECK(gn::gateRule(plan(), c) == "the global gate is SUSPENDED (reasons 0x20)");
+    c.gateReasons = gn::GATE_REASON_GENESIS_BIT | (1u << 1);
+    CHECK(gn::gateRule(held, c) == "the global gate is SUSPENDED (reasons 0x22), a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN");
+    c.gateState = gn::GATE_OPEN;
+    c.gateReasons = 0;
+    CHECK(gn::gateRule(held, c).empty());
+    CHECK(gn::gateRule(plan(), c).empty());
+    // fundedCheck reads it: a funded held state passes at SUSPENDED/GENESIS
+    gn::Observed o;
+    o.core.journalEnabled = true;
+    o.core.gateState = gn::GATE_SUSPENDED;
+    o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+    for (const auto &[key, total] : gn::expectedBalances(held))
+    {
+        o.core.balances[key] = { total, 0 };
+    }
+    CHECK(gn::fundedCheck(held, o).empty());
+    CHECK(gn::fundedCheck(plan(), o) == "the global gate is SUSPENDED (reasons 0x20)");
+}

@@ -22,13 +22,16 @@
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
 //   arm_money_journal  ADMIN SetMoneyJournal on; done when the feed report says journalEnabled
-//   core_genesis       CoreConfig 1 at behaviour 4 (ADOPTed directly on the virgin ledger), then the ADMIN OPEN of the
-//                      global gate (retried until the bridge's bind of the ME epoch is in the log); done at config 1,
-//                      behaviour 4, the plan's genesisId and the gate OPEN
+//   core_genesis       CoreConfig 1 at behaviour 4 (ADOPTed directly on the virgin ledger), then, with the plan's gate
+//                      OPEN_AT_GENESIS, the ADMIN OPEN of the global gate (retried until the bridge's bind of the ME
+//                      epoch is in the log); done at config 1, behaviour 4, the plan's genesisId and the gate OPEN. With
+//                      HELD_FOR_GO_LIVE nothing opens the gate: done at the same record with the gate held (SUSPENDED
+//                      with exactly the GENESIS reason) or OPEN (opened later by open_gate); any other gate is foreign
 //   configure_risk     a RiskConfigSet per plan row, then CoreLimitsSet; done when every row and the limits record read
 //                      back equal to the plan
 //   fund               the TOOL deposits; done when the balances equal the funding table exactly and nothing is held
 //   verify_funded      a check, not a state: the funded balances, no hold, no order, the journal armed, the gate OPEN
+//                      (held or OPEN with HELD_FOR_GO_LIVE)
 //   activate           sends nothing: checks the genesis record and the funded state, then writes the activation record;
 //                      done when the core reads the genesis record and the record names this genesisId
 // A cluster is EMPTY when nothing above has happened and no money, order or feed fact exists. A verb runs only on the
@@ -185,6 +188,14 @@ std::string buildToken(const std::string &body);
 // A genesis is run by members of a single build: within each cluster every listed member answered and names the same
 // known build (not "unknown"). Empty = holds. Otherwise the reason, naming every member and its build or problem.
 std::string buildRefusal(const std::vector<MemberBuild> &members);
+
+// The global gate as status prints it: "OPEN (reasons 0x0)", "SUSPENDED (reasons 0x20)".
+std::string gateText(const CoreObserved &core);
+// The gate a HELD_FOR_GO_LIVE genesis leaves: SUSPENDED with exactly the GENESIS reason (0x20), nothing else.
+bool heldGate(const CoreObserved &core);
+// The gate rule of the plan's mode once core_genesis is done: OPEN; with HELD_FOR_GO_LIVE also held. Empty = holds,
+// otherwise the reason.
+std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
 
 // The check of verify_funded on the observed state (empty = passes).
 std::string fundedCheck(const GenesisPlan &plan, const Observed &observed);

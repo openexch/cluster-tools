@@ -58,6 +58,32 @@ const char *overallName(Overall overall) noexcept
     return "?";
 }
 
+std::string gateText(const CoreObserved &c)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%x", c.gateReasons);
+    return std::string(GATE_OPEN == c.gateState ? "OPEN" : "SUSPENDED") + " (reasons 0x" + buf + ")";
+}
+
+bool heldGate(const CoreObserved &c)
+{
+    return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == c.gateReasons;
+}
+
+std::string gateRule(const GenesisPlan &plan, const CoreObserved &c)
+{
+    if (GATE_OPEN == c.gateState)
+    {
+        return {};
+    }
+    if (GateMode::HELD_FOR_GO_LIVE == plan.gate)
+    {
+        return heldGate(c) ? std::string() :
+            "the global gate is " + gateText(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN";
+    }
+    return "the global gate is " + gateText(c);
+}
+
 std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> expectedBalances(const GenesisPlan &plan)
 {
     std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> want;
@@ -78,16 +104,6 @@ std::string str(std::int64_t v)
 bool genesisGate(const CoreObserved &c)
 {
     return GATE_SUSPENDED == c.gateState && 0 != (c.gateReasons & GATE_REASON_GENESIS_BIT);
-}
-
-std::string gateText(const CoreObserved &c)
-{
-    return std::string(GATE_OPEN == c.gateState ? "OPEN" : "SUSPENDED") + " (reasons 0x" +
-        [&] {
-            char buf[16];
-            std::snprintf(buf, sizeof(buf), "%x", c.gateReasons);
-            return std::string(buf);
-        }() + ")";
 }
 
 const MarketReport *reportOf(const CoreObserved &c, std::int32_t marketId)
@@ -202,6 +218,18 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
+        return l;
+    }
+    if (GateMode::HELD_FOR_GO_LIVE == plan.gate)
+    {
+        if (heldGate(c))
+        {
+            l.status = PhaseStatus::DONE;
+            l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c) + " held for the go-live";
+            return l;
+        }
+        l.status = PhaseStatus::FOREIGN;
+        l.detail = "the global gate is " + gateText(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20)";
         return l;
     }
     l.status = PhaseStatus::PARTIAL;
@@ -346,7 +374,7 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
 {
     const CoreObserved &c = o.core;
     if (!c.journalEnabled) return "the money journal is not armed";
-    if (GATE_OPEN != c.gateState) return "the global gate is " + gateText(c);
+    if (const std::string gate = gateRule(plan, c); !gate.empty()) return gate;
     if (0 != c.holds) return str(static_cast<std::int64_t>(c.holds)) + " hold(s)";
     if (0 != c.orders) return str(static_cast<std::int64_t>(c.orders)) + " order(s)";
     const PhaseLine fund = fundLine(plan, o, false);
