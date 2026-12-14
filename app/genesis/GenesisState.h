@@ -107,6 +107,9 @@ struct ActivationSeen
 {
     bool present = false;
     std::int64_t genesisId = 0;
+    // The record's top-level "gate": the mode the genesis ran with. Empty for a record written before the key existed:
+    // that tool always opened the gate at the genesis (read as OPEN_AT_GENESIS).
+    std::string gateMode;
     std::string problem; // a record that exists but cannot be read
 };
 
@@ -196,6 +199,13 @@ bool heldGate(const CoreObserved &core);
 // The gate rule of the plan's mode once core_genesis is done: OPEN; with HELD_FOR_GO_LIVE also held. Empty = holds,
 // otherwise the reason.
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
+
+// The core's GateReason names of a reason set, ascending bit order ("ME_CAPACITY, GENESIS"); a bit the core does not
+// define is "bit <n>".
+std::string gateReasonNames(std::uint32_t reasons);
+// The activation record's gate mode against the input's: empty = the same (or no record); otherwise the reason. A
+// genesis is judged with the mode it ran with, so a recomposed input can never re-judge a held genesis as an open one.
+std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation);
 
 // The check of verify_funded on the observed state (empty = passes).
 std::string fundedCheck(const GenesisPlan &plan, const Observed &observed);

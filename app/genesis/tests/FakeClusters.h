@@ -112,6 +112,7 @@ struct Clusters
     std::uint64_t delaySeed = 0x9E3779B97F4A7C15ULL;
     bool gateAckLost = false;           // the OPEN applies, its AdminAck never arrives (the tool timed out)
     bool gateAckWithoutEffect = false;  // the OPEN is answered DUPLICATE and changes nothing
+    bool gateOrderReject = false;       // the OPEN is answered with an OrderReject (UNAUTHORIZED_CLASS), not applied
     std::function<void(Clusters &)> beforeGate; // runs before an OPEN is applied (another OPEN committed first)
 
     int nextDelay()
@@ -366,6 +367,11 @@ private:
                 {
                     m_c.beforeGate(m_c);
                 }
+                if (m_c.gateOrderReject)
+                {
+                    m_inbox.push_back(orderReject(m.correlationId(), t, 20));
+                    return;
+                }
                 if (m_c.gateAckWithoutEffect)
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 1, 0, 0));
@@ -608,6 +614,13 @@ public:
         if (s.present)
         {
             s.genesisId = std::stoll(text.substr(at + 13));
+        }
+        // the top-level "gate" (two spaces in), not core.gate
+        const std::string key = "\n  \"gate\": \"";
+        if (const auto g = text.find(key); std::string::npos != g)
+        {
+            const auto from = g + key.size();
+            s.gateMode = text.substr(from, text.find('"', from) - from);
         }
         return s;
     }

@@ -6,7 +6,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -665,8 +669,8 @@ TEST_CASE("open_gate: a reason beside GENESIS is refused and nothing is sent")
     CHECK(gn::EXIT_REFUSED == h.openGate());
     CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
     CHECK(1 == h.clusters.gate);
-    CHECK(contains(h.out.str(),
-        "open_gate: the global gate is SUSPENDED (reasons 0x30); go-live opens only a gate held for it (0x20)\n"));
+    CHECK(contains(h.out.str(), "open_gate: the global gate is SUSPENDED (reasons 0x30: ME_CAPACITY, GENESIS); go-live "
+                                "opens only a gate held for it (0x20: GENESIS)\n"));
 }
 
 TEST_CASE("open_gate: a DUPLICATE counts only when the gate reads OPEN after it")
@@ -729,4 +733,108 @@ TEST_CASE("open_gate: refused on a genesis that opens its own gate, and on one n
         CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
         CHECK(contains(h.out.str(), "open_gate: the genesis 7301000000000001 is not complete: the state is PREFIX"));
     }
+}
+
+TEST_CASE("a held core_genesis judged again with an OPEN_AT_GENESIS input is not a prefix: no OPEN is sent")
+{
+    // From the clusters alone a held core_genesis and an open one killed between its CoreConfig and its OPEN look the
+    // same (CoreConfig 1, gate SUSPENDED/GENESIS). Both are PARTIAL under an OPEN_AT_GENESIS input, so no verb
+    // continues from there: the recovery is wipe and redo, and a recomposed input can never open the held gate.
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h, 3); // me_genesis, arm_money_journal, core_genesis held
+    REQUIRE(1 == h.clusters.gate);
+    h.p.gate = gn::GateMode::OPEN_AT_GENESIS;
+    const std::string s = h.statusText();
+    CHECK(contains(s, line("core_genesis", "PARTIAL")));
+    CHECK(contains(s, "CoreConfig 1 recorded, the global gate is SUSPENDED (reasons 0x20)"));
+    for (gn::Phase phase : { gn::Phase::CORE_GENESIS, gn::Phase::CONFIGURE_RISK, gn::Phase::FUND, gn::Phase::ACTIVATE })
+    {
+        CAPTURE(gn::phaseName(phase));
+        h.out.str("");
+        CHECK(gn::EXIT_REFUSED == h.run(phase));
+        CHECK(contains(h.out.str(), "genesis state is not a prefix of the plan: core_genesis is PARTIAL"));
+    }
+    CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(1 == h.clusters.gate);
+}
+
+TEST_CASE("a complete held genesis judged with an OPEN_AT_GENESIS input: the activation record's mode refuses it")
+{
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.p.gate = gn::GateMode::OPEN_AT_GENESIS;
+    const std::string s = h.statusText();
+    CHECK(contains(s, "activation record: present, genesis 7301000000000001, gate mode HELD_FOR_GO_LIVE\n"));
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(contains(h.out.str(), "NOT DONE: the activation record of genesis 7301000000000001 names gate mode "
+                                "HELD_FOR_GO_LIVE, the input names OPEN_AT_GENESIS"));
+    h.out.str("");
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::CORE_GENESIS));
+    CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    // and the other way: a held input on an open genesis's record is refused by open_gate before anything else
+    Harness open;
+    fullGenesis(open);
+    const std::size_t sent = open.sentOf(gn::wire::T_ORDER_ENTRY_GATE);
+    open.p.gate = gn::GateMode::HELD_FOR_GO_LIVE;
+    open.out.str("");
+    gn::GenesisRunner runner(open.p, open.links, open.store, open.options(), open.out);
+    CHECK(gn::EXIT_REFUSED == runner.openGate());
+    CHECK(sent == open.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(contains(open.out.str(), "open_gate: the activation record of genesis 7301000000000001 names gate mode "
+                                   "OPEN_AT_GENESIS, the input names HELD_FOR_GO_LIVE"));
+}
+
+TEST_CASE("open_gate: SUSPENDED with no reason, with ADMIN beside GENESIS, or APPLY_FAULT beside it, is refused")
+{
+    gn::seams::resetForTest();
+    const std::pair<std::uint32_t, const char *> cases[] = { { 0x0u, "0x0: none" }, { 0x21u, "0x21: ADMIN, GENESIS" },
+        { 0x60u, "0x60: GENESIS, APPLY_FAULT" } };
+    for (const auto &[reasons, named] : cases)
+    {
+        CAPTURE(reasons);
+        HeldHarness h;
+        heldGenesis(h);
+        h.clusters.gateReasons = reasons;
+        h.out.str("");
+        CHECK(gn::EXIT_REFUSED == h.openGate());
+        CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+        CHECK(contains(h.out.str(), std::string("open_gate: the global gate is SUSPENDED (reasons ") + named + ")"));
+    }
+}
+
+TEST_CASE("open_gate: an OrderReject answering the OPEN is a refusal, not a missing answer")
+{
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.clusters.gateOrderReject = true;
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.openGate());
+    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(contains(h.out.str(), "open_gate: the OPEN was refused: OrderReject reason 20 UNAUTHORIZED_CLASS\n"));
+    CHECK_FALSE(contains(h.out.str(), "not answered"));
+}
+
+TEST_CASE("the activation record file: its gate mode is read; another value makes the record unreadable")
+{
+    char dir[] = "/tmp/ct-genesis-record-XXXXXX";
+    REQUIRE(nullptr != ::mkdtemp(dir));
+    const std::string path = std::string(dir) + "/activation.json";
+    gn::FileActivationStore store(path);
+    std::string error;
+    REQUIRE(store.write("{\"genesisId\": 7, \"gate\": \"HELD_FOR_GO_LIVE\", \"core\": {\"gate\": \"SUSPENDED\"}}", error));
+    gn::ActivationSeen seen = store.read();
+    CHECK(seen.present);
+    CHECK("HELD_FOR_GO_LIVE" == seen.gateMode);
+    REQUIRE(store.write("{\"genesisId\": 7}", error));
+    CHECK(store.read().gateMode.empty()); // a record of the tool before the key: read as OPEN_AT_GENESIS
+    REQUIRE(store.write("{\"genesisId\": 7, \"gate\": \"OPEN\"}", error));
+    seen = store.read();
+    CHECK_FALSE(seen.present);
+    CHECK(contains(seen.problem, "gate is not \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\""));
+    std::remove(path.c_str());
+    ::rmdir(dir);
 }

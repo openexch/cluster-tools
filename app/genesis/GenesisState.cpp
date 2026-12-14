@@ -65,6 +65,39 @@ std::string gateText(const CoreObserved &c)
     return std::string(GATE_OPEN == c.gateState ? "OPEN" : "SUSPENDED") + " (reasons 0x" + buf + ")";
 }
 
+std::string gateReasonNames(std::uint32_t reasons)
+{
+    // core-domain GateReason (bit = code)
+    static const char *const NAMES[] = { "ADMIN", "RETENTION_BUDGET", "BRIDGE_HALT", "RECOVERY", "ME_CAPACITY",
+        "GENESIS", "APPLY_FAULT", "ME_LEG_LIVE", "ME_BEHAVIOR" };
+    std::string out;
+    for (std::uint32_t bit = 0; bit < 32; ++bit)
+    {
+        if (0 == (reasons & (1u << bit)))
+        {
+            continue;
+        }
+        out += out.empty() ? "" : ", ";
+        out += bit < sizeof(NAMES) / sizeof(NAMES[0]) ? std::string(NAMES[bit]) : "bit " + std::to_string(bit);
+    }
+    return out.empty() ? std::string("none") : out;
+}
+
+std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation)
+{
+    if (!activation.present || activation.genesisId != plan.genesisId)
+    {
+        return {};
+    }
+    const std::string ran = activation.gateMode.empty() ? std::string("OPEN_AT_GENESIS") : activation.gateMode;
+    if (ran == gateModeName(plan.gate))
+    {
+        return {};
+    }
+    return "the activation record of genesis " + std::to_string(plan.genesisId) + " names gate mode " + ran +
+        ", the input names " + gateModeName(plan.gate) + ": judge the genesis with the input it ran with";
+}
+
 bool heldGate(const CoreObserved &c)
 {
     return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == c.gateReasons;

@@ -88,6 +88,17 @@ ActivationSeen FileActivationStore::read()
         return seen;
     }
     seen.genesisId = id->integer;
+    if (const json::Value *gate = parsed.value.find("gate"))
+    {
+        if (json::Value::Kind::STRING != gate->kind ||
+            ("HELD_FOR_GO_LIVE" != gate->text && "OPEN_AT_GENESIS" != gate->text))
+        {
+            seen.problem = m_path + ": gate is not \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\"";
+            seen.present = false;
+            return seen;
+        }
+        seen.gateMode = gate->text;
+    }
     return seen;
 }
 
@@ -833,7 +844,9 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
     m_out << "mode: " << gateModeName(m_plan.gate) << "\n";
     m_out << "activation record: "
           << (!o.activation.problem.empty() ? "unreadable: " + o.activation.problem :
-              o.activation.present ? "present, genesis " + str(o.activation.genesisId) : std::string("absent"))
+              o.activation.present ? "present, genesis " + str(o.activation.genesisId) + ", gate mode " +
+                      (o.activation.gateMode.empty() ? std::string("OPEN_AT_GENESIS (no key)") : o.activation.gateMode) :
+                  std::string("absent"))
           << "\n";
     m_out << "last complete phase: " << (a.lastComplete ? phaseName(*a.lastComplete) : "none") << "\n";
     switch (a.overall)
@@ -883,6 +896,10 @@ int GenesisRunner::verify()
     {
         why = std::string("the state is ") + overallName(a.overall) + (a.detail.empty() ? "" : ": " + a.detail);
     }
+    else if (const std::string mode = activationModeRule(m_plan, o.activation); !mode.empty())
+    {
+        why = mode;
+    }
     else if (const std::string gate = gateRule(m_plan, o.core); !gate.empty())
     {
         why = gate;
@@ -917,6 +934,11 @@ int GenesisRunner::openGate()
         m_out << "open_gate: cannot read the clusters: " << error << "\n";
         return EXIT_FAILED;
     }
+    if (const std::string mode = activationModeRule(m_plan, before.activation); !mode.empty())
+    {
+        m_out << "open_gate: " << mode << "\n";
+        return EXIT_REFUSED;
+    }
     const Assessment a = assess(m_plan, before);
     if (Overall::COMPLETE != a.overall)
     {
@@ -935,7 +957,11 @@ int GenesisRunner::openGate()
     if (!heldGate(before.core))
     {
         m_out << "open_gate: before " << was << ", after " << was << "\n";
-        m_out << "open_gate: the global gate is " << was << "; go-live opens only a gate held for it (0x20)\n";
+        char bits[16];
+        std::snprintf(bits, sizeof(bits), "%x", before.core.gateReasons);
+        m_out << "open_gate: the global gate is " << (GATE_OPEN == before.core.gateState ? "OPEN" : "SUSPENDED")
+              << " (reasons 0x" << bits << ": " << gateReasonNames(before.core.gateReasons)
+              << "); go-live opens only a gate held for it (0x20: GENESIS)\n";
         return EXIT_REFUSED;
     }
     CoreFrame ack;
@@ -944,6 +970,13 @@ int GenesisRunner::openGate()
             error))
     {
         m_out << "open_gate: before " << was << ", after not read\n";
+        if (CoreFrame::Kind::ORDER_REJECT == ack.kind && corr == ack.correlationId)
+        {
+            // an answer: the core refused the command itself (not an AdminAck)
+            m_out << "open_gate: the OPEN was refused: OrderReject reason " << str(ack.reason) << " "
+                  << wire::coreReasonName(ack.reason) << "\n";
+            return EXIT_FAILED;
+        }
         m_out << "open_gate: the OPEN was sent and not answered: " << error
               << "; run open_gate again: it reads the gate first\n";
         return EXIT_FAILED;

@@ -377,8 +377,13 @@ OPEN later, at a go-live. `open_gate` runs only on a complete genesis of a held 
 it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS
 holds it (exit 3); after the OPEN it reads the gate back and prints both readings
 (`open_gate: before <gate>, after <gate>`); a refused OPEN, an OPEN not answered, or an answer without the gate
-reading OPEN is exit 1, and a rerun reads the gate first, so it never opens twice. The activation record names
-the input's gate mode.
+reading OPEN is exit 1 (a refusal keeps the core's reason, an AdminAck or an OrderReject), and a rerun reads the
+gate first, so it never opens twice. A refusal for another reason names the reason bits (`SUSPENDED (reasons
+0x30: ME_CAPACITY, GENESIS)`). The activation record names the input's gate mode, and `status` prints it; `verify`
+and `open_gate` refuse an input whose mode is not the one the genesis ran with (a record written before the key is
+read as `OPEN_AT_GENESIS`). A held `core_genesis` judged with an `OPEN_AT_GENESIS` input reads PARTIAL, like an open
+one killed between its CoreConfig and its OPEN: no verb continues from it, so a recomposed input never opens a held
+gate.
 
 The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector and the bridges,
 `core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
