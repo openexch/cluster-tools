@@ -149,6 +149,14 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-sbe-schema-ids.py" ${_ct_sbe_ids_args})
     add_test(NAME sbe_schema_ids.negative_controls
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-sbe-schema-ids.py" --self-test)
+
+    # Every shipped ELF finds its libraries through RUNPATH $ORIGIN alone (the host gives no LD_LIBRARY_PATH): the
+    # checker's refusals (absolute or cwd-relative RUNPATH, DT_RPATH, no RUNPATH, a loaded library without one, a
+    # library the set does not ship) on ELF files built here with the C compiler. Every configuration (python3,
+    # readelf and cc only). media_driver.runpath below holds the real media driver to it, publish.yml the stripped set.
+    add_test(NAME elf_runpath.negative_controls
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-elf-runpath.py" --self-test
+            --cc "${CMAKE_C_COMPILER}")
 endif()
 find_package(Threads REQUIRED)
 
@@ -212,6 +220,20 @@ if(BUILD_TESTING)
 endif()
 if(WITH_AERON AND CT_BUILD_MEDIA_DRIVER AND BUILD_TESTING)
     add_subdirectory(tests/aeron-driver) # The Aeron C media driver as built here: aeron_driver.elicit_setup_retry
+    # The media driver as it ships (cmake/VerifiedDependencies.cmake builds the three files into one directory with
+    # RUNPATH $ORIGIN): the checker passes on it, and aeronmd starts with nothing in its environment but AERON_DIR.
+    add_test(NAME media_driver.runpath
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-elf-runpath.py"
+            "$<TARGET_FILE:aeronmd>" "$<TARGET_FILE:aeron_driver>" "$<TARGET_FILE:aeron>")
+    add_test(NAME media_driver.bare_start
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-bare-start.sh" "$<TARGET_FILE:aeronmd>")
+    set_tests_properties(media_driver.bare_start PROPERTIES TIMEOUT 60)
+endif()
+if(BUILD_TESTING AND TARGET ct-forwarder AND TARGET ct-bridge AND TARGET ct-genesis)
+    # The published tools carry no absolute RUNPATH either (they link Aeron statically and need only system libraries)
+    add_test(NAME release_tools.runpath
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-elf-runpath.py"
+            "$<TARGET_FILE:ct-forwarder>" "$<TARGET_FILE:ct-bridge>" "$<TARGET_FILE:ct-genesis>")
 endif()
 if(CT_SESSION_STUB)
     add_subdirectory(app/session-stub)

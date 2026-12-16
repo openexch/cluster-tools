@@ -64,8 +64,8 @@ esac
 for f in "$home/aeronmd" "$home/driver.properties" "$home/driver-$AERON_DRIVER_PROFILE.properties" ${idle:+"$idle"}; do
     [ -r "$f" ] || refuse "$f is missing (the published cluster-tools set at CT_HOME=$home)"
 done
-LD_LIBRARY_PATH=$home${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-export AERON_DIR LD_LIBRARY_PATH
+# aeronmd finds libaeron_driver.so and libaeron.so beside itself through its RUNPATH $ORIGIN: no library path is set.
+export AERON_DIR
 
 set -- "$home/aeronmd" "$home/driver.properties" "$home/driver-$AERON_DRIVER_PROFILE.properties"
 [ -z "$idle" ] || set -- "$@" "$idle"

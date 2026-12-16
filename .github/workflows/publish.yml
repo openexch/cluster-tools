@@ -409,20 +409,29 @@ jobs:
       # shipped alongside, or a library a stock ubuntu 24.04 install of this architecture already
       # has — the runner has -dev packages the box does not, so an allowlist, not
       # just "ldd found everything here".
+      #
+      # The host runs every file of the set with no library path of its own: a shipped library is found only through
+      # the RUNPATH $ORIGIN of the file that needs it (cmake/VerifiedDependencies.cmake). scripts/check-elf-runpath.py
+      # refuses an absolute or cwd-relative RUNPATH, a DT_RPATH and a shipped library not found through RUNPATH; then
+      # ldd and the start smokes run with no loader variables either, so a set that loads only with help never ships.
       - name: Verify the set runs on a bare box
         run: |
           set -euo pipefail
+          # A commit from before the RUNPATH rule ships a media driver the host cannot start: refused, never published.
+          [ -f scripts/check-elf-runpath.py ] || { echo "::error::this commit has no scripts/check-elf-runpath.py (it predates the RUNPATH rule)"; exit 1; }
+          # shellcheck disable=SC2046 # one path per word
+          python3 -I scripts/check-elf-runpath.py $(for f in ${BINARIES}; do printf 'dist/%s ' "$f"; done)
           cd dist
           for f in ${BINARIES}; do
             echo "== $f"
-            LD_LIBRARY_PATH=. ldd "$f"
-            if LD_LIBRARY_PATH=. ldd "$f" | grep -q 'not found'; then
+            env -i ldd "$f"
+            if env -i ldd "$f" | grep -q 'not found'; then
               echo "::error::$f has unresolved dependencies"; exit 1
             fi
             # Anchored on the .so suffix so libc cannot accidentally admit
             # libcrypto, and the loader is matched by its absolute path too —
             # ldd prints it as /lib/ld-linux-aarch64.so.1.
-            BAD=$(LD_LIBRARY_PATH=. ldd "$f" | awk '{print $1}' | grep -vE \
+            BAD=$(env -i ldd "$f" | awk '{print $1}' | grep -vE \
               "^(linux-vdso\.so|${LOADER_RE}|libaeron_driver\.so|libaeron\.so|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libstdc\+\+\.so|libgcc_s\.so)" \
               || true)
             if [ -n "$BAD" ]; then
@@ -453,20 +462,20 @@ jobs:
           # console launches it, on the shipped properties and each overlay, so a value
           # or token this aeronmd rejects fails here, not on the box.
           rc=0
-          AERON_DIR=$(mktemp -d) LD_LIBRARY_PATH=. timeout 2 ./aeronmd >/dev/null 2>&1 || rc=$?
-          [ "$rc" -eq 124 ] || { echo "::error::aeronmd did not stay up (rc=$rc)"; exit 1; }
+          env -i AERON_DIR="$(mktemp -d)" timeout 2 ./aeronmd >/dev/null 2>&1 || rc=$?
+          [ "$rc" -eq 124 ] || { echo "::error::aeronmd with an empty environment did not stay up (rc=$rc)"; exit 1; }
           # driver.properties asks for 4 MB socket buffers; the box raises the kernel limits to
           # fit them (match deploy/tuning/system-tuning.sh), so the runner does the same first.
           sudo sysctl -q -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
           for overlay in driver-dev.properties driver-prod.properties; do
             rc=0
-            AERON_DIR=$(mktemp -u -p /dev/shm aeron-publish-XXXXXX) LD_LIBRARY_PATH=. \
+            env -i AERON_DIR="$(mktemp -u -p /dev/shm aeron-publish-XXXXXX)" \
               timeout 2 ./aeronmd driver.properties "$overlay" > "aeronmd-${overlay}.log" 2>&1 || rc=$?
             [ "$rc" -eq 124 ] || { cat "aeronmd-${overlay}.log"; echo "::error::aeronmd on driver.properties + $overlay did not stay up (rc=$rc)"; exit 1; }
             # and each idle overlay after it, as the console appends the profile's idle mode
             for idle in driver-idle-busy_spin.properties driver-idle-backoff.properties driver-idle-sleep.properties; do
               rc=0
-              AERON_DIR=$(mktemp -u -p /dev/shm aeron-publish-XXXXXX) LD_LIBRARY_PATH=. \
+              env -i AERON_DIR="$(mktemp -u -p /dev/shm aeron-publish-XXXXXX)" \
                 timeout 2 ./aeronmd driver.properties "$overlay" "$idle" > "aeronmd-${overlay}-${idle}.log" 2>&1 || rc=$?
               [ "$rc" -eq 124 ] || { cat "aeronmd-${overlay}-${idle}.log"; echo "::error::aeronmd on driver.properties + $overlay + $idle did not stay up (rc=$rc)"; exit 1; }
             done
