@@ -298,5 +298,21 @@ add_subdirectory("${AERON_SRC}" aeron EXCLUDE_FROM_ALL)
 if(CT_BUILD_MEDIA_DRIVER)
     # aeronmd is EXCLUDE_FROM_ALL inside the aeron tree; pull it into the default build.
     add_custom_target(ct_media_driver ALL DEPENDS aeronmd aeron_driver aeron)
+    # The published media driver is one flat directory: aeronmd, libaeron_driver.so and libaeron.so side by side
+    # (publish.yml; the console stages them as they are and runs aeronmd with no LD_* in its environment). So each of
+    # the three carries RUNPATH $ORIGIN and nothing else: aeronmd finds libaeron_driver.so next to itself, and
+    # libaeron_driver.so finds libaeron.so next to itself (a RUNPATH is not inherited by the libraries a binary loads).
+    # Aeron's own default is an absolute build-tree RUNPATH, which points nowhere on a box. The three are built into one
+    # directory with that RUNPATH already set, so the build tree runs the very layout that ships
+    # (scripts/check-elf-runpath.py checks it: media_driver.runpath, and publish.yml on the stripped files).
+    set(CT_MEDIA_DRIVER_DIR "${CMAKE_BINARY_DIR}/aeron/media-driver")
+    set_target_properties(aeronmd aeron_driver aeron PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CT_MEDIA_DRIVER_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY "${CT_MEDIA_DRIVER_DIR}"
+        BUILD_WITH_INSTALL_RPATH ON
+        INSTALL_RPATH "$ORIGIN")
+    target_link_options(aeronmd PRIVATE "LINKER:--enable-new-dtags")
+    target_link_options(aeron_driver PRIVATE "LINKER:--enable-new-dtags")
+    target_link_options(aeron PRIVATE "LINKER:--enable-new-dtags")
 endif()
 endif()

@@ -449,7 +449,8 @@ harness bump's regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose `SHA
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,
 `driver-dev.properties`, `driver-prod.properties`, the idle overlays `driver-idle-busy_spin.properties`,
 `driver-idle-backoff.properties` and `driver-idle-sleep.properties`, and a `manifest.json` with per-file sha256 under
-the commit sha (or the tag). Run them with `LD_LIBRARY_PATH` pointing at the artifact directory; run a driver as
+the commit sha (or the tag). Every ELF file carries RUNPATH `$ORIGIN` (no absolute path), so the set runs from any one directory with no
+`LD_LIBRARY_PATH` (`scripts/check-elf-runpath.py` refuses a set that would need one); run a driver as
 `aeronmd driver.properties driver-<dev|prod>.properties [driver-idle-<mode>.properties]` (a later file wins: the
 profile overlay sets the threading, the idle overlay the idle strategies; `deploy/bin/aeronmd-launch` adds it from
 `AERON_DRIVER_IDLE_MODE`).
