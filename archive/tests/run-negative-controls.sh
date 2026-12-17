@@ -37,6 +37,7 @@ while IFS='|' read -r test rule why expected; do
     fi
     if [ "$status" -ne 1 ] || ! grep -q 'ERROR: ' "$OUT"; then
         echo "FAIL $test with $rule off: not an assertion failure (exit $status, a crash is no RED)"
+        tail -n 20 "$OUT"
         FAILED=$((FAILED + 1))
         continue
     fi
