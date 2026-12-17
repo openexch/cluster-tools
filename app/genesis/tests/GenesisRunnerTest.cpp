@@ -991,6 +991,20 @@ TEST_CASE("catalog: empty funding never accepts an unplanned balance or a missin
     CHECK(0 == h.clusters.openTries);
 }
 
+TEST_CASE("catalog: a held plan cannot adopt an early OPEN as an activation")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::CONFIGURE_RISK);
+    h.clusters.gate = 0;
+    h.clusters.gateReasons = 0;
+    CHECK(gn::EXIT_OK == h.status());
+    CHECK(contains(h.out.str(), "state: NOT_A_PREFIX"));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::VERIFY_FUNDED));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+    CHECK(0 == h.store.writes);
+}
+
 TEST_CASE("catalog: verify and open_gate refuse drift after activation")
 {
     gn::seams::resetForTest();

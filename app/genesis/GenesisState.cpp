@@ -291,7 +291,9 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
     {
         return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, why };
     }
-    if (activated || GATE_OPEN == c.gateState)
+    // A held catalog may open only after its activation was recorded.
+    const bool awaitingActivation = plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
+    if (activated || (!awaitingActivation && GATE_OPEN == c.gateState))
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
@@ -466,6 +468,10 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
     const CoreObserved &c = o.core;
     if (!c.journalEnabled) return "the money journal is not armed";
     if (const std::string why = catalogMismatch(plan, c); !why.empty()) return why;
+    if (plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !o.activation.present && !heldGate(c))
+    {
+        return "the catalog gate must stay SUSPENDED/GENESIS (0x20) until activation";
+    }
     if (const std::string gate = gateRule(plan, c); !gate.empty()) return gate;
     if (0 != c.holds) return str(static_cast<std::int64_t>(c.holds)) + " hold(s)";
     if (0 != c.orders) return str(static_cast<std::int64_t>(c.orders)) + " order(s)";
