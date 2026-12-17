@@ -6,7 +6,7 @@
 #include "cluster_tools/domain/forwarder/BookLadder.h"
 #include "cluster_tools/domain/forwarder/MarketData.h"
 
-// TickEmitter - the coalescing MarketTick producer, one slot per market 1..5.
+// TickEmitter - the coalescing MarketTick producer, one slot per possible catalog market.
 // Pure: it never touches a transport; the duty cycle (step 5a) calls step() once per touched or due
 // market after the whole ME poll and hands in a TickSink whose tryOffer is the core publication. Every rule E1-E11:
 //   E1 the candidate comes from an OK ladder only; BROKEN / EMPTY offer nothing (suppressed{broken})
@@ -138,7 +138,7 @@ private:
     bool validate(int market, const TickCandidate &c, BreakCause &cause) const noexcept;
     void offer(int market, Slot &s, const TickCandidate &c, TickEdge edge, std::int64_t nowNs, TickSink &sink) noexcept;
 
-    Slot m_slots[TICK_MARKETS];
+    Slot m_slots[MAX_TICK_MARKETS];
 };
 
 }}}

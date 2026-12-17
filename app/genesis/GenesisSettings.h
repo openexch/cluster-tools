@@ -29,7 +29,7 @@
 //   GENESIS_RESPONSE_CHANNEL           required, e.g. aeron:udp?endpoint=10.0.0.5:0 (each session takes its own port)
 //   GENESIS_INGRESS_CHANNEL            default aeron:udp (the client appends the member endpoint)
 //   GENESIS_CORE_ADMIN_CREDENTIAL      required, keyId:ADMIN:secretHex (the core key table)
-//   GENESIS_CORE_TOOL_CREDENTIAL       required by fund only, keyId:TOOL:secretHex
+//   GENESIS_CORE_TOOL_CREDENTIAL       required for deposits during fund only, keyId:TOOL:secretHex
 //   GENESIS_ME_ADMIN_CREDENTIAL        required, keyId:ADMIN:secretHex (the ME key table)
 //   GENESIS_ACTIVATION_RECORD          required, the activation record file (activate writes it, status and verify read it)
 //   GENESIS_CONNECT_TIMEOUT_MS         default 60000: one session connect (the fixture drivers' bound)

@@ -3,7 +3,7 @@
 //   ct-genesis <verb> <genesis.json>
 //   verbs, in order: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate
 //   read verbs:      status (the phase table, the last complete phase, the next one, the gate's reasons and the
-//                    input's gate mode) and verify (exit 0 only when the genesis is complete: every phase, behaviour 4,
+//                    input's gate mode) and verify (exit 0 only when the genesis is complete: every phase, the selected behaviour,
 //                    the request cap, the gate OPEN (or held, with "gate": "HELD_FOR_GO_LIVE"), the record)
 //   open_gate:       the one ADMIN OPEN of the global gate a HELD_FOR_GO_LIVE genesis left SUSPENDED (a go-live);
 //                    it reads the gate first: nothing is sent when it is OPEN, or when a reason other than GENESIS is
@@ -52,6 +52,10 @@ namespace gn = cluster_tools::app::genesis;
 
 namespace {
 
+// package.py reads this record from the stripped Linux binary built at the selected revision.
+[[gnu::used, gnu::retain]] constexpr char CATALOG_FEATURE[] =
+    "oe-feature:market-catalog-v1:ct-genesis:" CT_BUILD_SOURCE_SHA;
+
 constexpr int EXIT_USAGE = 64;
 constexpr int EXIT_CONFIG = 78;
 constexpr int EXIT_FATAL = 70;
@@ -69,6 +73,7 @@ int usage()
     std::fprintf(stderr,
         "usage: ct-genesis <verb> <genesis.json>\n"
         "  phases: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate\n"
+        "  offline: validate\n"
         "  reads:  status verify\n"
         "  go-live: open_gate\n");
     return EXIT_USAGE;
@@ -119,7 +124,7 @@ int main(int argc, char **argv)
     }
     const std::string verb = args[0];
     const auto phase = gn::phaseByName(verb);
-    if (!phase && "status" != verb && "verify" != verb && "open_gate" != verb)
+    if (!phase && "validate" != verb && "status" != verb && "verify" != verb && "open_gate" != verb)
     {
         std::fprintf(stderr, "ct-genesis: unknown verb '%s'\n", verb.c_str());
         return usage();
@@ -144,8 +149,21 @@ int main(int argc, char **argv)
             }
         }
     }
+    // Offline validation does not read credentials, start a driver or contact a member.
+    if ("validate" == verb)
+    {
+        for (const std::string &problem : problems)
+        {
+            std::fprintf(stderr, "ct-genesis: %s\n", problem.c_str());
+        }
+        if (!problems.empty()) return EXIT_CONFIG;
+        std::cout << "valid genesis plan: core behaviour " << plan.plan.coreBehavior() << ", "
+                  << plan.plan.markets.size() << " markets, " << plan.plan.assets.size() << " assets\n";
+        return gn::EXIT_OK;
+    }
+    const bool requireTool = phase && gn::Phase::FUND == *phase && !(plan.plan.catalog && plan.plan.funding.empty());
     const gn::SettingsResult settings = gn::parseGenesisSettings(
-        [](const char *key) { return std::getenv(key); }, phase && gn::Phase::FUND == *phase);
+        [](const char *key) { return std::getenv(key); }, requireTool);
     problems.insert(problems.end(), settings.errors.begin(), settings.errors.end());
     const std::vector<std::string> unknownSettings =
         gn::unknownGenesisSettings(cluster_tools::app::common::environmentNames(environ));
@@ -222,9 +240,9 @@ int main(int argc, char **argv)
         options.prefixCheck = !gn::seams::disabled(gn::seams::Rule::PREFIX_CHECK);
         options.limitsStep = !gn::seams::disabled(gn::seams::Rule::LIMITS_STEP);
         options.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
-        options.memberBuilds = [&s] {
+        options.memberBuilds = [&s, &plan] {
             std::vector<gn::MemberBuild> all = gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
-            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs);
+            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, plan.plan.catalog);
             all.insert(all.end(), me.begin(), me.end());
             return all;
         };

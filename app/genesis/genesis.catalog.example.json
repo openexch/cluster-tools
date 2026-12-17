@@ -1,0 +1,110 @@
+{
+  "catalogVersion": 1,
+  "genesisId": 7301000000000002,
+  "gate": "HELD_FOR_GO_LIVE",
+  "me": {
+    "configVersion": 1,
+    "impl": "array",
+    "bookCapacity": 65536,
+    "maxMatchesPerOrder": 10000,
+    "maxOrdersPerLevel": 0,
+    "behaviorVersion": 2,
+    "commandLedgerCapacity": 100000,
+    "maxWireVersion": 13,
+    "markets": [
+      {
+        "marketId": 1,
+        "symbol": "ETH-EUR",
+        "minPrice": 1000000,
+        "maxPrice": 1000000000000,
+        "tickSize": 1000000
+      },
+      {
+        "marketId": 2,
+        "symbol": "X1-ETH",
+        "minPrice": 1,
+        "maxPrice": 1000000,
+        "tickSize": 1
+      }
+    ]
+  },
+  "core": {
+    "markets": [
+      {
+        "marketId": 1,
+        "symbol": "ETH-EUR",
+        "minPrice": 1000000,
+        "maxPrice": 1000000000000,
+        "tickSize": 1000000,
+        "baseAssetId": 1,
+        "quoteAssetId": 0,
+        "lotSize": 100000
+      },
+      {
+        "marketId": 2,
+        "symbol": "X1-ETH",
+        "minPrice": 1,
+        "maxPrice": 1000000,
+        "tickSize": 1,
+        "baseAssetId": 2,
+        "quoteAssetId": 1,
+        "lotSize": 100
+      }
+    ],
+    "assets": [
+      {
+        "assetId": 0,
+        "code": "EUR",
+        "scale": 8
+      },
+      {
+        "assetId": 1,
+        "code": "ETH",
+        "scale": 8
+      },
+      {
+        "assetId": 2,
+        "code": "X1",
+        "scale": 8
+      }
+    ]
+  },
+  "risk": {
+    "configVersion": 1,
+    "markets": [
+      {
+        "marketId": 1,
+        "minQuantity": 100000,
+        "maxQuantity": 100000000000000,
+        "minNotional": 0,
+        "maxNotional": 9223372036854775807,
+        "priceCollarBps": 5000,
+        "maxOrdersPerSec": 1000,
+        "maxOrdersPerMin": 30000,
+        "maxOpenOrders": 5000,
+        "maxPositionPerMarket": 9223372036854775807,
+        "marketBuySlippageBps": 100
+      },
+      {
+        "marketId": 2,
+        "minQuantity": 100,
+        "maxQuantity": 100000000000000,
+        "minNotional": 0,
+        "maxNotional": 9223372036854775807,
+        "priceCollarBps": 5000,
+        "maxOrdersPerSec": 1000,
+        "maxOrdersPerMin": 30000,
+        "maxOpenOrders": 5000,
+        "maxPositionPerMarket": 9223372036854775807,
+        "marketBuySlippageBps": 100
+      }
+    ]
+  },
+  "limits": {
+    "configVersion": 1,
+    "requestTtlMs": 900000,
+    "requestPerUserCap": 2048,
+    "orderEventRingCapacity": 65536
+  },
+  "funding": []
+}

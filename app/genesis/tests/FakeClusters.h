@@ -5,7 +5,7 @@
 // epoch, journal flag, config ladder, gate, risk rows, limits record, balances) and the answers it waits for
 // (AdminAck, DepositAck, the reports and snapshot ends), encoded with the same generated codecs the engines' wire
 // uses. The rules are the ones the tool depends on, from the money schema's descriptions and core's
-// CoreConfigStateMachine: on a virgin ledger only behaviour 4 with a genesisId >= 1 is ADOPTED (anything else
+// CoreConfigStateMachine: on a virgin ledger behaviour 4 (or 5 with catalog support) with a genesisId >= 1 is ADOPTED (anything else
 // REJECTED INVALID); after it an equal config is a DUPLICATE, a configVersion at or below the recorded one STALE, the
 // same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
 // ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
@@ -78,14 +78,16 @@ struct Clusters
     std::uint32_t behaviorVersion = 0;
     std::int64_t genesisId = 0;
     std::uint16_t maxWireVersion = 0; // recorded CoreConfig wire ceiling (money v10), 0 while none is recorded
-    std::vector<std::pair<std::int32_t, std::string>> markets; // recorded CoreConfig markets
-    std::size_t assets = 0;
+    bool supportsCatalog = false;
+    std::vector<CoreMarket> markets;
+    std::vector<CoreAsset> assets;
+    bool mismatchLot = false; // simulate a divergent read after ADOPT
     std::uint8_t gate = 1;            // SUSPENDED
     std::uint32_t gateReasons = 1u << 5; // GENESIS
     struct Risk
     {
         std::uint32_t version = 0;
-        std::int64_t minQ = 0, maxQ = 0, minN = 0, maxN = 0;
+        RiskRow row;
     };
     std::map<std::int32_t, Risk> risk;
     std::uint32_t limitsVersion = 0;
@@ -310,9 +312,10 @@ private:
                 }
                 std::uint8_t result = 4; // STALE
                 const bool virgin = 0 == m_c.configVersion;
-                if (virgin && (4 != m.behaviorVersion() || m.genesisId() < 1))
+                const bool supported = 4 == m.behaviorVersion() || (m_c.supportsCatalog && 5 == m.behaviorVersion());
+                if (virgin && (!supported || m.genesisId() < 1))
                 {
-                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, 0)); // REJECTED INVALID: ADOPT is behaviour 4
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, 0)); // REJECTED INVALID
                     return;
                 }
                 if (!virgin && m.genesisId() != m_c.genesisId)
@@ -332,9 +335,16 @@ private:
                     while (markets.hasNext())
                     {
                         markets.next();
-                        m_c.markets.emplace_back(markets.marketId(), markets.getSymbolAsString());
+                        m_c.markets.push_back({ markets.marketId(), markets.getSymbolAsString(), markets.baseAssetId(),
+                            markets.quoteAssetId(), markets.tickSize(), markets.minPrice(), markets.maxPrice(), markets.lotSize() });
                     }
-                    m_c.assets = m.assets().count();
+                    m_c.assets.clear();
+                    auto &assets = m.assets();
+                    while (assets.hasNext())
+                    {
+                        assets.next();
+                        m_c.assets.push_back({ assets.assetId(), assets.getCodeAsString(), assets.scale() });
+                    }
                 }
                 else if (m.configVersion() == m_c.configVersion && m.behaviorVersion() == m_c.behaviorVersion &&
                     m.maxWireVersion() == m_c.maxWireVersion)
@@ -391,7 +401,7 @@ private:
                 money::RiskConfigSet m;
                 in(m);
                 const bool known = std::any_of(m_c.markets.begin(), m_c.markets.end(),
-                    [&](const auto &row) { return row.first == m.marketId(); });
+                    [&](const auto &row) { return row.marketId == m.marketId(); });
                 Clusters::Risk &r = m_c.risk[m.marketId()];
                 std::uint8_t result = 4;
                 if (!known)
@@ -401,7 +411,9 @@ private:
                 else if (m.configVersion() > r.version)
                 {
                     result = 0;
-                    r = { m.configVersion(), m.minQuantity(), m.maxQuantity(), m.minNotional(), m.maxNotional() };
+                    r = { m.configVersion(), { m.marketId(), m.minQuantity(), m.maxQuantity(), m.minNotional(),
+                        m.maxNotional(), m.priceCollarBps(), m.maxOrdersPerSec(), m.maxOrdersPerMin(), m.maxOpenOrders(),
+                        m.maxPositionPerMarket(), m.marketBuySlippageBps() } };
                 }
                 else if (m.configVersion() == r.version)
                 {
@@ -480,7 +492,7 @@ private:
             {
                 money::RequestCoreConfig q;
                 in(q);
-                Bytes b(4096);
+                Bytes b(16 * 1024);
                 money::CoreConfigReport r;
                 r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
                     .correlationId(q.correlationId())
@@ -494,31 +506,32 @@ private:
                 r.gateReasons().rawValue(m_c.gateReasons);
                 r.asOfLogPosition(1).genesisId(m_c.genesisId).maxWireVersion(m_c.maxWireVersion);
                 auto &markets = r.marketsCount(static_cast<std::uint16_t>(m_c.markets.size()));
-                for (const auto &[id, symbol] : m_c.markets)
+                for (const auto &market : m_c.markets)
                 {
+                    const auto id = market.marketId;
                     const Clusters::Risk risk = m_c.risk.count(id) ? m_c.risk.at(id) : Clusters::Risk{};
                     markets.next()
                         .marketId(id)
-                        .putSymbol(std::string_view(symbol))
-                        .baseAssetId(id)
-                        .quoteAssetId(0)
-                        .tickSize(1)
-                        .minPrice(1)
-                        .maxPrice(2)
-                        .lotSize(0)
-                        .minQuantity(risk.minQ)
-                        .maxQuantity(risk.maxQ)
-                        .minNotional(risk.minN)
-                        .maxNotional(risk.maxN)
+                        .putSymbol(std::string_view(market.symbol))
+                        .baseAssetId(market.baseAssetId)
+                        .quoteAssetId(market.quoteAssetId)
+                        .tickSize(market.tickSize)
+                        .minPrice(market.minPrice)
+                        .maxPrice(market.maxPrice)
+                        .lotSize(m_c.mismatchLot ? 0 : market.lotSize)
+                        .minQuantity(risk.row.minQuantity)
+                        .maxQuantity(risk.row.maxQuantity)
+                        .minNotional(risk.row.minNotional)
+                        .maxNotional(risk.row.maxNotional)
                         .riskConfigVersion(risk.version)
                         .gateState(money::GateState::get(m_c.gate));
                     markets.gateReasons().rawValue(0);
                     markets.circuitBreaker(money::BoolFlag::FALSE);
                 }
-                auto &assets = r.assetsCount(static_cast<std::uint16_t>(m_c.assets));
-                for (std::size_t i = 0; i < m_c.assets; ++i)
+                auto &assets = r.assetsCount(static_cast<std::uint16_t>(m_c.assets.size()));
+                for (const auto &asset : m_c.assets)
                 {
-                    assets.next().assetId(static_cast<std::int32_t>(i)).putCode(std::string_view("A")).scale(8);
+                    assets.next().assetId(asset.assetId).putCode(std::string_view(asset.code)).scale(asset.scale);
                 }
                 b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
                 m_inbox.push_back(b);

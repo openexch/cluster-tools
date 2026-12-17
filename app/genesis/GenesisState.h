@@ -13,18 +13,19 @@
 
 // What the genesis tool reads back from the two clusters, and the judgement made from it. Pure: no wire, no I/O.
 //
-// Every decision is taken on REPLICATED state read over a session (never on a log position: an idle core appends from
+// Every decision is taken on REPLICATED state (never on a log position: an idle core appends from
 // its drain timer): the ME's recorded genesis identity (ClusterHeartbeat.meEpoch), and on the core the feed position
 // report (money journal armed, the bound ME epoch, the applied cursors), the core config report (config and behaviour
 // version, the genesisId, the limits record, the global gate, the per-market risk rows), the balance, hold and order
-// snapshots. The activation record is the tool's own output file, read back by status and verify.
+// snapshots. A catalog also checks every core member's digest of the complete replicated risk rows, including the
+// limits absent from the v12 report. The activation record is the tool's own output file, read back by status and verify.
 //
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
 //   arm_money_journal  ADMIN SetMoneyJournal on; done when the feed report says journalEnabled
-//   core_genesis       CoreConfig 1 at behaviour 4 (ADOPTed directly on the virgin ledger), then, with the plan's gate
+//   core_genesis       CoreConfig 1 at the selected behaviour on the virgin ledger, then, with the plan's gate
 //                      OPEN_AT_GENESIS, the ADMIN OPEN of the global gate (retried until the bridge's bind of the ME
-//                      epoch is in the log); done at config 1, behaviour 4, the plan's genesisId and the gate OPEN. With
+//                      epoch is in the log); done at config 1, the selected behaviour, the plan's genesisId and the gate OPEN. With
 //                      HELD_FOR_GO_LIVE nothing opens the gate: done at the same record with the gate held (SUSPENDED
 //                      with exactly the GENESIS reason) or OPEN (opened later by open_gate); any other gate is foreign
 //   configure_risk     a RiskConfigSet per plan row, then CoreLimitsSet; done when every row and the limits record read
@@ -96,7 +97,10 @@ struct CoreObserved
     std::uint8_t gateState = GATE_SUSPENDED;
     std::uint32_t gateReasons = 0;
     std::vector<MarketReport> markets;
-    std::size_t assetCount = 0;
+    std::string riskDigest; // riskSha256 from every core member's /health, never inferred from the v12 subset
+    std::uint16_t maxWireVersion = 0;
+    std::vector<CoreMarket> marketDefs;
+    std::vector<CoreAsset> assets;
     // snapshots
     std::map<std::pair<std::int64_t, std::int32_t>, std::pair<std::int64_t, std::int64_t>> balances; // (user, asset) -> (available, locked)
     std::size_t holds = 0;
@@ -162,6 +166,12 @@ struct Assessment
 
 Assessment assess(const GenesisPlan &plan, const Observed &observed);
 
+// SHA-256 of every field of each versioned RiskConfigSet, in market id order, bound to this genesis.
+std::string catalogRiskDigest(const GenesisPlan &plan);
+
+// Compare the recorded catalog to the exact, normalized input. Empty means agreement.
+std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core);
+
 // The precondition of a verb. Empty = may run. Otherwise the refusal line (it starts with NOT_EMPTY_REFUSAL or
 // NOT_A_PREFIX_REFUSAL) and the recovery line.
 struct Refusal
@@ -183,6 +193,8 @@ struct MemberBuild
     std::string endpoint;     // host:port of the member's node endpoint
     std::string build;        // the build= token, "unknown" when the member's jar carries no Build-Sha
     std::string problem;
+    std::string health{};         // capability tokens, read from /health
+    std::string meConfigHash{};   // unsigned decimal from the ME's /metrics for a catalog plan
 };
 
 // The value of the build= token of a node endpoint body; empty when the body has none.

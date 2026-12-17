@@ -385,7 +385,7 @@ struct Rig
     Client core{ coreT, clientSettings(CORE_ENDPOINTS, "aeron:udp?endpoint=127.0.0.1:0") };
     Client me{ meT, clientSettings(ME_ENDPOINTS, "aeron:udp?endpoint=127.0.0.1:0") };
     LogRing log;
-    Agent agent{ core, me, agentSettings(), &log };
+    Agent agent;
     std::int64_t coreSession = 501;
     std::int64_t meSession = 601;
     std::int64_t coreTerm = 3;
@@ -395,7 +395,7 @@ struct Rig
     bool autoAnswerMe = true;
     std::size_t corePolls = 0;
 
-    Rig()
+    explicit Rig(AgentSettings settings = agentSettings()) : agent(core, me, settings, &log)
     {
         meT.correlation = 50'000; // distinct correlation spaces per transport
     }

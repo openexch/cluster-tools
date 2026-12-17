@@ -73,6 +73,10 @@ namespace at = cluster_tools::client::aeron_transport;
 
 namespace {
 
+// package.py reads this record from the stripped Linux binary built at the selected revision.
+[[gnu::used, gnu::retain]] constexpr char CATALOG_FEATURE[] =
+    "oe-feature:market-catalog-v1:ct-forwarder:" CT_BUILD_SOURCE_SHA;
+
 fwd::NonBlockingLogWriter g_stderr(2); // Main's log drain never blocks on stderr
 
 void writeRecord(const fwd::LogRecord &r)
@@ -262,6 +266,7 @@ int main(int argc, char **argv)
 
     fwd::AgentSettings agentSettings;
     agentSettings.identity = identity;
+    agentSettings.marketCount = c.marketCount;
     agentSettings.coreCredentialClass = c.coreCredentials.sessionClass;
     agentSettings.version = CT_FORWARDER_VERSION;
     agentSettings.build = CT_BUILD_SOURCE_SHA;

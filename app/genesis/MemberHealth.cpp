@@ -6,17 +6,77 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <chrono>
+#include <sstream>
+#include <string_view>
 #include <cstring>
 #include <fcntl.h>
 
 #include "cluster_tools/client/IngressEndpoints.h"
+#include "common/Sha256.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
 
 namespace {
 
 constexpr std::size_t MAX_REPLY = 64 * 1024;
+constexpr std::size_t MAX_METRICS_REPLY = 1024 * 1024;
+
+std::string capability(const std::string &body, const std::string &key)
+{
+    std::istringstream input(body);
+    std::string token;
+    std::string value;
+    bool found = false;
+    while (input >> token)
+    {
+        if (token.starts_with(key))
+        {
+            if (found) return {};
+            found = true;
+            value = token.substr(key.size());
+        }
+    }
+    return value;
+}
+
+std::string riskToken(const MemberBuild &member)
+{
+    const auto token = capability(member.health, "riskSha256=");
+    if ("none" == token) return token; // before CoreConfig
+    return 64 == token.size() && token.find_first_not_of("0123456789abcdef") == token.npos ? token : "";
+}
+
+bool version(std::string_view text, unsigned &value)
+{
+    if (text.empty()) return false;
+    auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc{} && result.ptr == text.data() + text.size() && value > 0;
+}
+
+bool supportsWire(std::string_view range, unsigned required)
+{
+    const auto dash = range.find('-');
+    unsigned floor = 0;
+    unsigned top = 0;
+    return dash != range.npos && version(range.substr(0, dash), floor) && version(range.substr(dash + 1), top) &&
+        floor <= required && required <= top;
+}
+
+bool includesVersion(std::string_view list, unsigned required)
+{
+    bool found = false;
+    for (;;)
+    {
+        const auto comma = list.find(',');
+        unsigned value = 0;
+        if (!version(list.substr(0, comma), value)) return false;
+        if (value == required) found = true;
+        if (comma == list.npos) return found;
+        list.remove_prefix(comma + 1);
+    }
+}
 
 using Clock = std::chrono::steady_clock;
 
@@ -145,6 +205,7 @@ HttpReply httpGet(const std::string &hostPort, const std::string &path, std::int
         }
         sent += n > 0 ? static_cast<std::size_t>(n) : 0;
     }
+    const auto maxReply = "/metrics" == path ? MAX_METRICS_REPLY : MAX_REPLY;
     std::string reply;
     char buf[4096];
     for (;;)
@@ -170,9 +231,9 @@ HttpReply httpGet(const std::string &hostPort, const std::string &path, std::int
             return r;
         }
         reply.append(buf, static_cast<std::size_t>(n));
-        if (reply.size() > MAX_REPLY)
+        if (reply.size() > maxReply)
         {
-            r.error = "reply above 64 KiB";
+            r.error = "reply above " + std::to_string(maxReply / 1024) + " KiB";
             return r;
         }
     }
@@ -198,7 +259,7 @@ HttpReply httpGet(const std::string &hostPort, const std::string &path, std::int
 }
 
 std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std::string &endpoints,
-    std::int64_t timeoutMs)
+    std::int64_t timeoutMs, bool readMeConfig)
 {
     std::vector<MemberBuild> out;
     const client::ParsedEndpoints parsed = client::parseIngressEndpoints(endpoints);
@@ -227,15 +288,129 @@ std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std:
         }
         else
         {
+            m.health = reply.body;
             m.build = buildToken(reply.body);
             if (m.build.empty())
             {
                 m.problem = "/health names no build";
             }
+            else if (readMeConfig)
+            {
+                const HttpReply metrics = httpGet(member.endpoint, "/metrics", timeoutMs);
+                if (!metrics.error.empty() || 200 != metrics.status)
+                {
+                    m.problem = "cannot read /metrics: " +
+                        (metrics.error.empty() ? std::to_string(metrics.status) : metrics.error);
+                }
+                else
+                {
+                    m.meConfigHash = effectiveConfigHash(metrics.body);
+                }
+            }
         }
         out.push_back(m);
     }
     return out;
+}
+
+std::string engineConfigHash(const domain::EngineConfig &config)
+{
+    std::string canonical = std::string("engine-config-v1|impl=") + domain::implName(config.impl) +
+        "|bookCapacity=" + std::to_string(config.bookCapacity) +
+        "|maxMatchesPerOrder=" + std::to_string(config.maxMatchesPerOrder) +
+        "|maxOrdersPerLevel=" + std::to_string(config.maxOrdersPerLevel) +
+        "|markets=" + std::to_string(config.markets.size());
+    for (const auto &market : config.markets)
+    {
+        canonical += "|" + std::to_string(market.marketId) + "," + market.symbol + "," +
+            std::to_string(market.minPrice) + "," + std::to_string(market.maxPrice) + "," +
+            std::to_string(market.tickSize);
+    }
+    std::uint8_t digest[common::Sha256::DIGEST];
+    common::Sha256::digest(reinterpret_cast<const std::uint8_t *>(canonical.data()), canonical.size(), digest);
+    std::uint64_t hash = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        hash = (hash << 8) | digest[i];
+    }
+    return std::to_string(hash);
+}
+
+std::string effectiveConfigHash(const std::string &metrics)
+{
+    constexpr std::string_view prefix = "match_engine_effective_config_hash ";
+    std::istringstream input(metrics);
+    std::string line;
+    std::string hash;
+    while (std::getline(input, line))
+    {
+        if (line.starts_with(prefix))
+        {
+            if (!hash.empty()) return {};
+            hash = line.substr(prefix.size());
+            if (hash.empty() || hash.find_first_not_of("0123456789") != hash.npos) return {};
+        }
+    }
+    return hash;
+}
+
+std::string commonRiskDigest(const std::vector<MemberBuild> &members)
+{
+    std::string digest;
+    for (const auto &member : members)
+    {
+        if ("core" != member.cluster) continue;
+        const auto token = riskToken(member);
+        if (!member.problem.empty() || token.empty() || "none" == token || (!digest.empty() && digest != token))
+        {
+            return {};
+        }
+        digest = token;
+    }
+    return digest;
+}
+
+std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<MemberBuild> &members, bool freshMe)
+{
+    const std::string expected = freshMe ? "0" : engineConfigHash(plan.me);
+    bool core = false;
+    bool me = false;
+    for (const MemberBuild &member : members)
+    {
+        const std::string who = member.cluster + " member " + std::to_string(member.memberId);
+        const auto wire = capability(member.health, "wire=");
+        const auto behaviors = capability(member.health, "behaviors=");
+        if ("core" == member.cluster)
+        {
+            core = true;
+            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CATALOG_BEHAVIOR) ||
+                !includesVersion(capability(member.health, "layouts="), 10))
+            {
+                return who + " must support behaviour 5, wire 12 and snapshot layout 10";
+            }
+            if (riskToken(member).empty())
+            {
+                return who + " must report riskSha256 on /health";
+            }
+        }
+        else if ("ME" == member.cluster)
+        {
+            me = true;
+            if (!supportsWire(wire, ME_MAX_WIRE_VERSION) || !includesVersion(behaviors, ME_GENESIS_BEHAVIOR))
+            {
+                return who + " must support behaviour 2 and wire 13";
+            }
+            if (member.meConfigHash != expected)
+            {
+                return who + " must report match_engine_effective_config_hash " + expected;
+            }
+        }
+        else
+        {
+            return "unknown cluster for " + who;
+        }
+    }
+    return core && me ? "" : "catalog requires capabilities of both core and ME members";
 }
 
 }}}

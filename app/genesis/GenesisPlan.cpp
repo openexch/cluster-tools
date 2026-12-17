@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -186,7 +187,7 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
                 continue;
             }
             domain::MarketDef def;
-            def.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
+            def.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, plan.maxMarketId()));
             def.symbol = m.text("symbol");
             def.minPrice = m.integer("minPrice", 1, I64_MAX);
             def.maxPrice = m.integer("maxPrice", 1, I64_MAX);
@@ -215,7 +216,7 @@ void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
                 continue;
             }
             CoreMarket row;
-            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
+            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, plan.maxMarketId()));
             row.symbol = m.text("symbol");
             if (!row.symbol.empty() && !printableSymbol(row.symbol, 16))
             {
@@ -226,7 +227,7 @@ void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
             row.tickSize = m.integer("tickSize", 1, I64_MAX);
             row.minPrice = m.integer("minPrice", 1, I64_MAX);
             row.maxPrice = m.integer("maxPrice", 1, I64_MAX);
-            row.lotSize = m.integer("lotSize", 0, I64_MAX);
+            row.lotSize = m.integer("lotSize", plan.catalog ? 1 : 0, I64_MAX);
             m.finish();
             plan.markets.push_back(row);
         }
@@ -241,7 +242,7 @@ void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
                 continue;
             }
             CoreAsset row;
-            row.assetId = static_cast<std::int32_t>(a.integer("assetId", 0, I32_MAX));
+            row.assetId = static_cast<std::int32_t>(a.integer("assetId", 0, plan.catalog ? CATALOG_MAX_ASSETS - 1 : I32_MAX));
             row.code = a.text("code");
             if (!row.code.empty() && !printableSymbol(row.code, 8))
             {
@@ -273,7 +274,7 @@ void parseRisk(const Value &v, GenesisPlan &plan, std::vector<std::string> &erro
                 continue;
             }
             RiskRow row;
-            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, CORE_MAX_MARKET_ID));
+            row.marketId = static_cast<std::int32_t>(m.integer("marketId", 1, plan.maxMarketId()));
             // The core's rule (core MarketRisk.valid): quantities, rates, open orders and position at least 1,
             // maxOrdersPerMin at least maxOrdersPerSec (crossCheck), the collar and the slippage at most MAX_BPS.
             row.minQuantity = m.integer("minQuantity", 1, I64_MAX);
@@ -326,6 +327,114 @@ void parseFunding(const Value &v, GenesisPlan &plan, std::vector<std::string> &e
         row.requestIdLow = d.integer("requestIdLow", I64_MIN, I64_MAX);
         d.finish();
         plan.funding.push_back(row);
+    }
+}
+
+void checkCompiledTables(const GenesisPlan &plan, std::vector<std::string> &errors)
+{
+    // The core's compiled tables (CORE_COMPILED_MARKETS, CORE_COMPILED_ASSETS): carried exactly, else the core ADOPTs
+    // the config and then halts every node on its cross-check.
+    constexpr std::size_t compiledMarkets = sizeof(CORE_COMPILED_MARKETS) / sizeof(CORE_COMPILED_MARKETS[0]);
+    constexpr std::size_t compiledAssets = sizeof(CORE_COMPILED_ASSETS) / sizeof(CORE_COMPILED_ASSETS[0]);
+    if (plan.markets.size() != compiledMarkets)
+    {
+        errors.push_back("core.markets must be the core's " + std::to_string(compiledMarkets) + " compiled markets, got " +
+            std::to_string(plan.markets.size()));
+    }
+    for (const CompiledMarket &c : CORE_COMPILED_MARKETS)
+    {
+        const auto it = std::find_if(plan.markets.begin(), plan.markets.end(),
+            [&](const CoreMarket &m) { return m.marketId == c.marketId; });
+        const std::string compiled = std::string(c.symbol) + " with baseAssetId " + std::to_string(c.baseAssetId) +
+            " and quoteAssetId " + std::to_string(c.quoteAssetId);
+        if (plan.markets.end() == it)
+        {
+            errors.push_back("core.markets lacks market " + std::to_string(c.marketId) + " (" + compiled +
+                "), which the core compiles");
+        }
+        else if (it->symbol != c.symbol || it->baseAssetId != c.baseAssetId || it->quoteAssetId != c.quoteAssetId)
+        {
+            errors.push_back("core market " + std::to_string(c.marketId) + " must be " + compiled +
+                " as the core compiles it, got " + it->symbol + " with baseAssetId " + std::to_string(it->baseAssetId) +
+                " and quoteAssetId " + std::to_string(it->quoteAssetId));
+        }
+    }
+    if (plan.assets.size() != compiledAssets)
+    {
+        errors.push_back("core.assets must be the core's " + std::to_string(compiledAssets) + " compiled assets, got " +
+            std::to_string(plan.assets.size()));
+    }
+    for (const CompiledAsset &c : CORE_COMPILED_ASSETS)
+    {
+        const auto it = std::find_if(plan.assets.begin(), plan.assets.end(),
+            [&](const CoreAsset &a) { return a.assetId == c.assetId; });
+        if (plan.assets.end() == it)
+        {
+            errors.push_back("core.assets lacks asset " + std::to_string(c.assetId) + " (" + c.code +
+                "), which the core compiles");
+        }
+        else if (it->code != c.code)
+        {
+            errors.push_back("core asset " + std::to_string(c.assetId) + " must be " + c.code +
+                " as the core compiles it, got \"" + it->code + "\"");
+        }
+    }
+    for (const CoreAsset &a : plan.assets)
+    {
+        if (std::none_of(std::begin(CORE_COMPILED_ASSETS), std::end(CORE_COMPILED_ASSETS),
+                [&](const CompiledAsset &c) { return c.assetId == a.assetId; }))
+        {
+            errors.push_back("core asset " + std::to_string(a.assetId) + " (" + a.code + ") is not one the core compiles");
+        }
+    }
+}
+
+// Behaviour 5 builds its tables from the recorded rows, with contiguous IDs for the account and risk slots.
+// Validate after sorting so the input order never changes the mapping.
+void checkCatalog(const GenesisPlan &plan, std::vector<std::string> &errors)
+{
+    if (plan.assets.size() < 2 || plan.assets.size() > CATALOG_MAX_ASSETS)
+    {
+        errors.push_back("core.assets must hold 2..64 assets");
+    }
+    std::set<std::string> codes;
+    for (std::size_t i = 0; i < plan.assets.size(); ++i)
+    {
+        const CoreAsset &asset = plan.assets[i];
+        if (static_cast<std::size_t>(asset.assetId) != i)
+        {
+            errors.push_back("core.assets: expected consecutive assetId " + std::to_string(i));
+        }
+        if (asset.code.empty() || asset.code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
+        {
+            errors.push_back("core asset " + std::to_string(asset.assetId) + ": code must match [A-Z0-9]{1,8}");
+        }
+        if (!codes.insert(asset.code).second)
+        {
+            errors.push_back("core.assets: duplicate code " + asset.code);
+        }
+    }
+    std::set<std::string> symbols;
+    for (std::size_t i = 0; i < plan.markets.size(); ++i)
+    {
+        const CoreMarket &m = plan.markets[i];
+        if (static_cast<std::size_t>(m.marketId) != i + 1)
+        {
+            errors.push_back("core.markets: expected consecutive marketId " + std::to_string(i + 1));
+        }
+        if (!symbols.insert(m.symbol).second)
+        {
+            errors.push_back("core.markets: duplicate symbol " + m.symbol);
+        }
+        if (static_cast<std::size_t>(m.baseAssetId) < plan.assets.size() &&
+            static_cast<std::size_t>(m.quoteAssetId) < plan.assets.size())
+        {
+            const std::string expected = plan.assets[m.baseAssetId].code + "-" + plan.assets[m.quoteAssetId].code;
+            if (m.symbol != expected)
+            {
+                errors.push_back("core market " + std::to_string(m.marketId) + ": symbol must be " + expected);
+            }
+        }
     }
 }
 
@@ -393,60 +502,13 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
                 std::to_string(m.tickSize));
         }
     }
-    // The core's compiled tables (CORE_COMPILED_MARKETS, CORE_COMPILED_ASSETS): carried exactly, else the core ADOPTs
-    // the config and then halts every node on its cross-check.
-    constexpr std::size_t compiledMarkets = sizeof(CORE_COMPILED_MARKETS) / sizeof(CORE_COMPILED_MARKETS[0]);
-    constexpr std::size_t compiledAssets = sizeof(CORE_COMPILED_ASSETS) / sizeof(CORE_COMPILED_ASSETS[0]);
-    if (plan.markets.size() != compiledMarkets)
+    if (plan.catalog)
     {
-        errors.push_back("core.markets must be the core's " + std::to_string(compiledMarkets) + " compiled markets, got " +
-            std::to_string(plan.markets.size()));
+        checkCatalog(plan, errors);
     }
-    for (const CompiledMarket &c : CORE_COMPILED_MARKETS)
+    else
     {
-        const auto it = std::find_if(plan.markets.begin(), plan.markets.end(),
-            [&](const CoreMarket &m) { return m.marketId == c.marketId; });
-        const std::string compiled = std::string(c.symbol) + " with baseAssetId " + std::to_string(c.baseAssetId) +
-            " and quoteAssetId " + std::to_string(c.quoteAssetId);
-        if (plan.markets.end() == it)
-        {
-            errors.push_back("core.markets lacks market " + std::to_string(c.marketId) + " (" + compiled +
-                "), which the core compiles");
-        }
-        else if (it->symbol != c.symbol || it->baseAssetId != c.baseAssetId || it->quoteAssetId != c.quoteAssetId)
-        {
-            errors.push_back("core market " + std::to_string(c.marketId) + " must be " + compiled +
-                " as the core compiles it, got " + it->symbol + " with baseAssetId " + std::to_string(it->baseAssetId) +
-                " and quoteAssetId " + std::to_string(it->quoteAssetId));
-        }
-    }
-    if (plan.assets.size() != compiledAssets)
-    {
-        errors.push_back("core.assets must be the core's " + std::to_string(compiledAssets) + " compiled assets, got " +
-            std::to_string(plan.assets.size()));
-    }
-    for (const CompiledAsset &c : CORE_COMPILED_ASSETS)
-    {
-        const auto it = std::find_if(plan.assets.begin(), plan.assets.end(),
-            [&](const CoreAsset &a) { return a.assetId == c.assetId; });
-        if (plan.assets.end() == it)
-        {
-            errors.push_back("core.assets lacks asset " + std::to_string(c.assetId) + " (" + c.code +
-                "), which the core compiles");
-        }
-        else if (it->code != c.code)
-        {
-            errors.push_back("core asset " + std::to_string(c.assetId) + " must be " + c.code +
-                " as the core compiles it, got \"" + it->code + "\"");
-        }
-    }
-    for (const CoreAsset &a : plan.assets)
-    {
-        if (std::none_of(std::begin(CORE_COMPILED_ASSETS), std::end(CORE_COMPILED_ASSETS),
-                [&](const CompiledAsset &c) { return c.assetId == a.assetId; }))
-        {
-            errors.push_back("core asset " + std::to_string(a.assetId) + " (" + a.code + ") is not one the core compiles");
-        }
+        checkCompiledTables(plan, errors);
     }
 
     // ME market against core market: one ladder. The price is one unit on both sides: the core's MeDispatch price is
@@ -526,6 +588,17 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
             errors.push_back(name + ": maxOrdersPerMin below maxOrdersPerSec");
         }
     }
+    if (plan.catalog)
+    {
+        for (std::int32_t id : marketIds)
+        {
+            if (0 == riskIds.count(id))
+            {
+                errors.push_back("core market " + std::to_string(id) + " has no risk row");
+            }
+        }
+    }
+    std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> totals;
     std::set<std::pair<std::int64_t, std::int64_t>> requests;
     for (std::size_t i = 0; i < plan.funding.size(); ++i)
     {
@@ -534,6 +607,15 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
         if (0 == assetIds.count(d.assetId))
         {
             errors.push_back(name + ": assetId " + std::to_string(d.assetId) + " is not a core asset");
+        }
+        auto &balance = totals[{ d.userId, d.assetId }];
+        if (balance > I64_MAX - d.amount)
+        {
+            errors.push_back(name + ": total funding for this user and asset would overflow");
+        }
+        else
+        {
+            balance += d.amount;
         }
         if (0 == d.requestIdHigh && 0 == d.requestIdLow)
         {
@@ -572,6 +654,10 @@ PlanResult parsePlan(const std::string &text)
         return result;
     }
     plan.genesisId = f.integer("genesisId", 1, I64_MAX);
+    if (nullptr != root.find("catalogVersion"))
+    {
+        plan.catalog = 1 == f.integer("catalogVersion", 1, 1);
+    }
     if (const Value *gate = f.take("gate", true))
     {
         if (Value::Kind::STRING == gate->kind && "HELD_FOR_GO_LIVE" == gate->text)

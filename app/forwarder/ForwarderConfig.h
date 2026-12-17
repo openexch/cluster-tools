@@ -8,11 +8,12 @@
 
 #include "cluster_tools/client/ClientSettings.h"
 #include "cluster_tools/client/Credentials.h"
+#include "cluster_tools/domain/forwarder/MarketData.h"
 
 #include "cluster_tools/runtime/DirProbe.h"
 #include "cluster_tools/runtime/IdleMode.h"
 
-// ForwarderConfig - the strict environment: every variable is required, a
+// ForwarderConfig - the strict environment: variables are required unless marked optional, a
 // missing or malformed one refuses to start (exit 78); both credentials must be of class FORWARDER;
 // the two response channels must differ unless both use port 0. Everything else (ring, hold, page, timers,
 // poll and drain limits, backoff) is a fixed constant in code. Pure: the environment is read
@@ -61,6 +62,7 @@ struct ForwarderConfig
     std::string aeronDir;             // AERON_DIR (external only)
     std::string driverDir;            // FWD_DRIVER_DIR (embedded only)
     std::int64_t driverTimeoutMs = 0; // FWD_DRIVER_TIMEOUT_MS
+    int marketCount = domain::forwarder::TICK_MARKETS; // FWD_MARKET_COUNT, the catalog size (default 5)
     std::int64_t instanceId = 0;      // FWD_INSTANCE_ID
     runtime::IdleMode idleMode = runtime::IdleMode::BACKOFF; // FWD_IDLE_MODE (unset = backoff)
     std::string httpHost;             // FWD_HTTP_BIND host:port

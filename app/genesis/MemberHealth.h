@@ -8,8 +8,8 @@
 #include "genesis/GenesisState.h"
 
 // The build each cluster member runs, read from its node endpoint (cluster-kit NodeEndpoint): GET /health, whose body
-// ends with "version=<v> build=<sha>". A blocking HTTP/1.0 GET with one deadline per member (connect, send and read);
-// no redirect, no keep-alive, a body above 64 KiB is refused. Used by ct-genesis before it sends anything.
+// includes build and capability tokens. Each blocking HTTP/1.0 GET has one deadline (connect, send and read),
+// no redirect, no keep-alive, a reply above 64 KiB (1 MiB for /metrics) is refused. Used by ct-genesis before it sends anything.
 
 namespace cluster_tools { namespace app { namespace genesis {
 
@@ -26,7 +26,18 @@ HttpReply httpGet(const std::string &hostPort, const std::string &path, std::int
 // One MemberBuild per member of `endpoints` ("id=host:port,...", the node endpoints). A member that does not answer
 // 200 with a build token carries a problem.
 std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std::string &endpoints,
-    std::int64_t timeoutMs);
+    std::int64_t timeoutMs, bool readMeConfig = false);
+
+// EngineConfigState.canonicalHash: compare unsigned decimal text directly, never through a floating point metric.
+std::string engineConfigHash(const domain::EngineConfig &normalized);
+std::string effectiveConfigHash(const std::string &metrics);
+
+// The common risk digest on the core members. A missing, malformed or conflicting observation is not a digest.
+std::string commonRiskDigest(const std::vector<MemberBuild> &members);
+
+// Check after buildRefusal and before changing state. A fresh ME must report no configuration. From the next
+// phase on, even a plan reusing the same genesisId must agree with every member's recorded market ladder.
+std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<MemberBuild> &members, bool freshMe);
 
 }}}
 

@@ -253,6 +253,7 @@ env FWD_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron FWD_DRIVER_TIMEOUT_MS=5000
 | `FWD_DRIVER_DIR` | `embedded` only: an absolute, existing, writable directory; the driver runs in `<dir>/ct-forwarder-<FWD_INSTANCE_ID>` under a lock file, so a second instance with the same id exits 78; a live driver in the dir exits 78; a stale dir is reclaimed |
 | `FWD_DRIVER_TIMEOUT_MS` | 3000..60000: start-up connect wait, driver liveness check and conductor heartbeat threshold |
 | `FWD_INSTANCE_ID` | 1..INT64_MAX: the identity on both cluster sessions; keep it fixed per forwarder |
+| `FWD_MARKET_COUNT` | Set to the number of markets in the catalog, 1..64. Defaults to 5 for the legacy plan. |
 | `FWD_IDLE_MODE` | optional: `busy_spin`, `backoff` (unset: spin 100, yield 100, park 100 us) or `sleep` (park 1 ms); the duty thread and the embedded driver follow it; any other value exits 78; `forwarder_idle_mode` shows it |
 | `FWD_CORE_INGRESS`, `FWD_ME_INGRESS` | `id=host:port,...` of each cluster's members |
 | `FWD_CORE_RESPONSE_CHANNEL`, `FWD_ME_RESPONSE_CHANNEL` | `aeron:udp?endpoint=host:port` (port 0 = driver-assigned), never `0.0.0.0`; two equal fixed ports exit 78 |
@@ -357,17 +358,42 @@ per invocation, so the operator (or the console) starts processes between the ph
 ct-genesis <verb> genesis.json
 ```
 
+Use `ct-genesis validate genesis.json` to check the complete file offline. This reads no cluster
+settings or credentials and starts no driver. It exits 0 for a valid plan or 78 for invalid input.
+
+The legacy five-market file selects core behaviour 4. For a custom catalog, set the top-level
+`"catalogVersion": 1` as in [the catalog example](app/genesis/genesis.catalog.example.json).
+This selects behaviour 5 at fresh ADOPT. One ME serves the entire catalog. The money v12 feed
+has one epoch and one cursor, so the plan cannot split markets between MEs.
+
+* Give 2..64 assets consecutive IDs starting at 0. Codes are unique uppercase ASCII letters and
+  digits, 1..8 characters, with scale 8.
+* Give 1..64 markets consecutive IDs starting at 1. Each symbol must equal `BASE-QUOTE`, unique
+  and at most 16 characters. Use two distinct declared assets and a positive lot. All prices and
+  quantities use integer units at scale 8. Use the same market IDs and ladders in both sections.
+  The minimum and maximum must be positive tick multiples with minimum below maximum and at most
+  2,147,483,647 price levels per ladder.
+* Supply every risk row and every limit. The funding table is required. An explicit `"funding": []`
+  makes `fund` a read-only check after risk and limits. It requires no TOOL credential and refuses
+  unexpected balances, holds or orders.
+* Each core member must expose `riskSha256` on `/health`. Before configuration it reports `none`.
+  After `configure_risk`, the tool compares the full risk table on every member with the plan,
+  including the collar, order rates, open orders, position limit and market-buy slippage absent
+  from the v12 config report. This check continues while the activated gate is held.
+* Set `FWD_MARKET_COUNT` to the market count on each forwarder. Configure the market-data gateway
+  to expect the same IDs.
+
 | Verb | Sends | Done when the clusters show |
 |---|---|---|
 | `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1 at behaviour 4 (ADOPTed directly on the virgin ledger, wire ceiling 12), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 4, the input's `genesisId`, gate OPEN (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED with exactly the GENESIS reason, or OPEN) |
+| `core_genesis` | `CoreConfig` 1 at the selected behaviour (ADOPTed directly on the virgin ledger, wire ceiling 12), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, selected behaviour, the input's `genesisId`, gate OPEN (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED with exactly the GENESIS reason, or OPEN) |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (the input's `limits` block: required, every key) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN (or held) |
-| `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 4) and a record naming this `genesisId` |
+| `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, selected behaviour) and a record naming this `genesisId` |
 | `status` | nothing | prints every phase, the last complete one and the next, the gate's reasons and the input's gate mode |
-| `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 4, the request cap, the gate OPEN (or held), the record |
+| `verify` | nothing | exit 0 only for a complete genesis: every phase, the selected behaviour, the request cap, the gate OPEN (or held), the record |
 | `open_gate` | at most one ADMIN OPEN of the global gate, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
 
 The input's required `"gate"` key says who opens the core's global order-entry gate. `"OPEN_AT_GENESIS"`:
@@ -389,23 +415,29 @@ The order between the phases: `me_genesis`, `arm_money_journal`, start the money
 `core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
 gateway set.
 
-Every verb first reads the replicated state (never a log position): the ME epoch, the core's feed report,
+Every online verb first reads the replicated state (never a log position): the ME epoch, the core's feed report,
 config report and balance, hold and order snapshots. `me_genesis` runs only on an empty pair, else
 `cluster is not empty: genesis refused`. Every other verb runs only when the state is the exact prefix of
 the phases before it, else `genesis state is not a prefix of the plan: <detail>`. A genesis that stopped in
 the middle of a phase is not a prefix: wipe both clusters and start again (before the gate OPEN nothing
 outside the clusters has seen it). A stop between two phases is a prefix: run the next verb.
 
-A genesis is run by members of a single build. Every phase verb except `verify_funded` reads `/health` on the
+A genesis is run by members of a single build per cluster. For legacy files every phase verb except `verify_funded` reads `/health` on the
 node endpoint of every member of both clusters first (`GENESIS_CORE_NODE_ENDPOINTS`, `GENESIS_ME_NODE_ENDPOINTS`)
 and refuses, before it sends anything, unless every member of each cluster answers 200 and names the same known
 `build=`: `the members do not run one build: genesis refused: <every member and its build or problem>` (exit 3).
+
+Catalog plans require a matching build within each cluster and compatible capabilities on every
+member, including for verification and `open_gate`. Core must support wire 12, behaviour 5 and layout
+10. ME must support wire 13 and behaviour 2. After ME genesis, each member's effective configuration
+hash at `/metrics` must match the plan before the journal can be armed or subsequent phases run.
+Genesis checks the recorded core catalog against the plan before opening the gate.
 
 Settings (environment): `GENESIS_DRIVER_MODE` (`embedded` or `external`, required), `AERON_DIR` (external)
 or `GENESIS_DRIVER_DIR` (embedded, with `GENESIS_INSTANCE_ID`, default 1), `GENESIS_CORE_INGRESS`,
 `GENESIS_ME_INGRESS`, `GENESIS_CORE_NODE_ENDPOINTS`, `GENESIS_ME_NODE_ENDPOINTS` (`id=host:port,...`, the members
 of the ingress lists), `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIAL`,
-`GENESIS_CORE_TOOL_CREDENTIAL` (fund), `GENESIS_ME_ADMIN_CREDENTIAL`, `GENESIS_ACTIVATION_RECORD` (all
+`GENESIS_CORE_TOOL_CREDENTIAL` (only for deposits during `fund`), `GENESIS_ME_ADMIN_CREDENTIAL`, `GENESIS_ACTIVATION_RECORD` (all
 required); waits with defaults: `GENESIS_CONNECT_TIMEOUT_MS` 60000, `GENESIS_REPLY_TIMEOUT_MS` 30000,
 `GENESIS_ME_EPOCH_TIMEOUT_MS` 30000, `GENESIS_JOURNAL_ARM_TIMEOUT_MS` 30000, `GENESIS_GATE_OPEN_RETRIES` 600,
 `GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
@@ -444,6 +476,11 @@ harness bump's regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose `SHA
 `me_journal_e1_fixtures_sha256sums_sha256`.
 
 ## Artifacts
+
+A package advertises `market-catalog-v1` only when the stripped `ct-genesis` and `ct-forwarder`
+binaries on every architecture carry the matching feature record and source commit. Staging reads
+those records directly. Rebuilding an older revision without them produces an unmarked package.
+A mixture of marked and unmarked programs or revisions fails packaging.
 
 `publish.yml` builds on arm64 Linux, runs the tests, and publishes `ct-forwarder`,
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,

@@ -124,7 +124,7 @@ groups:
         expr: increase(forwarder_book_foreign_market_total[10m]) > 0
         labels: { severity: warning }
         annotations:
-          summary: "ME book frames for a market outside 1..5 (deployment mismatch with the core's market count)"
+          summary: "ME book frames for a market outside FWD_MARKET_COUNT (deployment mismatch with the core's market count)"
       - alert: ForwarderMeUnknownTemplate
         # 22 / 25 / 26 are stitched and 23 / 24 / 27 known-ignored: anything else is a schema drift
         expr: increase(forwarder_unknown_template_total{cluster="me"}[5m]) > 0

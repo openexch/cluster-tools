@@ -102,7 +102,7 @@ bool TickEmitter::validate(int market, const TickCandidate &c, BreakCause &cause
         cause = BreakCause::CROSSED;
         return false;
     }
-    if (c.bid < 0 || c.ask < 0 || c.tradePrice < 0 || c.tradeId < 0 || c.version <= 0 || market < 1 || market > TICK_MARKETS)
+    if (c.bid < 0 || c.ask < 0 || c.tradePrice < 0 || c.tradeId < 0 || c.version <= 0 || market < 1 || market > MAX_TICK_MARKETS)
     {
         cause = BreakCause::MALFORMED;
         return false;
@@ -146,7 +146,7 @@ void TickEmitter::offer(int market, Slot &s, const TickCandidate &c, TickEdge ed
 void TickEmitter::step(int market, BookLadder &ladder, const TradeMark &mark, std::int64_t nowNs, TickGate gate,
     TickSink &sink) noexcept
 {
-    if (market < 1 || market > TICK_MARKETS)
+    if (market < 1 || market > MAX_TICK_MARKETS)
     {
         return;
     }
@@ -293,7 +293,7 @@ void TickEmitter::onRegistered() noexcept
 
 bool TickEmitter::due(int market, std::int64_t nowNs) const noexcept
 {
-    if (market < 1 || market > TICK_MARKETS)
+    if (market < 1 || market > MAX_TICK_MARKETS)
     {
         return false;
     }
@@ -303,7 +303,7 @@ bool TickEmitter::due(int market, std::int64_t nowNs) const noexcept
 
 std::int64_t TickEmitter::pendingAgeNs(int market, std::int64_t nowNs) const noexcept
 {
-    if (market < 1 || market > TICK_MARKETS)
+    if (market < 1 || market > MAX_TICK_MARKETS)
     {
         return 0;
     }

@@ -3,7 +3,26 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "common/Sha256.h"
+
 namespace cluster_tools { namespace app { namespace genesis {
+
+std::string catalogRiskDigest(const GenesisPlan &plan)
+{
+    // Core ConfigStatus.riskDigest: ASCII decimal. The parser has already sorted the rows.
+    std::string text = "core-risk-v1|genesisId=" + std::to_string(plan.genesisId) +
+        "|markets=" + std::to_string(plan.risk.size());
+    for (const auto &r : plan.risk)
+    {
+        text += "|" + std::to_string(r.marketId) + "," + std::to_string(plan.riskConfigVersion) +
+            "," + std::to_string(r.minQuantity) + "," + std::to_string(r.maxQuantity) +
+            "," + std::to_string(r.minNotional) + "," + std::to_string(r.maxNotional) +
+            "," + std::to_string(r.priceCollarBps) + "," + std::to_string(r.maxOrdersPerSec) +
+            "," + std::to_string(r.maxOrdersPerMin) + "," + std::to_string(r.maxOpenOrders) +
+            "," + std::to_string(r.maxPositionPerMarket) + "," + std::to_string(r.marketBuySlippageBps);
+    }
+    return common::Sha256::hex(reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+}
 
 const char *phaseName(Phase phase) noexcept
 {
@@ -96,6 +115,27 @@ std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &ac
     }
     return "the activation record of genesis " + std::to_string(plan.genesisId) + " names gate mode " + ran +
         ", the input names " + gateModeName(plan.gate) + ": judge the genesis with the input it ran with";
+}
+
+std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
+{
+    if (!plan.catalog)
+    {
+        return {};
+    }
+    if (core.maxWireVersion != CORE_MAX_WIRE_VERSION)
+    {
+        return "the recorded CoreConfig wire ceiling differs from the plan";
+    }
+    if (core.marketDefs != plan.markets)
+    {
+        return "the recorded CoreConfig market definitions differ from the plan";
+    }
+    if (core.assets != plan.assets)
+    {
+        return "the recorded CoreConfig assets differ from the plan";
+    }
+    return {};
 }
 
 bool heldGate(const CoreObserved &c)
@@ -238,16 +278,22 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
         l.detail = "the core records genesisId " + str(c.genesisId) + ", the plan names " + str(plan.genesisId);
         return l;
     }
-    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != CORE_GENESIS_BEHAVIOR)
+    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != plan.coreBehavior())
     {
         // a genesis records exactly one CoreConfig; anything else is a later config or another tool's
         l.status = PhaseStatus::FOREIGN;
         l.detail = "the core records CoreConfig " + str(c.configVersion) + " at behaviour " + str(c.behaviorVersion) +
             ", the genesis record is CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
-            str(CORE_GENESIS_BEHAVIOR);
+            str(plan.coreBehavior());
         return l;
     }
-    if (activated || GATE_OPEN == c.gateState)
+    if (const std::string why = catalogMismatch(plan, c); !why.empty())
+    {
+        return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, why };
+    }
+    // A held catalog may open only after its activation was recorded.
+    const bool awaitingActivation = plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
+    if (activated || (!awaitingActivation && GATE_OPEN == c.gateState))
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
@@ -273,6 +319,8 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
 PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
 {
     const CoreObserved &c = o.core;
+    // A held catalog must still have exactly the planned risk rows and limits when it goes live.
+    const bool allowNewer = activated && (!plan.catalog || GATE_OPEN == c.gateState);
     PhaseLine l{ Phase::CONFIGURE_RISK, PhaseStatus::NOT_STARTED, "" };
     std::size_t touched = 0;
     std::size_t matching = 0;
@@ -285,7 +333,7 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
         {
             touched++;
         }
-        const bool equal = nullptr != m && (activated ? m->riskConfigVersion >= plan.riskConfigVersion :
+        const bool equal = nullptr != m && (allowNewer ? m->riskConfigVersion >= plan.riskConfigVersion :
             (m->riskConfigVersion == plan.riskConfigVersion && m->minQuantity == r.minQuantity &&
                 m->maxQuantity == r.maxQuantity && m->minNotional == r.minNotional && m->maxNotional == r.maxNotional));
         if (equal)
@@ -300,7 +348,7 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
     }
     const Limits &want = plan.limits;
     const bool limitsTouched = 0 != c.limitsVersion;
-    const bool limitsEqual = activated ? (c.limitsVersion >= want.configVersion) :
+    const bool limitsEqual = allowNewer ? (c.limitsVersion >= want.configVersion) :
         (c.limitsVersion == want.configVersion && c.requestTtlMs == want.requestTtlMs &&
             c.requestPerUserCap == want.requestPerUserCap && c.orderEventRingCapacity == want.orderEventRingCapacity);
     const std::string limitsText = "limits version " + str(c.limitsVersion) + " requestPerUserCap " +
@@ -312,6 +360,12 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
     }
     if (matching == plan.risk.size() && limitsEqual)
     {
+        if (plan.catalog && !allowNewer && c.riskDigest != catalogRiskDigest(plan))
+        {
+            l.status = PhaseStatus::FOREIGN;
+            l.detail = "the full replicated risk table differs from the plan (riskSha256)";
+            return l;
+        }
         l.status = PhaseStatus::DONE;
         l.detail = str(static_cast<std::int64_t>(matching)) + " risk row(s); " + limitsText;
         return l;
@@ -332,6 +386,12 @@ PhaseLine fundLine(const GenesisPlan &plan, const Observed &o, bool activated)
     const auto want = expectedBalances(plan);
     if (c.balances.empty() && 0 == c.holds)
     {
+        // A catalog can deliberately start unfunded. No deposit marks this phase, so the replicated
+        // risk and limits records must be complete before an empty balance snapshot can count.
+        if (plan.catalog && want.empty() && PhaseStatus::DONE == riskLine(plan, o, false).status)
+        {
+            return { Phase::FUND, PhaseStatus::DONE, "no deposits planned, no balances or holds" };
+        }
         return { Phase::FUND, PhaseStatus::NOT_STARTED,
             "no balance (" + str(static_cast<std::int64_t>(plan.funding.size())) + " deposit(s) planned)" };
     }
@@ -380,7 +440,7 @@ PhaseLine activateLine(const GenesisPlan &plan, const Observed &o, bool activate
     const ActivationSeen &a = o.activation;
     if (activated)
     {
-        return { Phase::ACTIVATE, PhaseStatus::DONE, "behaviour 4, activation record of genesis " + str(a.genesisId) };
+        return { Phase::ACTIVATE, PhaseStatus::DONE, "behaviour " + str(c.behaviorVersion) + ", activation record of genesis " + str(a.genesisId) };
     }
     if (a.present && a.genesisId == plan.genesisId)
     {
@@ -407,9 +467,19 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
 {
     const CoreObserved &c = o.core;
     if (!c.journalEnabled) return "the money journal is not armed";
+    if (const std::string why = catalogMismatch(plan, c); !why.empty()) return why;
+    if (plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !o.activation.present && !heldGate(c))
+    {
+        return "the catalog gate must stay SUSPENDED/GENESIS (0x20) until activation";
+    }
     if (const std::string gate = gateRule(plan, c); !gate.empty()) return gate;
     if (0 != c.holds) return str(static_cast<std::int64_t>(c.holds)) + " hold(s)";
     if (0 != c.orders) return str(static_cast<std::int64_t>(c.orders)) + " order(s)";
+    if (plan.catalog)
+    {
+        const PhaseLine risk = riskLine(plan, o, false);
+        if (PhaseStatus::DONE != risk.status) return "the risk rows or limits differ from the plan: " + risk.detail;
+    }
     const PhaseLine fund = fundLine(plan, o, false);
     if (PhaseStatus::DONE != fund.status) return "the balances are not the funding table: " + fund.detail;
     return {};
@@ -419,7 +489,7 @@ Assessment assess(const GenesisPlan &plan, const Observed &o)
 {
     Assessment a;
     const CoreObserved &c = o.core;
-    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == CORE_GENESIS_BEHAVIOR &&
+    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == plan.coreBehavior() &&
         c.genesisId == plan.genesisId && o.activation.present && o.activation.genesisId == plan.genesisId &&
         o.meEpoch == plan.genesisId;
 

@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "genesis/Json.h"
+#include "genesis/MemberHealth.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
 
@@ -397,7 +398,9 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.gateState = r.gateState;
     core.gateReasons = r.gateReasons;
     core.markets = r.markets;
-    core.assetCount = r.assetCount;
+    core.marketDefs = r.marketDefs;
+    core.assets = r.assets;
+    core.maxWireVersion = r.maxWireVersion;
 
     corr = nextCorrelation();
     if (!coreRequest(wire::requestBalanceSnapshot(corr), corr, CoreFrame::Kind::BALANCE_END,
@@ -438,8 +441,35 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     return true;
 }
 
+bool GenesisRunner::readCatalogRisk(CoreObserved &core, std::string &error)
+{
+    if (!m_options.memberBuilds)
+    {
+        error = "no member reader for the full risk table";
+        return false;
+    }
+    // CoreConfigReport comes from the leader. Followers can still be applying the last risk change.
+    // A missing proof is a read failure, never grounds to tell the operator to wipe a healthy cluster.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(m_options.timeouts.replyMs);
+    for (;;)
+    {
+        m_observedMembers = m_options.memberBuilds();
+        core.riskDigest = commonRiskDigest(m_observedMembers);
+        if (!core.riskDigest.empty()) return true;
+        if (steady_clock::now() + milliseconds(50) >= deadline)
+        {
+            error = "the core members did not all report one riskSha256 on /health";
+            return false;
+        }
+        m_sessions->coreAdmin->pause(50); // keep the sessions alive while followers catch up
+        m_sessions->meAdmin->pause(1);
+    }
+}
+
 bool GenesisRunner::readState(Observed &o, std::string &error)
 {
+    m_observedMembers.clear();
     o = Observed{};
     if (!readMe(o.meEpoch, m_options.timeouts.meEpochMs, -1, error))
     {
@@ -452,6 +482,11 @@ bool GenesisRunner::readState(Observed &o, std::string &error)
         return false;
     }
     o.activation = m_store.read();
+    // CoreLimitsSet follows all the risk rows. Once activated and open, subsequent risk changes are allowed.
+    if (m_plan.catalog && o.core.limitsVersion != 0 && !(o.activation.present && GATE_OPEN == o.core.gateState))
+    {
+        return readCatalogRisk(o.core, error);
+    }
     return true;
 }
 
@@ -481,6 +516,33 @@ int GenesisRunner::fail(Phase phase, const std::string &why)
     return EXIT_FAILED;
 }
 
+bool GenesisRunner::checkMembers(const char *verb, bool freshMe)
+{
+    if (m_observedMembers.empty() && m_options.memberBuilds) m_observedMembers = m_options.memberBuilds();
+    const auto &builds = m_observedMembers;
+    const std::string why = m_options.memberBuilds ? buildRefusal(builds) : "no member build reader";
+    if (!why.empty())
+    {
+        m_out << MIXED_BUILD_REFUSAL << ": " << why << "\n"
+              << "recovery: run one build on every member of each cluster (each /health names it), then rerun "
+              << verb << "\n";
+        return false;
+    }
+    if (m_plan.catalog)
+    {
+        if (const std::string issue = catalogMemberRefusal(m_plan, builds, freshMe); !issue.empty())
+        {
+            m_out << "ct-genesis: " << verb << " refused: " << issue << "\n";
+            return false;
+        }
+    }
+    for (const MemberBuild &m : builds)
+    {
+        m_out << "ct-genesis: " << m.cluster << " member " << m.memberId << " build " << m.build << "\n";
+    }
+    return true;
+}
+
 int GenesisRunner::runPhase(Phase phase)
 {
     Observed o;
@@ -491,29 +553,19 @@ int GenesisRunner::runPhase(Phase phase)
         return EXIT_FAILED;
     }
     const Assessment a = assess(m_plan, o);
-    const Refusal refusal = admit(phase, a, m_options.emptinessCheck, m_options.prefixCheck);
+    // With no deposits the one possible fund operation is a read-only check of the completed prefix.
+    const bool checkOnly = Phase::FUND == phase && m_plan.catalog && m_plan.funding.empty();
+    const Refusal refusal = admit(checkOnly ? Phase::VERIFY_FUNDED : phase, a,
+        m_options.emptinessCheck, m_options.prefixCheck);
     if (refusal.refused())
     {
         m_out << refusal.line << "\n" << refusal.recovery << "\n";
         return EXIT_REFUSED;
     }
-    if (Phase::VERIFY_FUNDED != phase && m_options.buildCheck)
+    if ((m_plan.catalog || (Phase::VERIFY_FUNDED != phase && m_options.buildCheck)) &&
+        !checkMembers(phaseName(phase), Phase::ME_GENESIS == phase))
     {
-        // a genesis is run by members of a single build: every member of each cluster names the same one
-        const std::vector<MemberBuild> builds =
-            m_options.memberBuilds ? m_options.memberBuilds() : std::vector<MemberBuild>{};
-        const std::string why = m_options.memberBuilds ? buildRefusal(builds) : "no member build reader";
-        if (!why.empty())
-        {
-            m_out << MIXED_BUILD_REFUSAL << ": " << why << "\n"
-                  << "recovery: run one build on every member of each cluster (each /health names it), then rerun "
-                  << phaseName(phase) << "\n";
-            return EXIT_REFUSED;
-        }
-        for (const MemberBuild &m : builds)
-        {
-            m_out << "ct-genesis: " << m.cluster << " member " << m.memberId << " build " << m.build << "\n";
-        }
+        return EXIT_REFUSED;
     }
     m_out << "ct-genesis: " << phaseName(phase) << " genesis " << m_plan.genesisId << " (state " << overallName(a.overall)
           << ")\n";
@@ -524,7 +576,7 @@ int GenesisRunner::runPhase(Phase phase)
         case Phase::ARM_MONEY_JOURNAL: rc = phaseArmMoneyJournal(); break;
         case Phase::CORE_GENESIS: rc = phaseCoreGenesis(); break;
         case Phase::CONFIGURE_RISK: rc = phaseConfigureRisk(); break;
-        case Phase::FUND: rc = phaseFund(); break;
+        case Phase::FUND: rc = phaseFund(o); break;
         case Phase::VERIFY_FUNDED: rc = phaseVerifyFunded(o); break;
         case Phase::ACTIVATE: rc = phaseActivate(); break;
     }
@@ -600,13 +652,13 @@ int GenesisRunner::phaseCoreGenesis()
 {
     std::string error;
     {
-        // the genesis record: behaviour 4 ADOPTed directly on the virgin ledger
+        // the genesis record: the selected behaviour ADOPTed directly on the virgin ledger
         CoreFrame ack;
         const std::int64_t corr = nextCorrelation();
         const std::string what = "CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
-            str(CORE_GENESIS_BEHAVIOR);
+            str(m_plan.coreBehavior());
         if (!adminCommand(what.c_str(), wire::T_CORE_CONFIG,
-                wire::coreConfig(corr, CORE_GENESIS_CONFIG_VERSION, CORE_GENESIS_BEHAVIOR, m_plan), corr, ack, error))
+                wire::coreConfig(corr, CORE_GENESIS_CONFIG_VERSION, m_plan.coreBehavior(), m_plan), corr, ack, error))
         {
             return fail(Phase::CORE_GENESIS, error);
         }
@@ -625,6 +677,22 @@ int GenesisRunner::phaseCoreGenesis()
         }
         m_out << "ct-genesis: global gate held SUSPENDED/GENESIS for the go-live\n";
         return EXIT_OK;
+    }
+    if (m_plan.catalog)
+    {
+        // Verify ADOPT while the gate is still held, before an OPEN_AT_GENESIS can issue the first OPEN.
+        Observed recorded;
+        if (!readState(recorded, error))
+        {
+            return fail(Phase::CORE_GENESIS, error);
+        }
+        GenesisPlan held = m_plan;
+        held.gate = GateMode::HELD_FOR_GO_LIVE;
+        const Assessment state = assess(held, recorded);
+        if (!heldGate(recorded.core) || state.overall != Overall::PREFIX || state.next != Phase::CONFIGURE_RISK)
+        {
+            return fail(Phase::CORE_GENESIS, "recorded catalog or gate is not the expected prefix: " + state.detail);
+        }
     }
     // The global gate opens only once a bridge's bind of the ME epoch is in the log: retried, bounded by the setting
     CoreFrame last;
@@ -705,8 +773,17 @@ int GenesisRunner::phaseConfigureRisk()
     return EXIT_OK;
 }
 
-int GenesisRunner::phaseFund()
+int GenesisRunner::phaseFund(const Observed &observed)
 {
+    if (m_plan.catalog && m_plan.funding.empty())
+    {
+        if (const std::string why = fundedCheck(m_plan, observed); !why.empty())
+        {
+            return fail(Phase::FUND, why);
+        }
+        m_out << "ct-genesis: no funding requested, no balances or holds\n";
+        return EXIT_OK;
+    }
     std::string error;
     Link *tool = coreTool(error);
     if (nullptr == tool)
@@ -764,7 +841,7 @@ int GenesisRunner::phaseVerifyFunded(const Observed &o)
         return fail(Phase::VERIFY_FUNDED, why);
     }
     m_out << "ct-genesis: " << o.core.balances.size() << " balance line(s) equal the funding table, no hold, no order, "
-          << "journal armed, global gate OPEN\n";
+          << "journal armed, global gate " << gateText(o.core) << "\n";
     return EXIT_OK;
 }
 
@@ -776,19 +853,24 @@ int GenesisRunner::phaseActivate()
     {
         return fail(Phase::ACTIVATE, error);
     }
-    // nothing to send: core_genesis ADOPTed behaviour 4; activate checks the genesis record and the funded state on
+    // nothing to send: core_genesis ADOPTed the selected behaviour; activate checks the genesis record and the funded state on
     // replicated state and writes the activation record
-    if (o.core.configVersion != CORE_GENESIS_CONFIG_VERSION || o.core.behaviorVersion != CORE_GENESIS_BEHAVIOR ||
+    if (o.core.configVersion != CORE_GENESIS_CONFIG_VERSION || o.core.behaviorVersion != m_plan.coreBehavior() ||
         o.core.genesisId != m_plan.genesisId)
     {
         return fail(Phase::ACTIVATE, "the core does not read the genesis record (config " +
-            str(CORE_GENESIS_CONFIG_VERSION) + ", behaviour " + str(CORE_GENESIS_BEHAVIOR) + ") of genesis " +
+            str(CORE_GENESIS_CONFIG_VERSION) + ", behaviour " + str(m_plan.coreBehavior()) + ") of genesis " +
             str(m_plan.genesisId) + ": config " + str(o.core.configVersion) + " behaviour " +
             str(o.core.behaviorVersion) + " genesisId " + str(o.core.genesisId));
     }
     if (const std::string why = fundedCheck(m_plan, o); !why.empty())
     {
         return fail(Phase::ACTIVATE, "the funded state does not hold: " + why);
+    }
+    if (m_plan.catalog)
+    {
+        const Refusal refusal = admit(Phase::ACTIVATE, assess(m_plan, o));
+        if (refusal.refused()) return fail(Phase::ACTIVATE, refusal.line);
     }
     if (!m_store.write(activationRecord(o), error))
     {
@@ -914,7 +996,12 @@ int GenesisRunner::verify()
         m_out << "verify: genesis " << m_plan.genesisId << " NOT DONE: " << why << "\n";
         return EXIT_FAILED;
     }
-    m_out << "verify: genesis " << m_plan.genesisId << " DONE: every phase complete, behaviour 4, request cap "
+    if (m_plan.catalog && !checkMembers("verify"))
+    {
+        return EXIT_FAILED;
+    }
+    m_out << "verify: genesis " << m_plan.genesisId << " DONE: every phase complete, behaviour "
+          << m_plan.coreBehavior() << ", request cap "
           << o.core.requestPerUserCap << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "HELD (SUSPENDED/GENESIS)")
           << ", activation record written\n";
     return EXIT_OK;
@@ -944,6 +1031,10 @@ int GenesisRunner::openGate()
     {
         m_out << "open_gate: the genesis " << m_plan.genesisId << " is not complete: the state is "
               << overallName(a.overall) << (a.detail.empty() ? "" : ": " + a.detail) << "\n";
+        return EXIT_REFUSED;
+    }
+    if (m_plan.catalog && !checkMembers("open_gate"))
+    {
         return EXIT_REFUSED;
     }
     const std::string was = gateText(before.core);
