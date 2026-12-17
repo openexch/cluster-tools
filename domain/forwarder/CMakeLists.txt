@@ -41,6 +41,7 @@ if(BUILD_TESTING)
         tests/EpochBinderTest.cpp
         tests/AdmissionWatcherTest.cpp
         tests/ResyncMachineTest.cpp
+        tests/RoutedDispatchTest.cpp
         tests/ResyncPropertyTest.cpp
         tests/BookLadderTest.cpp
         tests/TickEmitterTest.cpp

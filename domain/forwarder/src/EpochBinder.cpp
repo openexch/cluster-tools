@@ -1,5 +1,6 @@
 #include "cluster_tools/domain/forwarder/EpochBinder.h"
 
+#include "cluster_tools/domain/forwarder/DispatchRoutes.h"
 #include "cluster_tools/domain/forwarder/TestSeams.h"
 
 namespace cluster_tools { namespace domain { namespace forwarder {
@@ -20,6 +21,8 @@ const char *nameOf(EpochVerdict verdict) noexcept
     }
     return "?";
 }
+
+EpochBinder::EpochBinder(const DispatchRoutes &routes) noexcept : m_expectedEpoch(routes.sourceEpoch()) {}
 
 void EpochBinder::onSessionStart(std::int64_t nowNs) noexcept
 {
@@ -47,6 +50,15 @@ EpochVerdict EpochBinder::onHeartbeat(std::int64_t meEpoch, std::int64_t) noexce
     if (!m_active)
     {
         return EpochVerdict::NONE;
+    }
+    if (m_expectedEpoch != 0 && meEpoch != m_expectedEpoch)
+    {
+        if (meEpoch == 0 && !m_verified)
+        {
+            return EpochVerdict::NONE; // a session can still be waiting for FRESH
+        }
+        m_verified = false;
+        return meEpoch == 0 ? EpochVerdict::FATAL_ZERO : EpochVerdict::FATAL_MISMATCH;
     }
     if (m_verified)
     {

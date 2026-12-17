@@ -22,6 +22,9 @@ struct Harness
     ResyncMachine m{ ring };
     std::int64_t now = 1'000 * SECOND;
 
+    Harness() = default;
+    explicit Harness(const DispatchRoutes &routes) : m(ring, routes) {}
+
     void dispatch(const Dispatch &d)
     {
         m.onCoreFrame(now);

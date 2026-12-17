@@ -6,7 +6,8 @@
 // EpochBinder - the ME epoch the forwarder learns and then insists on.
 //
 // The process epoch E is set ONCE, by the first ClusterHeartbeat with meEpoch != 0 on any ME session,
-// and never changes (it is the sourceEpoch of every RegisterSession). Each ME session starts UNVERIFIED
+// and never changes (it is the sourceEpoch of every RegisterSession). For a routed forwarder the first
+// non-zero heartbeat must match the source in its genesis table. Each ME session starts UNVERIFIED
 // (M2: nothing may be offered to it) and becomes VERIFIED (M3) on a heartbeat whose meEpoch equals E.
 //   M2: meEpoch 0 ignored (the ME is not FRESH yet); first non-zero binds; equal verifies; different = fatal 78
 //   M3: a heartbeat with meEpoch != E, 0 included (the ME lost its identity), = fatal 78
@@ -27,10 +28,15 @@ enum class EpochVerdict : std::uint8_t
 
 const char *nameOf(EpochVerdict verdict) noexcept;
 
+class DispatchRoutes;
+
 class EpochBinder
 {
 public:
     static constexpr std::int64_t EPOCH_WAIT_NS = 5'000'000'000LL;
+
+    EpochBinder() = default;
+    explicit EpochBinder(const DispatchRoutes &routes) noexcept;
 
     // A new ME session is CONNECTED (M2).
     void onSessionStart(std::int64_t nowNs) noexcept;
@@ -47,6 +53,7 @@ public:
     std::int64_t lastSeenEpoch() const noexcept { return m_lastSeen; }
 
 private:
+    std::int64_t m_expectedEpoch = 0;
     std::int64_t m_epoch = 0;
     std::int64_t m_lastSeen = 0;
     bool m_active = false;

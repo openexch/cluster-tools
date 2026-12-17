@@ -172,6 +172,13 @@ void ResyncMachine::onRequestSent(std::int64_t nowNs) noexcept
 
 bool ResyncMachine::push(const HeldEntry &entry) noexcept
 {
+    // Filter only at the common enqueue point, after LIVE gap/duplicate checks
+    // or pending reply shape checks. The caller advances its global cursor.
+    if (entry.foreign)
+    {
+        m_counters.foreignSkipped++;
+        return true;
+    }
     RingSlot slot;
     if (!toRingSlot(entry.dispatch, entry.classification, slot))
     {
@@ -221,6 +228,51 @@ void ResyncMachine::fail(ResyncVerdict verdict, std::int64_t detail) noexcept
 
 void ResyncMachine::onDispatch(const Dispatch &d, const Classification &c, std::int64_t nowNs) noexcept
 {
+    if (m_routes)
+    {
+        rejectRoute(nowNs); // a routed session must never infer an owner from an unscoped message
+        return;
+    }
+    accept({ d, c }, nowNs);
+}
+
+void ResyncMachine::rejectRoute(std::int64_t nowNs) noexcept
+{
+    m_counters.routeViolations++;
+    onMalformedDispatch(nowNs);
+}
+
+void ResyncMachine::onRoutedDispatches(std::span<const RoutedDispatch> rows, std::int64_t nowNs) noexcept
+{
+    if (!m_routes || rows.empty())
+    {
+        rejectRoute(nowNs);
+        return;
+    }
+    for (const auto &row : rows)
+    {
+        if (row.dispatch.dispatchSeq < 1 || !m_routes->valid(row))
+        {
+            rejectRoute(nowNs);
+            return;
+        }
+    }
+    for (const auto &row : rows)
+    {
+        Dispatch d = row.dispatch;
+        if (KIND_RELEASE_ID == d.kind)
+        {
+            // The core includes the market to prove release ownership. It is
+            // routing metadata only, absent from the ME's release payload (A1).
+            d.marketId = 0;
+        }
+        accept({ d, classify(d), row.meEpoch != m_routes->sourceEpoch() }, nowNs);
+    }
+}
+
+void ResyncMachine::accept(const HeldEntry &entry, std::int64_t nowNs) noexcept
+{
+    const Dispatch &d = entry.dispatch;
     m_counters.received++;
     // A dispatchSeq below 1 cannot be ordered and only a corrupt core produces one (it mints from 1): it
     // is refused in every mode (never held, never pushed, no carrier, the cursor stays) and counted. The agent's codec
@@ -230,7 +282,6 @@ void ResyncMachine::onDispatch(const Dispatch &d, const Classification &c, std::
         m_counters.seqBelowOne++;
         return;
     }
-    const HeldEntry entry{ d, c };
     switch (m_mode)
     {
         case Mode::IDLE:
