@@ -237,6 +237,9 @@ def cmd_manifest(a):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
+    # This package implements the versioned fixed-point market catalog.
+    if a.repo == "cluster-tools" and not a.no_money_schema:
+        m["features"] = sorted(set(m.get("features", [])) | {"market-catalog-v1"})
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
