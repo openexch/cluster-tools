@@ -999,9 +999,16 @@ TEST_CASE("StitcherPropertyTest.properties")
     std::uint64_t s6Compared = 0;
     for (int seed = firstSeed; seed < firstSeed + seeds; seed++)
     {
-        Run run(static_cast<std::uint64_t>(seed), 0);
+        // Each model owns two full sets of market ladders. Keep both the
+        // primary run and its companion off the test thread's stack.
+        auto primary = std::make_unique<Run>(static_cast<std::uint64_t>(seed), 0);
+        auto &run = *primary;
         run.run();
-        REQUIRE_MESSAGE(run.failure().empty(), run.failure());
+        if (!run.failure().empty())
+        {
+            FAIL_CHECK(run.failure());
+            return;
+        }
         for (int i = 0; i < ST_COUNT; i++)
         {
             totals[i] += run.stats()[i];
@@ -1009,9 +1016,14 @@ TEST_CASE("StitcherPropertyTest.properties")
         if (run.params().nFwd == 2)
         {
             // S6: the same frames (the ME and core streams do not depend on N) through one forwarder
-            Run single(static_cast<std::uint64_t>(seed), 1);
+            auto companion = std::make_unique<Run>(static_cast<std::uint64_t>(seed), 1);
+            auto &single = *companion;
             single.run();
-            REQUIRE_MESSAGE(single.failure().empty(), single.failure());
+            if (!single.failure().empty())
+            {
+                FAIL_CHECK(single.failure());
+                return;
+            }
             for (int m = 1; m <= TICK_MARKETS; m++)
             {
                 const auto &a = run.core().market(m), &b = single.core().market(m);
@@ -1020,7 +1032,8 @@ TEST_CASE("StitcherPropertyTest.properties")
                     std::ostringstream o;
                     o << "S6: the N = 2 core quote differs from the N = 1 run (seed " << seed << ", market " << m << ": " << a.bestBid << "/" << a.bestAsk
                       << " vs " << b.bestBid << "/" << b.bestAsk << ")";
-                    REQUIRE_MESSAGE(false, o.str());
+                    FAIL_CHECK(o.str());
+                    return;
                 }
             }
             s6Compared++;
