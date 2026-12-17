@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 
-#include "cluster_tools/domain/forwarder/Dispatch.h"
+#include "cluster_tools/domain/forwarder/DispatchRoutes.h"
 #include "cluster_tools/domain/forwarder/DispatchRules.h"
 #include "cluster_tools/domain/forwarder/SendRing.h"
 
@@ -26,7 +28,8 @@
 // S1-S3 guard the assumption (a violation is T6, RESYNC(0)).
 //
 // Cursor invariant: every pending dispatch with seq <= cursor is in the ring, already sent, or known
-// resolved. Pure: no I/O, no allocation after construction (hold and ring are fixed buffers).
+// resolved, or belongs to another ME. Every ME observes the same global sequence and page counts.
+// Pure: no I/O, no allocation after construction (hold and ring are fixed buffers).
 
 namespace cluster_tools { namespace domain { namespace forwarder {
 
@@ -86,6 +89,7 @@ struct HeldEntry
 {
     Dispatch dispatch;
     Classification classification;
+    bool foreign = false;
 };
 
 struct ResyncCounters
@@ -96,6 +100,8 @@ struct ResyncCounters
     std::uint64_t discarded = 0;
     std::uint64_t pushed = 0;
     std::uint64_t unroutableSkipped = 0;
+    std::uint64_t foreignSkipped = 0;
+    std::uint64_t routeViolations = 0;
     std::uint64_t resyncs[TRIGGER_COUNT] = {};
     std::uint64_t pages = 0;
     std::uint64_t entries = 0;
@@ -125,6 +131,7 @@ public:
     static constexpr std::int64_t CORRELATION_BASE = 0x0065'0000'0000'0000LL;
 
     explicit ResyncMachine(SendRing &ring) : m_ring(ring) {}
+    ResyncMachine(SendRing &ring, const DispatchRoutes &routes) : m_ring(ring), m_routes(routes) {}
 
     // ---- link
     // Entry into C3 (T1): head probe first (the pre-resync-core check), then RESYNC(0).
@@ -141,6 +148,9 @@ public:
     // Every core app frame of this term restarts the T9 timer.
     void onCoreFrame(std::int64_t nowNs) noexcept { m_lastCoreFrameNs = nowNs; m_haveCoreFrame = true; }
     void onDispatch(const Dispatch &d, const Classification &c, std::int64_t nowNs) noexcept;
+    // A single row or the entire decoded batch, from live egress or a pending page.
+    // A bad route anywhere refuses the frame before any row enters the ring or the hold.
+    void onRoutedDispatches(std::span<const RoutedDispatch> rows, std::int64_t nowNs) noexcept;
     // A malformed 104/105 (T6): it may have carried a dispatch.
     void onMalformedDispatch(std::int64_t nowNs) noexcept { resyncFromZero(Trigger::T6, nowNs); }
     void onPendingEnd(std::int64_t correlationId, std::int32_t count, std::int64_t headDispatchSeq,
@@ -179,6 +189,8 @@ private:
     void requestPage(std::int64_t nowNs) noexcept;
     void requestProbe(std::int64_t nowNs) noexcept;
     void abandonRequest() noexcept;
+    void accept(const HeldEntry &entry, std::int64_t nowNs) noexcept;
+    void rejectRoute(std::int64_t nowNs) noexcept;
     // Push one entry in its 5.5 form; false = ring full (the caller enters D3).
     bool push(const HeldEntry &entry) noexcept;
     void enterOverflow(bool ringOverflow) noexcept;
@@ -188,6 +200,7 @@ private:
     void onProbeAnswer(std::int32_t count, std::int64_t head, std::int64_t nowNs) noexcept;
 
     SendRing &m_ring;
+    const std::optional<DispatchRoutes> m_routes;
     FixedRing<HeldEntry, HOLD_CAPACITY> m_hold;
 
     Mode m_mode = Mode::IDLE;
