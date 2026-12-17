@@ -115,6 +115,7 @@ public:
 private:
     struct Sessions;
 
+    bool readCatalogRisk(CoreObserved &core, std::string &error);
     bool checkMembers(const char *verb, bool freshMe = false);
     int phaseMeGenesis();
     int phaseArmMoneyJournal();
@@ -147,6 +148,7 @@ private:
     RunnerOptions m_options;
     std::ostream &m_out;
     std::unique_ptr<Sessions> m_sessions;
+    std::vector<MemberBuild> m_observedMembers; // only for the current readState, shared with checkMembers
     std::int64_t m_correlation;
 };
 

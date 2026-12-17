@@ -52,6 +52,10 @@ namespace gn = cluster_tools::app::genesis;
 
 namespace {
 
+// package.py reads this record from the stripped Linux binary built at the selected revision.
+[[gnu::used, gnu::retain]] constexpr char CATALOG_FEATURE[] =
+    "oe-feature:market-catalog-v1:ct-genesis:" CT_BUILD_SOURCE_SHA;
+
 constexpr int EXIT_USAGE = 64;
 constexpr int EXIT_CONFIG = 78;
 constexpr int EXIT_FATAL = 70;

@@ -1136,6 +1136,33 @@ TEST_CASE("catalog: behaviour 5 is explicit and requires dense IDs, named pairs,
         {"userId":1,"assetId":2,"amount":1,"requestIdHigh":1,"requestIdLow":2}])", "funding for this user and asset would overflow");
 }
 
+TEST_CASE("catalog: core-risk-v1 uses the same two-market vector as the core and requires one proof per member")
+{
+    std::ifstream file(CT_GENESIS_CATALOG);
+    std::stringstream text;
+    text << file.rdbuf();
+    auto parsed = gn::parsePlan(text.str());
+    REQUIRE(parsed.ok());
+    const auto digest = gn::catalogRiskDigest(parsed.plan);
+    CHECK("cfdc435ad43f3491d1bc801e92690ec0403c251af613a73bd999c9d34e35e8d4" == digest);
+    ++parsed.plan.genesisId;
+    CHECK(digest != gn::catalogRiskDigest(parsed.plan));
+    --parsed.plan.genesisId;
+    ++parsed.plan.riskConfigVersion;
+    CHECK(digest != gn::catalogRiskDigest(parsed.plan));
+
+    const std::string token = "riskSha256=" + digest;
+    const gn::MemberBuild first{ "core", 0, "a:1", "build", "", token };
+    gn::MemberBuild second{ "core", 1, "b:1", "build", "", token };
+    CHECK(digest == gn::commonRiskDigest({ first, second }));
+    for (const auto &bad : std::vector<std::string>{ "", "riskSha256=none", token + " " + token,
+             token.substr(0, token.size() - 1), "riskSha256=" + std::string(64, 'a'), "riskSha256=" + std::string(64, 'g') })
+    {
+        second.health = bad;
+        CHECK(gn::commonRiskDigest({ first, second }).empty());
+    }
+}
+
 TEST_CASE("catalog: hash of the recorded ME ladders uses the canonical engine-config-v1 test vector")
 {
     auto me = plan().me;

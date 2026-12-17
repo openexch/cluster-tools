@@ -376,6 +376,10 @@ has one epoch and one cursor, so the plan cannot split markets between MEs.
 * Supply every risk row and every limit. The funding table is required. An explicit `"funding": []`
   makes `fund` a read-only check after risk and limits. It requires no TOOL credential and refuses
   unexpected balances, holds or orders.
+* Each core member must expose `riskSha256` on `/health`. Before configuration it reports `none`.
+  After `configure_risk`, the tool compares the full risk table on every member with the plan,
+  including the collar, order rates, open orders, position limit and market-buy slippage absent
+  from the v12 config report. This check continues while the activated gate is held.
 * Set `FWD_MARKET_COUNT` to the market count on each forwarder. Configure the market-data gateway
   to expect the same IDs.
 
@@ -472,6 +476,11 @@ harness bump's regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose `SHA
 `me_journal_e1_fixtures_sha256sums_sha256`.
 
 ## Artifacts
+
+A package advertises `market-catalog-v1` only when the stripped `ct-genesis` and `ct-forwarder`
+binaries on every architecture carry the matching feature record and source commit. Staging reads
+those records directly. Rebuilding an older revision without them produces an unmarked package.
+A mixture of marked and unmarked programs or revisions fails packaging.
 
 `publish.yml` builds on arm64 Linux, runs the tests, and publishes `ct-forwarder`,
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,

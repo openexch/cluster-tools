@@ -47,6 +47,8 @@ struct Harness
     // what every member's node endpoint reports (three core and three ME members); a test rewrites it
     std::vector<gn::MemberBuild> builds = oneBuild("4f2c9a1");
     int buildReads = 0;
+    int followerLagReads = 0;
+    bool missingRiskToken = false;
 
     static std::vector<gn::MemberBuild> oneBuild(const std::string &build)
     {
@@ -73,7 +75,26 @@ struct Harness
         o.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
         o.memberBuilds = [this] {
             buildReads++;
-            return builds;
+            if (!clusters.supportsCatalog) return builds;
+            // Read the rows actually accepted by the fake, independent of the current input plan.
+            gn::GenesisPlan recorded;
+            recorded.genesisId = clusters.genesisId;
+            for (const auto &[id, risk] : clusters.risk)
+            {
+                recorded.riskConfigVersion = risk.version;
+                recorded.risk.push_back(risk.row);
+            }
+            const std::string token = 0 == clusters.configVersion ? "none" : gn::catalogRiskDigest(recorded);
+            auto members = builds;
+            for (auto &member : members)
+            {
+                if ("core" != member.cluster) continue;
+                if (member.memberId == 2 && missingRiskToken) continue;
+                const bool lagging = member.memberId == 2 && followerLagReads > 0;
+                if (lagging) --followerLagReads;
+                member.health += " riskSha256=" + (lagging ? std::string(64, 'a') : token);
+            }
+            return members;
         };
         return o;
     }
@@ -902,6 +923,10 @@ TEST_CASE("catalog: every core and ME member must support the plan before Engine
         CHECK(0 == h.sentOf(gn::wire::T_SET_MONEY_JOURNAL));
     }
     CatalogHarness h;
+    h.missingRiskToken = true;
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
+    CHECK(contains(h.out.str(), "must report riskSha256"));
+    h.missingRiskToken = false;
     h.builds.back().health = "wire=13-13 behaviors=1";
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
     h.builds.resize(3);
@@ -971,7 +996,7 @@ TEST_CASE("catalog: verify and open_gate refuse drift after activation")
     gn::seams::resetForTest();
     CatalogHarness h;
     h.through(gn::Phase::ACTIVATE);
-    SUBCASE("core changed a risk row while held") { ++h.clusters.risk[1].maxQ; }
+    SUBCASE("core changed a risk row while held") { ++h.clusters.risk[1].row.maxQuantity; }
     SUBCASE("core changed the request cap while held") { ++h.clusters.cap; }
     SUBCASE("core changed the lot") { ++h.clusters.markets[1].lotSize; }
     SUBCASE("core changed the quote") { h.clusters.markets[1].quoteAssetId = 0; }
@@ -983,6 +1008,88 @@ TEST_CASE("catalog: verify and open_gate refuse drift after activation")
     CHECK(gn::EXIT_FAILED == h.verify());
     CHECK(gn::EXIT_REFUSED == h.openGate());
     CHECK(0 == h.clusters.openTries);
+}
+
+TEST_CASE("catalog: changing any field missing from the v12 report blocks activation and first OPEN")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::CONFIGURE_RISK);
+    const auto configured = h.p.risk.back();
+    auto &r = h.p.risk.back();
+    SUBCASE("price collar") { --r.priceCollarBps; }
+    SUBCASE("orders per second") { --r.maxOrdersPerSec; }
+    SUBCASE("orders per minute") { --r.maxOrdersPerMin; }
+    SUBCASE("open orders") { r.maxOpenOrders = 1; }
+    SUBCASE("position") { --r.maxPositionPerMarket; }
+    SUBCASE("market-buy slippage") { --r.marketBuySlippageBps; }
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::FUND));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::VERIFY_FUNDED));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+    CHECK(contains(h.statusText(), "full replicated risk table differs"));
+    CHECK(0 == h.store.writes);
+    const auto drifted = r;
+    r = configured;
+    // Activate the original plan, then simulate same-version drift on the core.
+    REQUIRE(gn::EXIT_OK == h.run(gn::Phase::ACTIVATE));
+    h.clusters.risk[2].row = drifted;
+    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(gn::EXIT_REFUSED == h.openGate());
+    CHECK(0 == h.clusters.openTries);
+}
+
+TEST_CASE("catalog: configure_risk fails readback on a hidden mismatch and prevents a funded deposit")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.p.funding.push_back({ 4, 2, 5000, 17, 18 });
+    h.through(gn::Phase::CORE_GENESIS);
+    auto options = h.options();
+    options.memberBuilds = [&, read = options.memberBuilds] {
+        if (h.clusters.limitsVersion != 0) h.clusters.risk[1].row.maxOpenOrders = 1;
+        return read();
+    };
+    gn::GenesisRunner runner(h.p, h.links, h.store, options, h.out);
+    CHECK(gn::EXIT_FAILED == runner.runPhase(gn::Phase::CONFIGURE_RISK));
+    CHECK(contains(h.out.str(), "full replicated risk table differs"));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::FUND));
+    CHECK(0 == h.sentOf(gn::wire::T_DEPOSIT));
+}
+
+TEST_CASE("catalog: the members must converge before a held genesis can open")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::ACTIVATE);
+    SUBCASE("a follower catches up")
+    {
+        h.followerLagReads = 1;
+        CHECK(gn::EXIT_OK == h.openGate());
+        CHECK(1 == h.clusters.openTries);
+    }
+    SUBCASE("a follower never supplies proof")
+    {
+        h.missingRiskToken = true;
+        auto options = h.options();
+        options.timeouts.replyMs = 1;
+        gn::GenesisRunner runner(h.p, h.links, h.store, options, h.out);
+        CHECK(gn::EXIT_FAILED == runner.openGate());
+        CHECK(contains(h.out.str(), "did not all report one riskSha256"));
+        CHECK(0 == h.clusters.openTries);
+    }
+}
+
+TEST_CASE("catalog: a live market may have newer risk settings")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::ACTIVATE);
+    REQUIRE(gn::EXIT_OK == h.openGate());
+    ++h.clusters.risk[1].version;
+    ++h.clusters.risk[1].row.maxOpenOrders;
+    CHECK(gn::EXIT_OK == h.verify());
+    CHECK(gn::EXIT_OK == h.openGate());
+    CHECK(1 == h.clusters.openTries);
 }
 
 TEST_CASE("catalog: OPEN_AT_GENESIS reads the catalog back before sending the first OPEN")

@@ -441,8 +441,35 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     return true;
 }
 
+bool GenesisRunner::readCatalogRisk(CoreObserved &core, std::string &error)
+{
+    if (!m_options.memberBuilds)
+    {
+        error = "no member reader for the full risk table";
+        return false;
+    }
+    // CoreConfigReport comes from the leader. Followers can still be applying the last risk change.
+    // A missing proof is a read failure, never grounds to tell the operator to wipe a healthy cluster.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(m_options.timeouts.replyMs);
+    for (;;)
+    {
+        m_observedMembers = m_options.memberBuilds();
+        core.riskDigest = commonRiskDigest(m_observedMembers);
+        if (!core.riskDigest.empty()) return true;
+        if (steady_clock::now() + milliseconds(50) >= deadline)
+        {
+            error = "the core members did not all report one riskSha256 on /health";
+            return false;
+        }
+        m_sessions->coreAdmin->pause(50); // keep the sessions alive while followers catch up
+        m_sessions->meAdmin->pause(1);
+    }
+}
+
 bool GenesisRunner::readState(Observed &o, std::string &error)
 {
+    m_observedMembers.clear();
     o = Observed{};
     if (!readMe(o.meEpoch, m_options.timeouts.meEpochMs, -1, error))
     {
@@ -455,6 +482,11 @@ bool GenesisRunner::readState(Observed &o, std::string &error)
         return false;
     }
     o.activation = m_store.read();
+    // CoreLimitsSet follows all the risk rows. Once activated and open, subsequent risk changes are allowed.
+    if (m_plan.catalog && o.core.limitsVersion != 0 && !(o.activation.present && GATE_OPEN == o.core.gateState))
+    {
+        return readCatalogRisk(o.core, error);
+    }
     return true;
 }
 
@@ -486,8 +518,8 @@ int GenesisRunner::fail(Phase phase, const std::string &why)
 
 bool GenesisRunner::checkMembers(const char *verb, bool freshMe)
 {
-    const std::vector<MemberBuild> builds =
-        m_options.memberBuilds ? m_options.memberBuilds() : std::vector<MemberBuild>{};
+    if (m_observedMembers.empty() && m_options.memberBuilds) m_observedMembers = m_options.memberBuilds();
+    const auto &builds = m_observedMembers;
     const std::string why = m_options.memberBuilds ? buildRefusal(builds) : "no member build reader";
     if (!why.empty())
     {
