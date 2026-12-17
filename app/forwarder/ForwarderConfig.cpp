@@ -168,6 +168,7 @@ const std::vector<std::string> &forwarderConfigKeys()
         "FWD_DRIVER_TIMEOUT_MS",
         "FWD_IDLE_MODE",
         "FWD_INSTANCE_ID",
+        "FWD_MARKET_COUNT",
         "FWD_HTTP_BIND",
     };
     return keys;
@@ -320,6 +321,22 @@ ConfigResult parseForwarderConfig(const EnvGetter &getenv, const runtime::DirPro
         else
         {
             c.instanceId = v;
+        }
+    }
+    if (const char *raw = getenv("FWD_MARKET_COUNT"))
+    {
+        const std::string count(raw);
+        int n = 0;
+        const auto parsed = std::from_chars(count.data(), count.data() + count.size(), n);
+        if (parsed.ec != std::errc() || parsed.ptr != count.data() + count.size() || n < 1 ||
+            n > domain::forwarder::MAX_TICK_MARKETS)
+        {
+            e.push_back("FWD_MARKET_COUNT must be an integer in 1.." +
+                std::to_string(domain::forwarder::MAX_TICK_MARKETS));
+        }
+        else
+        {
+            c.marketCount = n;
         }
     }
     const std::string bind = required(getenv, "FWD_HTTP_BIND", e);

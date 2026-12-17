@@ -12,6 +12,7 @@
 //
 //   {
 //     "genesisId": 7301...,                 // [1, 2^63-1], the ME meEpoch and the core genesisId (one value)
+//     "catalogVersion": 1,                 // optional: use the recorded catalog (behaviour 5) instead of the compiled tables
 //     "gate": "HELD_FOR_GO_LIVE",           // or "OPEN_AT_GENESIS": who opens the global order-entry gate (GateMode)
 //     "me": { the EngineConfig of adapters/json without "genesisId" (configVersion, impl, bookCapacity,
 //             maxMatchesPerOrder, maxOrdersPerLevel, behaviorVersion, commandLedgerCapacity, maxWireVersion,
@@ -27,21 +28,20 @@
 //     "funding": [{userId, assetId, amount, requestIdHigh, requestIdLow}]
 //   }
 //
-// The core genesis is one CoreConfig: configVersion CORE_GENESIS_CONFIG_VERSION at CORE_GENESIS_BEHAVIOR (the only
-// behaviour the core runs, ADOPTed directly on a virgin ledger) with the genesisId and the core tables. The ME record
-// is behaviour 2 (the only behaviour the ME runs) at maxWireVersion 13 (order schema 13, the ME's wire floor).
+// Both formats send one CoreConfig on a virgin ledger. The ME uses behaviour 2 and order schema 13 in both.
 
 namespace cluster_tools { namespace app { namespace genesis {
 
 inline constexpr std::uint32_t CORE_GENESIS_CONFIG_VERSION = 1; // the one CoreConfig of a genesis
-inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // ADOPTed directly: the core runs behaviour 4 only
+inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // legacy compiled tables
+inline constexpr std::uint32_t CATALOG_BEHAVIOR = 5;
+inline constexpr std::int32_t CATALOG_MAX_MARKETS = 64;
+inline constexpr std::int32_t CATALOG_MAX_ASSETS = 64;
+inline constexpr std::uint16_t CORE_MAX_WIRE_VERSION = 12;
 inline constexpr std::int64_t ME_GENESIS_BEHAVIOR = 2;          // the ME runs behaviour 2 only
 inline constexpr std::int64_t ME_MAX_WIRE_VERSION = 13;         // order schema 13: the ME drops every earlier header
 
-// The core runs markets 1..Market.MAX_ID only (core-common Market.MAX_ID = 5, the one source of the bound: the order
-// engine's markets and the per-user risk slots derive from it). The core refuses a CoreConfig marketId above it and a
-// RiskConfigSet for a higher id is UNKNOWN_MARKET, so every marketId of the input (core.markets, risk.markets,
-// me.markets) is refused outside [1, CORE_MAX_MARKET_ID].
+// Behaviour 4 keeps the original id bounds.
 inline constexpr std::int32_t CORE_MAX_MARKET_ID = 5;
 // The one asset scale the core records: CoreConfigStateMachine.SCALE (core CoreConfigStateMachine.java:40); any other
 // scale makes the CoreConfig INVALID.
@@ -49,7 +49,7 @@ inline constexpr std::int64_t CORE_ASSET_SCALE = 8;
 // The highest basis-point value of the risk collar and the market-buy slippage: 100% (core MarketRisk.valid).
 inline constexpr std::int64_t MAX_BPS = 10'000;
 
-// The core's compiled tables. After it ADOPTs a CoreConfig, every core node cross-checks the recorded tables against
+// Behaviour 4 only. After ADOPT every core node cross-checks the recorded tables against
 // the ones compiled into its jar (core CoreConfigStateMachine.crossCheck) and halts on any difference: exactly these
 // five markets (core-common Market.ALL: id, symbol, base and quote asset id) and these six assets (core-common Asset:
 // the enum order is the asset id, the name the code). The genesis input must carry them exactly, so a genesis that
@@ -91,6 +91,7 @@ struct CoreMarket
     std::int64_t minPrice = 0;
     std::int64_t maxPrice = 0;
     std::int64_t lotSize = 0;
+    bool operator==(const CoreMarket &) const = default;
 };
 
 struct CoreAsset
@@ -98,6 +99,7 @@ struct CoreAsset
     std::int32_t assetId = 0;
     std::string code;
     std::uint8_t scale = 0;
+    bool operator==(const CoreAsset &) const = default;
 };
 
 struct RiskRow
@@ -148,6 +150,9 @@ struct GenesisPlan
 {
     std::int64_t genesisId = 0;
     GateMode gate = GateMode::OPEN_AT_GENESIS; // always set by parsePlan from the required "gate" key
+    bool catalog = false;
+    std::uint32_t coreBehavior() const { return catalog ? CATALOG_BEHAVIOR : CORE_GENESIS_BEHAVIOR; }
+    std::int32_t maxMarketId() const { return catalog ? CATALOG_MAX_MARKETS : CORE_MAX_MARKET_ID; }
     domain::EngineConfig me;          // normalized, genesisId = genesisId
     std::vector<CoreMarket> markets;  // ascending marketId
     std::vector<CoreAsset> assets;    // ascending assetId

@@ -86,7 +86,7 @@ struct RunnerOptions
     bool limitsStep = true;
     bool buildCheck = true;
     // The build of every member of both clusters (MemberHealth.h readMemberBuilds in the binary). Read by every phase
-    // verb except verify_funded before it sends anything; unset, the verb refuses (it cannot prove one build).
+    // verb except legacy verify_funded. Catalog plans also check capabilities on verify and open_gate.
     std::function<std::vector<MemberBuild>()> memberBuilds;
     // Called after every command offered (ct_genesis_tc: exit after n). Never set in production.
     std::function<void()> afterSend;
@@ -115,11 +115,12 @@ public:
 private:
     struct Sessions;
 
+    bool checkMembers(const char *verb, bool freshMe = false);
     int phaseMeGenesis();
     int phaseArmMoneyJournal();
     int phaseCoreGenesis();
     int phaseConfigureRisk();
-    int phaseFund();
+    int phaseFund(const Observed &observed);
     int phaseVerifyFunded(const Observed &observed);
     int phaseActivate();
 

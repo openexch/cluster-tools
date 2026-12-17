@@ -262,6 +262,7 @@ int main(int argc, char **argv)
 
     fwd::AgentSettings agentSettings;
     agentSettings.identity = identity;
+    agentSettings.marketCount = c.marketCount;
     agentSettings.coreCredentialClass = c.coreCredentials.sessionClass;
     agentSettings.version = CT_FORWARDER_VERSION;
     agentSettings.build = CT_BUILD_SOURCE_SHA;

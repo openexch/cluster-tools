@@ -32,7 +32,8 @@ if(BUILD_TESTING)
     target_link_libraries(ct_genesis_pure_tests PRIVATE ct_genesis_pure Threads::Threads)
     target_include_directories(ct_genesis_pure_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
     target_compile_definitions(ct_genesis_pure_tests PRIVATE
-        CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json")
+        CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json"
+        CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json")
     target_compile_options(ct_genesis_pure_tests PRIVATE -Wall -Wextra)
     add_test(NAME genesis.pure COMMAND ct_genesis_pure_tests)
 endif()
@@ -58,7 +59,8 @@ if(WITH_CODECS)
         target_include_directories(ct_genesis_runner_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         target_compile_definitions(ct_genesis_runner_tests PRIVATE
-            CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json")
+            CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json"
+            CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json")
         target_compile_options(ct_genesis_runner_tests PRIVATE -Wall -Wextra)
         add_test(NAME genesis.runner COMMAND ct_genesis_runner_tests)
         add_test(NAME genesis.runner_negative_controls
@@ -81,6 +83,10 @@ if(WITH_AERON)
         target_compile_definitions(${name} PRIVATE CT_BUILD_SOURCE_SHA="${CT_SOURCE_SHA_EFFECTIVE}")
     endfunction()
     ct_genesis_binary(ct-genesis ct_genesis_core)
+    if(BUILD_TESTING)
+        add_test(NAME genesis.validate COMMAND ct-genesis validate "${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json")
+        set_tests_properties(genesis.validate PROPERTIES PASS_REGULAR_EXPRESSION "core behaviour 5, 2 markets, 3 assets")
+    endif()
     if(CT_GENESIS_TEST_BUILDS)
         ct_genesis_binary(ct_genesis_tc ct_genesis_core_seamed)
     endif()

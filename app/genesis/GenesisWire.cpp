@@ -359,10 +359,13 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                 r.gateState = m.gateStateRaw();
                 r.gateReasons = m.gateReasons().rawValue();
                 r.genesisId = m.genesisId();
+                r.maxWireVersion = m.maxWireVersion();
                 auto &markets = m.markets();
                 while (markets.hasNext())
                 {
                     markets.next();
+                    r.marketDefs.push_back({ markets.marketId(), markets.getSymbolAsString(), markets.baseAssetId(),
+                        markets.quoteAssetId(), markets.tickSize(), markets.minPrice(), markets.maxPrice(), markets.lotSize() });
                     MarketReport row;
                     row.marketId = markets.marketId();
                     row.riskConfigVersion = markets.riskConfigVersion();
@@ -372,7 +375,12 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                     row.maxNotional = markets.maxNotional();
                     r.markets.push_back(row);
                 }
-                r.assetCount = m.assets().count();
+                auto &assets = m.assets();
+                while (assets.hasNext())
+                {
+                    assets.next();
+                    r.assets.push_back({ assets.assetId(), assets.getCodeAsString(), assets.scale() });
+                }
                 break;
             }
             case money::BalanceUpdate::sbeTemplateId():

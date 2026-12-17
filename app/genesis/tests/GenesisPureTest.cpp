@@ -1074,3 +1074,81 @@ TEST_CASE("state: the funded check takes the gate rule of the plan's mode")
     CHECK(gn::fundedCheck(held, o).empty());
     CHECK(gn::fundedCheck(plan(), o) == "the global gate is SUSPENDED (reasons 0x20)");
 }
+
+TEST_CASE("catalog: behaviour 5 is explicit and requires dense IDs, named pairs, identical ladders and all risk rows")
+{
+    std::ifstream file(CT_GENESIS_CATALOG);
+    std::stringstream text;
+    text << file.rdbuf();
+    const std::string input = text.str();
+    const auto valid = gn::parsePlan(input);
+    REQUIRE_MESSAGE(valid.ok(), (valid.errors.empty() ? "" : valid.errors.front()));
+    const auto &p = valid.plan;
+    CHECK(5 == p.coreBehavior());
+    CHECK(4 == plan().coreBehavior());
+    REQUIRE(2 == p.markets.size());
+    REQUIRE(3 == p.assets.size());
+    CHECK("X1-ETH" == p.markets[1].symbol);
+    CHECK("ETH" == p.assets[p.markets[1].quoteAssetId].code);
+    CHECK(p.funding.empty());
+    CHECK(p.markets.size() == p.risk.size());
+
+    const auto refused = [&](const std::string &from, const std::string &to, const std::string &why) {
+        CAPTURE(from);
+        CAPTURE(to);
+        CAPTURE(why);
+        CHECK(anyContains(gn::parsePlan(replaced(input, from, to)).errors, why));
+    };
+    refused("\"catalogVersion\": 1,", "", "compiled markets");
+    refused("\"catalogVersion\": 1", "\"catalogVersion\": 2", "catalogVersion must be in [1, 1]");
+    refused("\"catalogVersion\": 1", "\"catalogVersion\": \"1\"", "catalogVersion must be an integer");
+    refused("\"assetId\": 2", "\"assetId\": 5", "expected consecutive assetId");
+    refused("\"assetId\": 2", "\"assetId\": 64", "assetId must be in [0, 63]");
+    refused("\"assetId\": 2", "\"assetId\": 0", "assetId 0 appears twice");
+    for (const std::string code : { "", "x1", "X-", "X*1" })
+    {
+        refused("\"code\": \"X1\"", "\"code\": \"" + code + "\"", "code must match [A-Z0-9]");
+    }
+    refused("\"code\": \"X1\"", "\"code\": \"ETH\"", "duplicate code ETH");
+    refused("\"code\": \"X1\"", "\"code\": \"AAA\"", "symbol must be AAA-ETH");
+    refused("\"scale\": 8", "\"scale\": 1", "scale must be in [8, 8]");
+    refused("\"baseAssetId\": 2", "\"baseAssetId\": 99", "asset that core.assets does not list");
+    refused("\"baseAssetId\": 2", "\"baseAssetId\": 1", "same base and quote");
+    refused("\"lotSize\": 100000", "\"lotSize\": 0", "lotSize must be in [1,");
+    refused("\"marketId\": 2", "\"marketId\": 65", "marketId must be in [1, 64]");
+    refused("\"marketId\": 2", "\"marketId\": 1", "me.markets: marketId 1 appears twice");
+    refused("\"tickSize\": 1000000", "\"tickSize\": 1000", "ticks must be equal");
+    refused("\"priceCollarBps\": 5000", "\"priceCollarBps\": 10001", "priceCollarBps must be in [0, 10000]");
+    refused("\"funding\": []", "\"extra\": []", "funding is required");
+    refused("\"me\": {", "\"matchingClusters\": [], \"me\": {", "unknown key \"matchingClusters\"");
+    const std::string gap = replaced(replaced(replaced(input, "\"marketId\": 2", "\"marketId\": 7"),
+        "\"marketId\": 2", "\"marketId\": 7"), "\"marketId\": 2", "\"marketId\": 7");
+    CHECK(anyContains(gn::parsePlan(gap).errors, "expected consecutive marketId"));
+    auto missingRisk = input;
+    const auto last = missingRisk.rfind("\"marketId\": 2");
+    const auto start = missingRisk.rfind(",\n      {", last);
+    const auto end = missingRisk.find("\n      }", last);
+    REQUIRE((start != std::string::npos && end != std::string::npos));
+    missingRisk.erase(start, end + 8 - start);
+    CHECK(anyContains(gn::parsePlan(missingRisk).errors, "core market 2 has no risk row"));
+    refused("\"funding\": []", R"("funding": [
+        {"userId":1,"assetId":2,"amount":9223372036854775807,"requestIdHigh":1,"requestIdLow":1},
+        {"userId":1,"assetId":2,"amount":1,"requestIdHigh":1,"requestIdLow":2}])", "funding for this user and asset would overflow");
+}
+
+TEST_CASE("catalog: hash of the recorded ME ladders uses the canonical engine-config-v1 test vector")
+{
+    auto me = plan().me;
+    me.bookCapacity = 4096;
+    me.maxMatchesPerOrder = 100;
+    me.markets = { { 7, "AAA-USD", 500000000, 1500000000, 500000 },
+                   { 42, "ZZZ-USD", 1000000000, 2000000000, 1000000 } };
+    CHECK("251824785580910312" == gn::engineConfigHash(me));
+    const std::string key = "match_engine_effective_config_hash";
+    const std::string sample = key + " 18014398509481984123\n";
+    CHECK("18014398509481984123" == gn::effectiveConfigHash("# TYPE " + key + " gauge\n" + sample));
+    CHECK("0" == gn::effectiveConfigHash(key + " 0\n"));
+    CHECK(gn::effectiveConfigHash("other_" + sample).empty());
+    CHECK(gn::effectiveConfigHash(sample + sample).empty());
+    CHECK(gn::effectiveConfigHash(key + " 1e6\n").empty());
+}

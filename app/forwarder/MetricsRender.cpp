@@ -100,7 +100,7 @@ const char *bookStateLabel(std::uint8_t state)
 void perMarketGauge(std::string &out, const char *name, const ForwarderSnapshot &s, std::int64_t (*value)(const BookView &))
 {
     type(out, name, "gauge");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         line(out, "%s{market=\"%d\"} %" PRId64, name, m, value(s.books[m - 1]));
     }
@@ -109,26 +109,26 @@ void perMarketGauge(std::string &out, const char *name, const ForwarderSnapshot 
 void perMarketCounter(std::string &out, const char *name, const ForwarderSnapshot &s, std::uint64_t (*value)(const BookView &))
 {
     type(out, name, "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         line(out, "%s{market=\"%d\"} %" PRIu64, name, m, value(s.books[m - 1]));
     }
 }
 
-// Every series is a fixed-size family over markets 1..5 (render on fwd-http from the snapshot)
+// Every series is a family over markets 1..marketCount (render on fwd-http from the snapshot)
 void renderBooks(std::string &out, const ForwarderSnapshot &s)
 {
     perMarketGauge(out, "forwarder_book_state", s, [](const BookView &b) { return static_cast<std::int64_t>(b.state); });
     perMarketGauge(out, "forwarder_book_version", s, [](const BookView &b) { return b.version; });
     type(out, "forwarder_book_frames_total", "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         line(out, "forwarder_book_frames_total{market=\"%d\",template=\"22\"} %" PRIu64, m, s.books[m - 1].ladder.snapshots);
         line(out, "forwarder_book_frames_total{market=\"%d\",template=\"25\"} %" PRIu64, m, s.books[m - 1].ladder.deltas);
     }
     perMarketCounter(out, "forwarder_book_frames_ignored_total", s, [](const BookView &b) { return b.ladder.ignored; });
     type(out, "forwarder_book_chain_breaks_total", "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         for (unsigned c = 1; c < static_cast<unsigned>(fd::BreakCause::COUNT); c++)
         {
@@ -145,7 +145,7 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
     perMarketCounter(out, "forwarder_book_unversioned_total", s, [](const BookView &b) { return b.ladder.unversioned; });
     counter(out, "forwarder_book_foreign_market_total", s.bookForeignMarket);
     type(out, "forwarder_book_broken_seconds_total", "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         const std::int64_t ns = s.books[m - 1].brokenNsTotal;
         line(out, "forwarder_book_broken_seconds_total{market=\"%d\"} %" PRId64 ".%03" PRId64, m,
@@ -155,7 +155,7 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
     counter(out, "forwarder_me_stale_term_total", s.counters.meStaleTerm);
     perMarketGauge(out, "forwarder_trade_last_id", s, [](const BookView &b) { return b.lastTradeId; });
     type(out, "forwarder_tick_offered_total", "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         for (unsigned e = 0; e < static_cast<unsigned>(fd::TickEdge::COUNT); e++)
         {
@@ -164,7 +164,7 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
         }
     }
     type(out, "forwarder_tick_suppressed_total", "counter");
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         for (unsigned r = 0; r < static_cast<unsigned>(fd::TickSuppressed::COUNT); r++)
         {
@@ -323,12 +323,12 @@ std::string renderHealthJson(const ForwarderSnapshot &s, bool stalled)
         s.meEpoch, modeName(s.mode), s.cursor, s.lastSentSeq, s.coreHead, resyncs, s.lastResyncEndSeq, s.ringDepth,
         s.counters.invalid.total(), s.identity, driverModeLabel(s.driverMode), s.ready ? "true" : "false",
         s.build); // The binary's source_sha, additive
-    // The five books and the tick readiness (BOOK_STALE is not a /ready conjunct), appended inside
+    // The configured books and the tick readiness (BOOK_STALE is not a /ready conjunct), appended inside
     // the object so the earlier fields keep their order
     out.pop_back(); // the newline line() added
     out.pop_back(); // the closing brace
     out += ",\"books\":[";
-    for (int m = 1; m <= fd::TICK_MARKETS; m++)
+    for (int m = 1; m <= s.marketCount; m++)
     {
         const BookView &b = s.books[m - 1];
         char buf[320];

@@ -15,7 +15,8 @@
 
 namespace cluster_tools { namespace domain { namespace forwarder {
 
-inline constexpr int TICK_MARKETS = 5;               // markets 1..5: core-common Market.MAX_ID = 5 (the money schema does not carry the count); ladders
+inline constexpr int TICK_MARKETS = 5;               // default for the original five-market deployment
+inline constexpr int MAX_TICK_MARKETS = 64;         // behaviour 5 catalog capacity, dense IDs 1..N
 inline constexpr int LADDER_LEVELS = 20;             // MarketPublisher TOP_LEVELS (MP:34)
 inline constexpr int LADDER_SLOTS = 40;              // 4.1 rule 2: NEW before DELETE holds 21+ levels mid frame
 inline constexpr int DELTA_MAX_CHANGES = 80;         // MAX_BOOK_LEVELS * 4 (MP:835)

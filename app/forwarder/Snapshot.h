@@ -172,8 +172,9 @@ struct ForwarderSnapshot
     // Seconds an ingress publication has been refused for storage space (closed episodes + the current one)
     std::uint64_t storageStarvedSeconds = 0;
 
-    // The five ladders / emitter slots, the stitcher's frame-level counters and the tick readiness
-    BookView books[domain::forwarder::TICK_MARKETS];
+    // The configured ladders / emitter slots, the stitcher's frame-level counters and the tick readiness
+    int marketCount = domain::forwarder::TICK_MARKETS;
+    BookView books[domain::forwarder::MAX_TICK_MARKETS];
     std::uint64_t bookForeignMarket = 0;
     std::uint64_t bookMalformedNoMarket = 0;
     bool ticksReady = true;

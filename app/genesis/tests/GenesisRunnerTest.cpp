@@ -17,6 +17,7 @@
 
 #include "FakeClusters.h"
 #include "genesis/GenesisPlan.h"
+#include "genesis/MemberHealth.h"
 #include "genesis/GenesisRunner.h"
 #include "genesis/GenesisSeams.h"
 #include "genesis/GenesisWire.h"
@@ -26,9 +27,9 @@ namespace fk = cluster_tools::app::genesis::fake;
 
 namespace {
 
-gn::GenesisPlan plan()
+gn::GenesisPlan plan(const char *path = CT_GENESIS_EXAMPLE)
 {
-    std::ifstream in(CT_GENESIS_EXAMPLE);
+    std::ifstream in(path);
     std::stringstream s;
     s << in.rdbuf();
     gn::PlanResult r = gn::parsePlan(s.str());
@@ -837,4 +838,171 @@ TEST_CASE("the activation record file: its gate mode is read; another value make
     CHECK(contains(seen.problem, "gate is not \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\""));
     std::remove(path.c_str());
     ::rmdir(dir);
+}
+
+namespace {
+
+struct CatalogHarness : HeldHarness
+{
+    CatalogHarness()
+    {
+        p = plan(CT_GENESIS_CATALOG);
+        clusters.supportsCatalog = true;
+        for (auto &member : builds)
+        {
+            if ("core" == member.cluster)
+            {
+                member.health = "compat=g3.1 wire=12-12 behaviors=4,5 layouts=9,10";
+            }
+            else
+            {
+                member.health = "compat=g3.0 wire=13-13 behaviors=2 layouts=5";
+                member.meConfigHash = "0";
+            }
+        }
+    }
+
+    void fresh()
+    {
+        REQUIRE_MESSAGE(gn::EXIT_OK == run(gn::Phase::ME_GENESIS), out.str());
+        for (auto &member : builds)
+        {
+            if ("ME" == member.cluster) member.meConfigHash = gn::engineConfigHash(p.me);
+        }
+    }
+
+    void through(gn::Phase phase)
+    {
+        fresh();
+        for (auto next : ORDER)
+        {
+            if (next == gn::Phase::ME_GENESIS) continue;
+            CAPTURE(gn::phaseName(next));
+            REQUIRE_MESSAGE(gn::EXIT_OK == run(next), out.str());
+            if (next == phase) break;
+        }
+    }
+};
+
+}
+
+TEST_CASE("catalog: every core and ME member must support the plan before EngineConfig")
+{
+    gn::seams::resetForTest();
+    for (const std::string capabilities : { "", "wire=12-12 behaviors=4 layouts=9,10",
+        "wire=12-12 behaviors=4,15 layouts=9,10", "wire=11-11 behaviors=5 layouts=10",
+        "wire=12-12 behaviors=5 layouts=9", "wire=12-12 behaviors=5 layouts=10 wire=13-13",
+        "wire=12-12 behaviors=4,5x layouts=10" })
+    {
+        CAPTURE(capabilities);
+        CatalogHarness h;
+        h.builds[2].health = capabilities;
+        CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
+        CHECK(0 == h.clusters.engineConfigs);
+        CHECK(0 == h.sentOf(gn::wire::T_SET_MONEY_JOURNAL));
+    }
+    CatalogHarness h;
+    h.builds.back().health = "wire=13-13 behaviors=1";
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
+    h.builds.resize(3);
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
+    CHECK(0 == h.clusters.engineConfigs);
+}
+
+TEST_CASE("catalog: a changed plan under the same epoch cannot arm the journal or adopt the catalog")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.fresh();
+    h.p.me.markets.front().maxPrice += h.p.me.markets.front().tickSize;
+    h.p.markets.front().maxPrice = h.p.me.markets.front().maxPrice;
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ARM_MONEY_JOURNAL));
+    CHECK(0 == h.sentOf(gn::wire::T_SET_MONEY_JOURNAL));
+
+    CatalogHarness later;
+    later.through(gn::Phase::ARM_MONEY_JOURNAL);
+    later.builds[3].meConfigHash.clear();
+    CHECK(gn::EXIT_REFUSED == later.run(gn::Phase::CORE_GENESIS));
+    CHECK(0 == later.sentOf(gn::wire::T_CORE_CONFIG));
+}
+
+TEST_CASE("catalog: explicit empty funding is a check after risk and limits and never sends deposits")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::CORE_GENESIS);
+    CHECK(5u == h.clusters.behaviorVersion);
+    CHECK(12 == h.clusters.maxWireVersion);
+    CHECK(h.p.markets == h.clusters.markets);
+    CHECK(h.p.assets == h.clusters.assets);
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::FUND));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+    REQUIRE(gn::EXIT_OK == h.run(gn::Phase::CONFIGURE_RISK));
+    CHECK(2 == h.sentOf(gn::wire::T_RISK_CONFIG_SET));
+    CHECK(1 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
+    REQUIRE(gn::EXIT_OK == h.run(gn::Phase::FUND));
+    CHECK(0 == h.sentOf(gn::wire::T_DEPOSIT));
+    CHECK(gn::EXIT_OK == h.run(gn::Phase::VERIFY_FUNDED));
+    CHECK(gn::EXIT_OK == h.run(gn::Phase::ACTIVATE));
+    CHECK(gn::EXIT_OK == h.verify());
+    CHECK(contains(h.store.text, "\"behaviorVersion\": 5"));
+    CHECK(contains(h.store.text, "\"deposits\": 0"));
+    CHECK(0 == h.clusters.openTries);
+    CHECK(gn::EXIT_OK == h.openGate());
+    CHECK(1 == h.clusters.openTries);
+}
+
+TEST_CASE("catalog: empty funding never accepts an unplanned balance or a missing risk row")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::CONFIGURE_RISK);
+    SUBCASE("foreign balance") { h.clusters.balances[{ 9, 1 }] = 1; }
+    SUBCASE("missing risk") { h.clusters.risk.erase(1); }
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::FUND));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::VERIFY_FUNDED));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+    CHECK(0 == h.store.writes);
+    CHECK(0 == h.clusters.openTries);
+}
+
+TEST_CASE("catalog: verify and open_gate refuse drift after activation")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.through(gn::Phase::ACTIVATE);
+    SUBCASE("core changed a risk row while held") { ++h.clusters.risk[1].maxQ; }
+    SUBCASE("core changed the request cap while held") { ++h.clusters.cap; }
+    SUBCASE("core changed the lot") { ++h.clusters.markets[1].lotSize; }
+    SUBCASE("core changed the quote") { h.clusters.markets[1].quoteAssetId = 0; }
+    SUBCASE("core changed asset codes") { h.clusters.assets[1].code = "BAD"; }
+    SUBCASE("core changed asset scale") { h.clusters.assets[0].scale = 6; }
+    SUBCASE("core changed the wire ceiling") { h.clusters.maxWireVersion++; }
+    SUBCASE("core member lost catalog support") { h.builds[1].health = "wire=12-12 behaviors=4 layouts=9"; }
+    SUBCASE("ME member reports a different configuration") { h.builds[4].meConfigHash = "1"; }
+    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(gn::EXIT_REFUSED == h.openGate());
+    CHECK(0 == h.clusters.openTries);
+}
+
+TEST_CASE("catalog: OPEN_AT_GENESIS reads the catalog back before sending the first OPEN")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    h.p.gate = gn::GateMode::OPEN_AT_GENESIS;
+    h.p.funding.push_back({ 4, 2, 5000, 17, 18 });
+    SUBCASE("changed lot")
+    {
+        h.through(gn::Phase::ARM_MONEY_JOURNAL);
+        h.clusters.mismatchLot = true;
+        CHECK(gn::EXIT_FAILED == h.run(gn::Phase::CORE_GENESIS));
+        CHECK(0 == h.clusters.openTries);
+    }
+    SUBCASE("matching catalog with explicit deposits")
+    {
+        h.through(gn::Phase::ACTIVATE);
+        CHECK(1 == h.sentOf(gn::wire::T_DEPOSIT));
+        CHECK(1 == h.clusters.openTries);
+        CHECK(gn::EXIT_OK == h.verify());
+    }
 }

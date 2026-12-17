@@ -763,3 +763,17 @@ TEST_CASE("BookLadderTest.sessionEndResetsEveryLadderAndTradeMark")
     CHECK(st.ladder(1).state() == LadderState::EMPTY);
     CHECK(st.ladder(1).version() == 0);
 }
+
+TEST_CASE("BookLadderTest.catalogSessionResetCoversTheLastConfiguredLadder")
+{
+    CHECK_THROWS_AS(BookStitcher(0), std::invalid_argument);
+    CHECK_THROWS_AS(BookStitcher(65), std::invalid_argument);
+    BookStitcher st(64);
+    REQUIRE(st.onBookFrame(snapshot(64, 10, { { 100, 1 } }, {}), 0) == 64);
+    REQUIRE(st.onTradeFrame(trades(64, 12, 100)) == 64);
+    CHECK(st.onTradeFrame(trades(65, 12, 100)) == 0);
+    CHECK(st.counters().foreignMarket == 1);
+    st.onMeSessionEnd(1);
+    CHECK(st.ladder(64).state() == LadderState::EMPTY);
+    CHECK(st.mark(64).tradeId() == 0);
+}

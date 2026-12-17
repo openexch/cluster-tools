@@ -166,7 +166,7 @@ std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std
 // ---- the ME book egress (order schema, header version exactly 13 already checked by the caller)
 // 22 / 25 / 26 by raw reads. Return true = well formed (out.malformed == NONE). False = malformed (out.malformed names
 // the first rule broken) or the frame is not that template (Malformed::TEMPLATE); out.marketReadable /
-// out.marketId say whether the market could still be read (a malformed 22 / 25 of a market in 1..5 breaks that ladder).
+// out.marketId say whether the market could still be read (a malformed 22 / 25 of a configured market breaks that ladder).
 // A header block or a group entry block other than the schema's, or a byte after the last group, is malformed (the
 // exact rule: no extension skipping). Nothing throws, allocates or keeps state; `out` is fully reset first.
 bool decodeBookSnapshot(const std::uint8_t *frame, std::size_t length, const Header &header, BookFrame &out) noexcept;

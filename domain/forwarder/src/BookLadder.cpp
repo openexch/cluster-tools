@@ -354,7 +354,7 @@ int BookStitcher::onBookFrame(const BookFrame &f, std::int64_t nowNs, LadderOutc
         m_counters.malformedNoMarket++; // 4.2: malformed without a readable market
         return 0;
     }
-    if (!marketInRange(f.marketId))
+    if (!marketInRange(f.marketId, m_marketCount))
     {
         m_counters.foreignMarket++; // RC-N6: a deployment mismatch, no ladder changes
         return 0;
@@ -374,7 +374,7 @@ int BookStitcher::onTradeFrame(const TradeFrame &f) noexcept
         m_counters.malformedNoMarket++;
         return 0;
     }
-    if (!marketInRange(f.marketId))
+    if (!marketInRange(f.marketId, m_marketCount))
     {
         m_counters.foreignMarket++;
         return 0;
@@ -392,7 +392,7 @@ int BookStitcher::onTradeFrame(const TradeFrame &f) noexcept
 
 void BookStitcher::onMeSessionEnd(std::int64_t nowNs) noexcept
 {
-    for (int i = 0; i < TICK_MARKETS; i++)
+    for (int i = 0; i < m_marketCount; i++)
     {
         m_ladders[i].reset(nowNs);
         if (!seams::disabled(seams::Rule::LADDER_RESET_ON_SESSION_END))

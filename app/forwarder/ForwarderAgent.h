@@ -82,6 +82,7 @@ struct StopReason
 
 struct AgentSettings
 {
+    int marketCount = domain::forwarder::TICK_MARKETS; // FWD_MARKET_COUNT
     std::int64_t identity = 0; // FWD_INSTANCE_ID (diagnostics only at the core)
     std::uint8_t driverMode = 0;           // DriverMode: /health driverMode, forwarder_driver_mode
     std::uint64_t driverDirReclaimed = 0;  // 1 when the embedded per-instance dir was a stale one reused at start
@@ -111,6 +112,7 @@ public:
         m_settings(settings),
         m_log(log),
         m_resync(m_ring),
+        m_stitcher(settings.marketCount),
         m_tickSink(*this),
         m_coreBackoff(settings.reconnectBackoffInitialNs, settings.reconnectBackoffMaxNs),
         m_meBackoff(settings.reconnectBackoffInitialNs, settings.reconnectBackoffMaxNs)
@@ -277,7 +279,8 @@ public:
         s.resync = m_resync.counters();
         s.counters = m_counters;
         s.logDropped = nullptr == m_log ? 0 : m_log->dropped();
-        for (int m = 1; m <= domain::forwarder::TICK_MARKETS; m++)
+        s.marketCount = m_stitcher.marketCount();
+        for (int m = 1; m <= m_stitcher.marketCount(); m++)
         {
             const domain::forwarder::BookLadder &l = m_stitcher.ladder(m);
             BookView &b = s.books[m - 1];
@@ -332,7 +335,7 @@ public:
         {
             return r; // RED shape: no BOOK_STALE condition, a stuck stitcher reads healthy
         }
-        for (int m = 1; m <= domain::forwarder::TICK_MARKETS; m++)
+        for (int m = 1; m <= m_stitcher.marketCount(); m++)
         {
             const domain::forwarder::BookLadder &l = m_stitcher.ladder(m);
             std::uint8_t c = ticks_not_ready::NONE;
@@ -1201,14 +1204,14 @@ private:
 
     // Every touched market, every market the emitter says is due (trailing edge, retry, re-offer), and every market
     // once when the gate changes (a held candidate goes when the gate opens; E11's clock stops when it closes), in
-    // market order 1..5: at most one 60 per market per iteration. The touched set is cleared here.
+    // ascending market order: at most one 60 per market per iteration. The touched set is cleared here.
     int stepTicks()
     {
         const domain::forwarder::TickGate gate = tickGate();
         const bool gateChanged = gate != m_lastTickGate;
         m_lastTickGate = gate;
         const std::uint64_t before = m_tickOffersAccepted;
-        for (int m = 1; m <= domain::forwarder::TICK_MARKETS; m++)
+        for (int m = 1; m <= m_stitcher.marketCount(); m++)
         {
             if (m_touched[m - 1] || gateChanged || m_emitter.due(m, m_now))
             {
@@ -1421,12 +1424,12 @@ private:
     domain::forwarder::ResyncMachine m_resync;
     domain::forwarder::EpochBinder m_binder;
     domain::forwarder::AdmissionWatcher m_watcher;
-    // Heap only, a restart starts EMPTY: the five ladders and trade marks, the emitter, the decode scratch
+    // Heap only, a restart starts EMPTY: the configured ladders and trade marks, the emitter, the decode scratch
     domain::forwarder::BookStitcher m_stitcher;
     domain::forwarder::TickEmitter m_emitter;
     domain::forwarder::BookFrame m_bookFrame;
     domain::forwarder::TradeFrame m_tradeFrame;
-    bool m_touched[domain::forwarder::TICK_MARKETS] = {};
+    bool m_touched[domain::forwarder::MAX_TICK_MARKETS] = {};
 #ifdef CT_FORWARDER_TC_BOOKDROP
     std::uint64_t m_tcBookDeltasSeen = 0; // market 1 BookDelta frames decoded (tc_bookdrop drops every 40th)
 #endif

@@ -1520,3 +1520,33 @@ TEST_CASE("ForwarderAgentTest.tickStepWorkIsBounded")
         CHECK(r.agent.stitcher().ladder(m).state() == fd::LadderState::OK);
     }
 }
+
+TEST_CASE("ForwarderAgentTest.catalogTicksAndMetricsCoverExactlyTheConfiguredMarkets")
+{
+    for (const int count : { 1, 6, 64 })
+    {
+        CAPTURE(count);
+        auto settings = agentSettings();
+        settings.marketCount = count;
+        Rig r(settings);
+        r.bringUp();
+        r.me_(tradeBatch(count, 77, 1000));
+        r.me_(oneLevel(count, 111, 1000));
+        r.me_(oneLevel(count + 1, 112, 1001));
+        r.cycles(2);
+        const auto ticks = ticksOf(r);
+        REQUIRE(1 == ticks.size());
+        CHECK(count == ticks.front().market);
+        CHECK(77 == ticks.front().tradeId);
+        const auto snap = snapOf(r);
+        CHECK(count == snap.marketCount);
+        CHECK(1 == snap.bookForeignMarket);
+        CHECK(111 == snap.books[count - 1].version);
+        const std::string metrics = renderPrometheus(snap);
+        const std::string health = renderHealthJson(snap, false);
+        CHECK(metrics.find("forwarder_book_version{market=\"" + std::to_string(count) + "\"} 111") != std::string::npos);
+        CHECK(metrics.find("market=\"" + std::to_string(count + 1) + "\"") == std::string::npos);
+        CHECK(health.find("\"market\":" + std::to_string(count) + ",") != std::string::npos);
+        CHECK(health.find("\"market\":" + std::to_string(count + 1) + ",") == std::string::npos);
+    }
+}

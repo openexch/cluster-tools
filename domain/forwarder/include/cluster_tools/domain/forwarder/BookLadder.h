@@ -2,6 +2,7 @@
 #define CLUSTER_TOOLS_DOMAIN_FORWARDER_BOOK_LADDER_H
 
 #include <cstdint>
+#include <stdexcept>
 
 #include "cluster_tools/domain/forwarder/MarketData.h"
 
@@ -161,19 +162,32 @@ private:
     std::int64_t m_price = 0;
 };
 
-// The five ladders and trade marks of markets 1..5 (TICK_MARKETS), the routing of 4.2 and the reset of 4.1 rule 6.
+// The ladders and trade marks of the configured markets, the routing of 4.2 and the reset of 4.1 rule 6.
 class BookStitcher
 {
 public:
     struct Counters
     {
-        std::uint64_t foreignMarket = 0;                 // forwarder_book_foreign_market_total (marketId outside 1..5)
+        std::uint64_t foreignMarket = 0;                 // forwarder_book_foreign_market_total (outside the catalog)
         std::uint64_t malformedNoMarket = 0;             // forwarder_book_malformed_total (no readable market)
-        std::uint64_t tradeMalformed[TICK_MARKETS] = {}; // forwarder_trade_malformed_total{market}
-        std::uint64_t tradeBatches[TICK_MARKETS] = {};   // well-formed 26 applied to the mark
+        std::uint64_t tradeMalformed[MAX_TICK_MARKETS] = {}; // forwarder_trade_malformed_total{market}
+        std::uint64_t tradeBatches[MAX_TICK_MARKETS] = {};   // well-formed 26 applied to the mark
     };
 
-    static bool marketInRange(std::int32_t marketId) noexcept { return marketId >= 1 && marketId <= TICK_MARKETS; }
+    BookStitcher() = default;
+    explicit BookStitcher(int marketCount) : m_marketCount(marketCount)
+    {
+        if (marketCount < 1 || marketCount > MAX_TICK_MARKETS)
+        {
+            throw std::invalid_argument("market count outside the supported catalog range");
+        }
+    }
+
+    int marketCount() const noexcept { return m_marketCount; }
+    static bool marketInRange(std::int32_t marketId, int count = TICK_MARKETS) noexcept
+    {
+        return marketId >= 1 && marketId <= count && marketId <= MAX_TICK_MARKETS;
+    }
 
     // Routes a decoded 22 / 25. Returns the 1-based market whose ladder was touched (applied, broke, unversioned or
     // ignored), or 0 when the frame was dropped before any ladder (foreign market, no readable market).
@@ -191,8 +205,9 @@ public:
     const Counters &counters() const noexcept { return m_counters; }
 
 private:
-    BookLadder m_ladders[TICK_MARKETS];
-    TradeMark m_marks[TICK_MARKETS];
+    int m_marketCount = TICK_MARKETS;
+    BookLadder m_ladders[MAX_TICK_MARKETS];
+    TradeMark m_marks[MAX_TICK_MARKETS];
     Counters m_counters;
 };
 
