@@ -32,6 +32,9 @@ std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std:
 std::string engineConfigHash(const domain::EngineConfig &normalized);
 std::string effectiveConfigHash(const std::string &metrics);
 
+// The common risk digest on the core members. A missing, malformed or conflicting observation is not a digest.
+std::string commonRiskDigest(const std::vector<MemberBuild> &members);
+
 // Check after buildRefusal and before changing state. A fresh ME must report no configuration. From the next
 // phase on, even a plan reusing the same genesisId must agree with every member's recorded market ladder.
 std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<MemberBuild> &members, bool freshMe);

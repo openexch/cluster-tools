@@ -3,7 +3,26 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "common/Sha256.h"
+
 namespace cluster_tools { namespace app { namespace genesis {
+
+std::string catalogRiskDigest(const GenesisPlan &plan)
+{
+    // Core ConfigStatus.riskDigest: ASCII decimal. The parser has already sorted the rows.
+    std::string text = "core-risk-v1|genesisId=" + std::to_string(plan.genesisId) +
+        "|markets=" + std::to_string(plan.risk.size());
+    for (const auto &r : plan.risk)
+    {
+        text += "|" + std::to_string(r.marketId) + "," + std::to_string(plan.riskConfigVersion) +
+            "," + std::to_string(r.minQuantity) + "," + std::to_string(r.maxQuantity) +
+            "," + std::to_string(r.minNotional) + "," + std::to_string(r.maxNotional) +
+            "," + std::to_string(r.priceCollarBps) + "," + std::to_string(r.maxOrdersPerSec) +
+            "," + std::to_string(r.maxOrdersPerMin) + "," + std::to_string(r.maxOpenOrders) +
+            "," + std::to_string(r.maxPositionPerMarket) + "," + std::to_string(r.marketBuySlippageBps);
+    }
+    return common::Sha256::hex(reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+}
 
 const char *phaseName(Phase phase) noexcept
 {
@@ -339,6 +358,12 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
     }
     if (matching == plan.risk.size() && limitsEqual)
     {
+        if (plan.catalog && !allowNewer && c.riskDigest != catalogRiskDigest(plan))
+        {
+            l.status = PhaseStatus::FOREIGN;
+            l.detail = "the full replicated risk table differs from the plan (riskSha256)";
+            return l;
+        }
         l.status = PhaseStatus::DONE;
         l.detail = str(static_cast<std::int64_t>(matching)) + " risk row(s); " + limitsText;
         return l;

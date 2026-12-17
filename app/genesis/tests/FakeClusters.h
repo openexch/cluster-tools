@@ -87,7 +87,7 @@ struct Clusters
     struct Risk
     {
         std::uint32_t version = 0;
-        std::int64_t minQ = 0, maxQ = 0, minN = 0, maxN = 0;
+        RiskRow row;
     };
     std::map<std::int32_t, Risk> risk;
     std::uint32_t limitsVersion = 0;
@@ -411,7 +411,9 @@ private:
                 else if (m.configVersion() > r.version)
                 {
                     result = 0;
-                    r = { m.configVersion(), m.minQuantity(), m.maxQuantity(), m.minNotional(), m.maxNotional() };
+                    r = { m.configVersion(), { m.marketId(), m.minQuantity(), m.maxQuantity(), m.minNotional(),
+                        m.maxNotional(), m.priceCollarBps(), m.maxOrdersPerSec(), m.maxOrdersPerMin(), m.maxOpenOrders(),
+                        m.maxPositionPerMarket(), m.marketBuySlippageBps() } };
                 }
                 else if (m.configVersion() == r.version)
                 {
@@ -517,10 +519,10 @@ private:
                         .minPrice(market.minPrice)
                         .maxPrice(market.maxPrice)
                         .lotSize(m_c.mismatchLot ? 0 : market.lotSize)
-                        .minQuantity(risk.minQ)
-                        .maxQuantity(risk.maxQ)
-                        .minNotional(risk.minN)
-                        .maxNotional(risk.maxN)
+                        .minQuantity(risk.row.minQuantity)
+                        .maxQuantity(risk.row.maxQuantity)
+                        .minNotional(risk.row.minNotional)
+                        .maxNotional(risk.row.maxNotional)
                         .riskConfigVersion(risk.version)
                         .gateState(money::GateState::get(m_c.gate));
                     markets.gateReasons().rawValue(0);

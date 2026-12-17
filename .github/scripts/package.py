@@ -38,6 +38,7 @@ MANIFEST = "manifest.json"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
+CATALOG_BINARIES = ("ct-genesis", "ct-forwarder")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
@@ -141,6 +142,22 @@ def check_elf(path, goarch):
     return f"ELF {goarch}, needs {need}"
 
 
+def catalog_sha(path, binary):
+    """The retained feature record in the selected binary survives strip. Older builds have no record."""
+    with open(path, "rb") as f:
+        data = f.read()
+    prefix = b"oe-feature:market-catalog-v1:"
+    if prefix not in data:
+        return None
+    record = re.search(re.escape(prefix + binary.encode() + b":") + rb"([0-9a-f]{40})\x00", data)
+    if not data.startswith(b"\x7fELF") or data.count(prefix) != 1 or not record:
+        refuse(f"{path}: invalid or repeated market-catalog-v1 build record")
+    sha = record.group(1).decode()
+    if os.environ.get("SOURCE_SHA", sha) != sha:
+        refuse(f"{path}: catalog build {sha} does not match SOURCE_SHA")
+    return sha
+
+
 def cmd_stage(a):
     if a.goarch not in ARCHES:
         refuse(f"unknown goarch {a.goarch!r}")
@@ -177,6 +194,10 @@ def cmd_stage(a):
                  "goos": a.goos, "goarch": a.goarch}
         if f in reported:
             entry["reportedSha"] = reported[f]
+        if f in CATALOG_BINARIES:
+            source = catalog_sha(dst, f)
+            if source:
+                entry["catalogSourceSha"] = source
         entries.append(entry)
     with open(entries_path, "w") as out:
         json.dump(entries, out, indent=2)
@@ -209,9 +230,17 @@ def cmd_manifest(a):
     if found != want:
         refuse(f"staged architectures {found} are not the required {want}")
     artifacts = []
+    catalog = set()
     for arch in want:
         with open(os.path.join(entries_dir, f"{arch}.json")) as f:
-            artifacts.extend(json.load(f))
+            entries = json.load(f)
+        for entry in entries:
+            source = entry.pop("catalogSourceSha", None)
+            if source is not None:
+                if source != a.sha or entry["goarch"] != arch:
+                    refuse(f"{entry['name']}: catalog build does not match {a.sha} on {arch}")
+                catalog.add(entry["name"])
+        artifacts.extend(entries)
     names = [e["name"] for e in artifacts]
     if len(set(names)) != len(names) or MANIFEST in names:
         refuse("artifact names collide")
@@ -237,9 +266,11 @@ def cmd_manifest(a):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
-    # This package implements the versioned fixed-point market catalog.
-    if a.repo == "cluster-tools" and not a.no_money_schema:
-        m["features"] = sorted(set(m.get("features", [])) | {"market-catalog-v1"})
+    if catalog:
+        expected = {f"{binary}-linux-{arch}" for binary in CATALOG_BINARIES for arch in want}
+        if a.repo != "cluster-tools" or a.no_money_schema or catalog != expected:
+            refuse("market-catalog-v1 requires ct-genesis and ct-forwarder from the same build on every architecture")
+        m["features"] = ["market-catalog-v1"]
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)

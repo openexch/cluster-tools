@@ -13,11 +13,12 @@
 
 // What the genesis tool reads back from the two clusters, and the judgement made from it. Pure: no wire, no I/O.
 //
-// Every decision is taken on REPLICATED state read over a session (never on a log position: an idle core appends from
+// Every decision is taken on REPLICATED state (never on a log position: an idle core appends from
 // its drain timer): the ME's recorded genesis identity (ClusterHeartbeat.meEpoch), and on the core the feed position
 // report (money journal armed, the bound ME epoch, the applied cursors), the core config report (config and behaviour
 // version, the genesisId, the limits record, the global gate, the per-market risk rows), the balance, hold and order
-// snapshots. The activation record is the tool's own output file, read back by status and verify.
+// snapshots. A catalog also checks every core member's digest of the complete replicated risk rows, including the
+// limits absent from the v12 report. The activation record is the tool's own output file, read back by status and verify.
 //
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
@@ -96,6 +97,7 @@ struct CoreObserved
     std::uint8_t gateState = GATE_SUSPENDED;
     std::uint32_t gateReasons = 0;
     std::vector<MarketReport> markets;
+    std::string riskDigest; // riskSha256 from every core member's /health, never inferred from the v12 subset
     std::uint16_t maxWireVersion = 0;
     std::vector<CoreMarket> marketDefs;
     std::vector<CoreAsset> assets;
@@ -163,6 +165,9 @@ struct Assessment
 };
 
 Assessment assess(const GenesisPlan &plan, const Observed &observed);
+
+// SHA-256 of every field of each versioned RiskConfigSet, in market id order, bound to this genesis.
+std::string catalogRiskDigest(const GenesisPlan &plan);
 
 // Compare the recorded catalog to the exact, normalized input. Empty means agreement.
 std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core);

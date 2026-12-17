@@ -41,6 +41,13 @@ std::string capability(const std::string &body, const std::string &key)
     return value;
 }
 
+std::string riskToken(const MemberBuild &member)
+{
+    const auto token = capability(member.health, "riskSha256=");
+    if ("none" == token) return token; // before CoreConfig
+    return 64 == token.size() && token.find_first_not_of("0123456789abcdef") == token.npos ? token : "";
+}
+
 bool version(std::string_view text, unsigned &value)
 {
     if (text.empty()) return false;
@@ -347,6 +354,22 @@ std::string effectiveConfigHash(const std::string &metrics)
     return hash;
 }
 
+std::string commonRiskDigest(const std::vector<MemberBuild> &members)
+{
+    std::string digest;
+    for (const auto &member : members)
+    {
+        if ("core" != member.cluster) continue;
+        const auto token = riskToken(member);
+        if (!member.problem.empty() || token.empty() || "none" == token || (!digest.empty() && digest != token))
+        {
+            return {};
+        }
+        digest = token;
+    }
+    return digest;
+}
+
 std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<MemberBuild> &members, bool freshMe)
 {
     const std::string expected = freshMe ? "0" : engineConfigHash(plan.me);
@@ -364,6 +387,10 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
                 !includesVersion(capability(member.health, "layouts="), 10))
             {
                 return who + " must support behaviour 5, wire 12 and snapshot layout 10";
+            }
+            if (riskToken(member).empty())
+            {
+                return who + " must report riskSha256 on /health";
             }
         }
         else if ("ME" == member.cluster)

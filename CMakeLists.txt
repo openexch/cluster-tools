@@ -131,6 +131,8 @@ if(BUILD_TESTING)
     # repo). The lock's schema ids, the hand-written id constants and, when given, the fetched schemas must
     # equal it; a new constant has to be mapped below. Every configuration (python3 only).
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME package.catalog COMMAND Python3::Interpreter -I
+        "${PROJECT_SOURCE_DIR}/.github/scripts/test_catalog_package.py")
     set(_ct_sbe_ids_args
         --root "${CMAKE_CURRENT_SOURCE_DIR}" --owner cluster-tools
         --lock-key "dependencies.lock:money_schema_id=com.openexchange.core.infrastructure.generated"
