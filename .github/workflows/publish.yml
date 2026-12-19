@@ -45,6 +45,12 @@ permissions:
   contents: read
 
 jobs:
+  release-tests:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aeron.yml
+
   # What this run builds and where it goes. Everything downstream reads these outputs, never the event again.
   resolve:
     # The S3 publish is opt-in per repo, the same switch the other publishing repos use (it needs a bucket and an OIDC
@@ -152,7 +158,11 @@ jobs:
           } | tee -a "$GITHUB_OUTPUT"
 
   publish:
-    needs: [resolve]
+    needs: [resolve, release-tests]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      (needs.release-tests.result == 'success' ||
+       (needs.resolve.outputs.release != 'true' && needs.release-tests.result == 'skipped'))
     # One run at a time per destination, the next one queues; a branch run and a tag run must never cancel each other,
     # each publishes its own prefix. Serialising the writes is what keeps them ordered, and the pointer move below still
     # refuses to go backwards, because a displaced or retried run can arrive late. A dispatch queues per sha, so two
@@ -636,7 +646,7 @@ jobs:
   # architecture's package is there (a leg whose gate failed hands nothing over).
   package:
     needs: [resolve, publish]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.package == 'true' }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.package == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

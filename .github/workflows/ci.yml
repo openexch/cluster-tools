@@ -3,30 +3,43 @@
 # its negative controls and the ME journal fixture guard; the forwarder's pure core with its property
 # test and negative controls, its strict config, metrics rendering and supervisor tests; the installed package's pure
 # half linked by a separate CMake project, package.consumer). The Aeron-linked build and its
-# tests run in aeron.yml, path-filtered, so this job stays fast.
+# tests run in aeron.yml, on full runs, so this job stays fast.
 name: ci
 
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '21 1 * * *'
+  workflow_dispatch:
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   domain:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 180 }}
     steps:
       - uses: actions/checkout@v4
-      - name: configure
-        run: cmake -S . -B build -DWITH_AERON=OFF
-      - name: build
-        run: cmake --build build -j
-      - name: test
-        run: ctest --test-dir build --output-on-failure
+      - name: Domain tests
+        env:
+          QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          if [ "$QUICK" = true ]; then
+            time make test FAST_DIR=build
+          else
+            cmake -S . -B build -DWITH_AERON=OFF
+            make full FULL_DIR=build
+          fi
 
   # Codegen without Aeron: the three wire schemas at the lock's
   # pins, SBE codegen, the EngineConfig codec and the Java-encoder goldens. Needs Java only;
   # the Aeron-linked build stays in aeron.yml.
   codecs:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
