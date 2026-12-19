@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test release policy
+        run: bash .github/scripts/test-release-gate.sh
       - name: configure
         run: cmake -S . -B build -DWITH_AERON=OFF
       - name: build
