@@ -1,0 +1,20 @@
+# A tag can request a release, but only the publisher on main can write one.
+name: Release tag
+run-name: ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Confirm a new tag from the release owner
+        env:
+          CREATED: ${{ github.event.created }}
+        run: |
+          test "$CREATED" = true && test "$GITHUB_ACTOR_ID" = 328772

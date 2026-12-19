@@ -22,7 +22,28 @@ gh() {
 export -f gh
 gate() { bash .github/scripts/release-gate.sh "${1:-refs/tags/v1.2.3}" "$commit"; }
 reject() { if gate "$@" >/dev/null 2>&1; then echo "unexpected release approval on line ${BASH_LINENO[0]}"; exit 1; fi; }
+# Simulate a completed tag request. No live tag, deployment or credentials.
+fixture=$(mktemp)
+trap 'rm -f "$fixture"' EXIT
+export GITHUB_EVENT_PATH="$fixture" GITHUB_EVENT_NAME=workflow_run GITHUB_REF=refs/heads/main
+request() {
+    jq -n --arg sha "$commit" '{workflow_run: {
+        head_repository: {full_name:"example/component"}, event:"push",
+        path:".github/workflows/release-tag.yml", conclusion:"success",
+        actor:{id:328772}, display_title:"v1.2.3", head_sha:$sha
+    }}' | jq "$1" >"$fixture"
+}
+request '.'
 gate
+GITHUB_REF=refs/heads/other reject
+GITHUB_EVENT_NAME=workflow_dispatch reject
+for change in 'actor.id = 1' 'head_repository.full_name = "other/component"' \
+              'path = ".github/workflows/ci.yml"' 'event = "pull_request"' \
+              'conclusion = "failure"' 'display_title = "v1.2.4"' 'head_sha = "different"'; do
+    request ".workflow_run.$change"
+    reject
+done
+request '.'
 reject refs/heads/main
 reject refs/tags/v01.2.3
 reject refs/tags/v1.2.3-rc1
