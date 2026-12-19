@@ -6,6 +6,16 @@ refuse() { echo "::error::$*" >&2; exit 1; }
 number='(0|[1-9][0-9]*)'
 [[ $ref =~ ^refs/tags/v$number\.$number\.$number$ ]] || refuse "expected refs/tags/vX.Y.Z"
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || refuse "expected a full commit sha"
+# Treat the tag workflow as a notification only. Bind the request to the
+# originating repository, owner, tag and commit at every publication boundary.
+[[ ${GITHUB_EVENT_NAME:-} == workflow_run ]] || refuse "expected a completed tag workflow"
+[[ $GITHUB_REF == refs/heads/main ]] || refuse "publisher must run on main"
+jq -e --arg repo "$GITHUB_REPOSITORY" --arg tag "${ref#refs/tags/}" --arg sha "$sha" '
+    .workflow_run |
+    .head_repository.full_name == $repo and .event == "push" and
+    .path == ".github/workflows/release-tag.yml" and .conclusion == "success" and
+    .actor.id == 328772 and .display_title == $tag and .head_sha == $sha
+' "$GITHUB_EVENT_PATH" >/dev/null || refuse "invalid release request"
 repo="repos/$GITHUB_REPOSITORY"
 tag=${ref#refs/tags/}
 object=$(gh api "$repo/git/ref/tags/$tag" | jq -er '.object | select(.type == "tag") | .sha') ||
