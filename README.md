@@ -6,6 +6,15 @@ Status: nightly prerelease (v1.0.0-nightly.20261105). Not for production.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Cluster session authentication
+
+Normal cluster connections require a server using cluster-kit's v2 session authenticator.
+The client sends version, role and key id, then answers the server challenge with
+HMAC-SHA256 using OpenSSL libcrypto. Install the OpenSSL development package with
+static libcrypto for Aeron builds. The credential settings are unchanged. Roll out
+compatible clients and cluster members together. There is no fallback to sending a
+secret in a normal session connect request. Archive readers retain their v1 protocol.
+
 ## Where it fits in v1
 
 v1 is two Java Aeron clusters plus the processes around them:
@@ -319,8 +328,7 @@ Halts, from `/health` and `/ready`:
 5. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
 
 ME journal archive access. Each ME member's settlement journal archive authenticates every control session: a remote
-reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`, the same 38 bytes
-a client presents to a cluster) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
+reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
 other key, class or secret is rejected at connect, and the source faults and retries every second (the archive's
 answer is in the source fault's detail). A reader may list, query and replay; it may not stop a replay, so the
 bridge never sends `StopReplay`: closing its replay subscription ends the replay on the archive. The archive frees

@@ -5,7 +5,10 @@
 add_library(ct_client INTERFACE)
 add_library(cluster_tools::client ALIAS ct_client)
 set_target_properties(ct_client PROPERTIES EXPORT_NAME client)
-target_link_libraries(ct_client INTERFACE ct_client_core ct_sbe_codecs)
+# Keep release binaries independent of the host libcrypto shared library.
+set(OPENSSL_USE_STATIC_LIBS TRUE)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+target_link_libraries(ct_client INTERFACE ct_client_core ct_sbe_codecs OpenSSL::Crypto)
 
 # Aeron-linked part.
 add_library(ct_client_aeron STATIC src/FatalErrors.cpp)

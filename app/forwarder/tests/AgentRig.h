@@ -60,6 +60,7 @@ inline client::ClientSettings clientSettings(const std::string &endpoints, const
     s.ingressEndpoints = endpoints;
     s.responseChannel = response;
     s.credentials = Bytes(38, 0x66);
+    s.credentials[0] = 1;
     s.maxConnectAttempts = 3;
     return s;
 }

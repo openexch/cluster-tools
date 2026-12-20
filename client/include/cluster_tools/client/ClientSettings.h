@@ -30,7 +30,7 @@ struct ClientSettings
     std::int32_t ingressStreamId = 101;
     std::int32_t egressStreamId = 102;
 
-    // Encoded credentials presented on connect (core: CoreCredentials::encode(), 38 bytes).
+    // Local key material for session proof (core: CoreCredentials::encode(), 38 bytes).
     std::vector<std::uint8_t> credentials;
     // Empty credentials are refused unless this is set explicitly: a cluster without an
     // authenticator (the ME) is the only legitimate case.

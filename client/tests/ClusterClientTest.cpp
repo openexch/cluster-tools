@@ -38,7 +38,8 @@ ClientSettings settings()
     ClientSettings s;
     s.ingressEndpoints = ENDPOINTS;
     s.responseChannel = "aeron:udp?endpoint=127.0.0.1:0";
-    s.credentials = { 1, 2, 6, 0, 0, 0, 0x66 };
+    s.credentials = { 1, 4, 1, 0, 0, 0 };
+    s.credentials.resize(38, 0xab);
     s.maxConnectAttempts = 3;
     return s;
 }
@@ -104,7 +105,7 @@ TEST_CASE("connect: request on the first connected member carries credentials an
     CHECK(request.version() == PROTOCOL_SEMANTIC_VERSION);
     CHECK(request.getResponseChannelAsString() == "aeron:udp?endpoint=127.0.0.1:40123");
     const std::string credentials = request.getEncodedCredentialsAsString();
-    CHECK(std::vector<std::uint8_t>(credentials.begin(), credentials.end()) == settings().credentials);
+    CHECK(credentials == std::string("\x02\x04\x01\x00\x00\x00", 6));
     CHECK(fake.egressChannel == "aeron:udp?endpoint=127.0.0.1:0");
 
     fake.pushSessionEvent(correlation, 77, 5, 1, cc::EventCode::OK, "", 900, 1'000'000'000LL);
@@ -166,7 +167,34 @@ TEST_CASE("connect: AUTHENTICATION_REJECTED is a typed, terminal failure (no ret
     CHECK_FALSE(fake.closedSubscriptionInsidePoll);
 }
 
-TEST_CASE("connect: cluster ERROR and a challenge are typed terminal failures")
+TEST_CASE("connect: v2 challenge uses the Java proof vector and a fresh correlation")
+{
+    FakeTransport fake;
+    Client client(fake, settings());
+    REQUIRE(client.connect());
+    drive(client);
+    PublicationId on = NO_PUBLICATION;
+    const auto first = fake.lastConnectCorrelation(&on);
+    std::string payload("OE-AUTH2\x02\x04\x01", 11);
+    payload.resize(54, 0);
+    fake.pushChallenge(first, 0, 900, payload);
+    drive(client);
+    auto &frame = fake.publications[static_cast<std::size_t>(on)].offered.back();
+    auto *data = const_cast<char *>(reinterpret_cast<const char *>(frame.data()));
+    cc::MessageHeader header(data, 0, frame.size(), 0);
+    REQUIRE(header.templateId() == cc::ChallengeResponse::sbeTemplateId());
+    cc::ChallengeResponse response(data, 8, frame.size(), header.blockLength(), header.version());
+    CHECK(response.correlationId() != first);
+    CHECK(response.clusterSessionId() == 0);
+    const std::string proof = response.getEncodedCredentialsAsString();
+    CHECK(proof == std::string("\xc0\xb0\x3f\xb1\x48\xab\x08\x6b\x91\x58\x12\x6c\x6d\xd0\x60\xf2"
+                               "\x07\xca\x8d\xec\xf3\x05\x6d\x00\xbc\x31\x22\x2e\x82\xe0\xfb\x1e", 32));
+    fake.pushSessionEvent(response.correlationId(), 0, 5, 0, cc::EventCode::OK, "", 900);
+    drive(client);
+    CHECK(client.state() == ClientState::CONNECTED);
+}
+
+TEST_CASE("connect: cluster ERROR and an invalid challenge are typed terminal failures")
 {
     {
         FakeTransport fake;
