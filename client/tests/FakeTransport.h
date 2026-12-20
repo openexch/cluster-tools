@@ -235,14 +235,15 @@ public:
         egress.push_back(QueuedFragment{ std::move(bytes), image });
     }
 
-    void pushChallenge(std::int64_t correlationId, std::int64_t sessionId, std::int32_t image)
+    void pushChallenge(std::int64_t correlationId, std::int64_t sessionId, std::int32_t image,
+        const std::string &payload = "x")
     {
         std::vector<std::uint8_t> bytes(128);
         cc::Challenge challenge;
         challenge.wrapAndApplyHeader(reinterpret_cast<char *>(bytes.data()), 0, bytes.size())
             .correlationId(correlationId)
             .clusterSessionId(sessionId);
-        challenge.putEncodedChallenge("x", 1);
+        challenge.putEncodedChallenge(payload);
         bytes.resize(cc::MessageHeader::encodedLength() + challenge.encodedLength());
         egress.push_back(QueuedFragment{ std::move(bytes), image });
     }

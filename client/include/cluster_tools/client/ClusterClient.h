@@ -1,6 +1,8 @@
 #ifndef CLUSTER_TOOLS_CLIENT_CLUSTER_CLIENT_H
 #define CLUSTER_TOOLS_CLIENT_CLUSTER_CLIENT_H
 
+#include <array>
+#include <openssl/hmac.h>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -14,7 +16,9 @@
 #include "cluster_tools/client/Protocol.h"
 #include "cluster_tools/client/Transport.h"
 
+#include "cluster_tools/client/Credentials.h"
 #include "io_aeron_cluster_codecs/Challenge.h"
+#include "io_aeron_cluster_codecs/ChallengeResponse.h"
 #include "io_aeron_cluster_codecs/EventCode.h"
 #include "io_aeron_cluster_codecs/MessageHeader.h"
 #include "io_aeron_cluster_codecs/NewLeaderEvent.h"
@@ -536,9 +540,23 @@ private:
                 .responseStreamId(m_settings.egressStreamId)
                 .version(PROTOCOL_SEMANTIC_VERSION);
             request.putResponseChannel(m_resolvedResponseChannel);
-            request.putEncodedCredentials(
-                reinterpret_cast<const char *>(m_settings.credentials.data()),
-                static_cast<std::uint32_t>(m_settings.credentials.size()));
+            const auto &key = m_settings.credentials;
+            if (key.empty() && m_settings.allowEmptyCredentials)
+            {
+                request.putEncodedCredentials("", 0);
+            }
+            else
+            {
+                if (key.size() != CoreCredentials::ENCODED_LENGTH || key[0] != CoreCredentials::VERSION)
+                {
+                    finishFailed(ConnectError::INVALID_SETTINGS, "invalid local cluster credential");
+                    return false;
+                }
+                // Only the protocol version, class and little-endian key id cross the wire.
+                std::memcpy(m_hello.data(), key.data(), m_hello.size());
+                m_hello[0] = 2;
+                request.putEncodedCredentials(reinterpret_cast<const char *>(m_hello.data()), m_hello.size());
+            }
             request.putClientInfo("name=" + m_settings.clientName + " cluster-tools-client");
             m_requestLength = cc::MessageHeader::encodedLength() + request.encodedLength();
             return true;
@@ -549,6 +567,50 @@ private:
                 std::string("connect request does not fit connectRequestCapacity: ") + e.what());
             return false;
         }
+    }
+
+    bool answerChallenge(io::aeron::cluster::codecs::Challenge &challenge)
+    {
+        namespace cc = io::aeron::cluster::codecs;
+        constexpr std::size_t size = 8 + 6 + 8 + 32; // domain, hello, session id, nonce
+        if (m_settings.credentials.size() != CoreCredentials::ENCODED_LENGTH ||
+            challenge.encodedChallengeLength() != size)
+        {
+            return false;
+        }
+        std::array<unsigned char, size> bytes{};
+        if (challenge.getEncodedChallenge(reinterpret_cast<char *>(bytes.data()), size) != size ||
+            std::memcmp(bytes.data(), "OE-AUTH2", 8) != 0 ||
+            std::memcmp(bytes.data() + 8, m_hello.data(), m_hello.size()) != 0)
+        {
+            return false;
+        }
+        const auto session = static_cast<std::uint64_t>(challenge.clusterSessionId());
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            if (bytes[14 + i] != static_cast<unsigned char>(session >> (8 * i)))
+            {
+                return false;
+            }
+        }
+        std::array<unsigned char, 32> proof{};
+        unsigned length = 0;
+        if (nullptr == HMAC(EVP_sha256(), m_settings.credentials.data() + m_hello.size(),
+                CoreCredentials::SECRET_LENGTH, bytes.data(), bytes.size(), proof.data(), &length) ||
+            length != proof.size())
+        {
+            return false;
+        }
+        const auto correlation = m_transport.nextCorrelationId();
+        cc::ChallengeResponse response;
+        response.wrapAndApplyHeader(reinterpret_cast<char *>(m_request.data()), 0, m_request.size())
+            .correlationId(correlation)
+            .clusterSessionId(challenge.clusterSessionId())
+            .putEncodedCredentials(reinterpret_cast<const char *>(proof.data()), length);
+        m_requestLength = cc::MessageHeader::encodedLength() + response.encodedLength();
+        m_correlationId = correlation;
+        m_step = Step::SEND_REQUEST; // normal nonblocking offer, same deadline
+        return true;
     }
 
     int awaitResponse(std::int64_t now)
@@ -638,11 +700,11 @@ private:
             else if (header.templateId() == cc::Challenge::sbeTemplateId())
             {
                 cc::Challenge challenge(buffer, body, capacity, header.blockLength(), header.version());
-                if (challenge.correlationId() == m_correlationId)
+                if (challenge.correlationId() == m_correlationId && !answerChallenge(challenge))
                 {
                     m_outcome.kind = ConnectOutcome::Kind::FAIL;
                     m_outcome.error = ConnectError::CHALLENGE_UNSUPPORTED;
-                    m_outcome.detail = "the cluster challenged; v1 credentials do not answer challenges";
+                    m_outcome.detail = "invalid or unsupported cluster challenge";
                 }
             }
         }
@@ -1135,6 +1197,7 @@ private:
     bool m_subscriptionActive = false;
     std::string m_resolvedResponseChannel;
     std::vector<std::uint8_t> m_request;
+    std::array<std::uint8_t, 6> m_hello{};
     std::size_t m_requestLength = 0;
     std::int64_t m_correlationId = -1;
     std::int64_t m_attemptDeadlineNs = 0;

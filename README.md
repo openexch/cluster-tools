@@ -6,6 +6,15 @@ Status: nightly prerelease (v1.0.0-nightly.20261105). Not for production.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Cluster session authentication
+
+Normal cluster connections require a server using cluster-kit's v2 session authenticator.
+The client sends version, role and key id, then answers the server challenge with
+HMAC-SHA256 using OpenSSL libcrypto. Install the OpenSSL development package with
+static libcrypto for Aeron builds. The credential settings are unchanged. Roll out
+compatible clients and cluster members together. There is no fallback to sending a
+secret in a normal session connect request. Archive readers retain their v1 protocol.
+
 ## Where it fits in v1
 
 v1 is two Java Aeron clusters plus the processes around them:
@@ -55,7 +64,7 @@ third_party/doctest/ vendored test framework (MIT)
 
 ## Build and test
 
-The five-minute PR job runs `make test` with `WITH_AERON=OFF` and samples 20 property cases. Use `make full FULL_DIR=build-full` after configuring the full build below. Main and nightly runs also check codecs and Aeron. Add `full-ci` before the next PR push to request both. A release tag must pass the Aeron workflow before publishing.
+The five-minute PR job runs `make test` with `WITH_AERON=OFF` and samples 20 property cases. Use `make full FULL_DIR=build-full` after configuring the full build below. Main and nightly runs also check codecs and Aeron. Add `full-ci` before the next PR push to request both. The release gate requires successful CI and Aeron runs on the tagged main commit.
 
 Every pinned input is in `dependencies.lock` (Aeron 1.54.3, sbe-tool 1.40.1, agrona 2.5.0, the three wire
 schemas: the money schema by content, its git blob id and sha256; the match schemas by commit and sha256).
@@ -235,8 +244,8 @@ One resumable FORWARDER session on the core and one on the ME. Every pending cor
 ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted. A dispatch the ME
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
-registration, a new leader on either cluster, a gap, an admission change, an overflow, an operator `SIGHUP`
-or `POST /resync`. Nothing is written to disk; a restart is a cold start.
+registration, a new leader on either cluster, a gap, an admission change, or an overflow.
+Operators can request a manual resync with `SIGHUP`. Nothing is written to disk. A restart is a cold start.
 
 ```bash
 env FWD_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron FWD_DRIVER_TIMEOUT_MS=5000 FWD_INSTANCE_ID=1 \
@@ -286,7 +295,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
     BRIDGE_JOURNAL_STREAM=4001 BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 BRIDGE_JOURNAL_MTU=1408 \
     BRIDGE_LOCAL_HOST=10.0.0.9 BRIDGE_CORE_CLUSTER_ADDRESSES=10.0.0.1,10.0.0.2,10.0.0.3 BRIDGE_CORE_PORT_BASE=9000 \
     CLUSTER_PORT_STRIDE=100 BRIDGE_CORE_EGRESS_ENDPOINT=10.0.0.9:0 CORE_AUTH_CREDENTIAL=3:BRIDGE:<64 hex> \
-    ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=10.0.0.9:9600 ct-bridge
+    ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=127.0.0.1:9600 ct-bridge
 ```
 
 | Variable | Rule |
@@ -305,7 +314,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
 | `CORE_AUTH_CREDENTIAL` | `keyId:BRIDGE:secretHex` |
 | `ME_JOURNAL_READER_CREDENTIAL` | `keyId:GATEWAY:secretHex`, required, no default: a `GATEWAY` key of the ME members' `ME_AUTH_KEYS` that each member names in `SETTLEMENT_JOURNAL_READER_KEY_IDS`. Every source presents it at archive connect; unset, malformed or another class exits 78 (the message names the key id, never the secret) |
 | `BRIDGE_INSTANCE_ID` | 1..INT64_MAX |
-| `BRIDGE_HTTP_BIND` | `ipv4:port` |
+| `BRIDGE_HTTP_BIND` | `127.0.0.1:port` for the local agent. `localhost` resolves to the same fixed address. |
 | `BRIDGE_HALT_ON_GAP` | refused if present (the core enforces density) |
 
 `embedded` needs `BRIDGE_DRIVER_DIR` on a tmpfs of at least 256 MB (smallest passing size of the
@@ -321,8 +330,7 @@ Halts, from `/health` and `/ready`:
 5. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
 
 ME journal archive access. Each ME member's settlement journal archive authenticates every control session: a remote
-reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`, the same 38 bytes
-a client presents to a cluster) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
+reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
 other key, class or secret is rejected at connect, and the source faults and retries every second (the archive's
 answer is in the source fault's detail). A reader may list, query and replay; it may not stop a replay, so the
 bridge never sends `StopReplay`: closing its replay subscription ends the replay on the archive. The archive frees

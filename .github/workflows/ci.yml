@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 180 }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test release policy
+        run: bash .github/scripts/test-release-gate.sh
       - name: Domain tests
         env:
           QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}

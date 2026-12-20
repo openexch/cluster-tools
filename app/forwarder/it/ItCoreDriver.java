@@ -115,7 +115,7 @@ public final class ItCoreDriver {
             while (c == null && System.currentTimeMillis() < deadline) {
                 try {
                     c = AeronCluster.connect(new AeronCluster.Context()
-                            .credentialsSupplier(credentials.supplier())
+                            .credentialsSupplier(credentials.sessionSupplier())
                             .egressListener(this)
                             .egressChannel("aeron:udp?endpoint=" + System.getenv().getOrDefault("T1_LOCAL_HOST", "localhost") + ":0")
                             .ingressChannel("aeron:udp?term-length=4m|mtu=8192")

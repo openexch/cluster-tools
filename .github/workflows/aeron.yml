@@ -1,7 +1,7 @@
 # The Aeron-linked build: the cluster client, the transport adapters, codegen
 # for the cluster protocol + money-schema + order-schema, the codec goldens and every unit
 # test that needs generated code. Separate from ci.yml on purpose: ci.yml stays the fast
-# WITH_AERON=OFF hexagon job on every PR; this one runs on main, nightly, releases and full-ci PRs.
+# WITH_AERON=OFF hexagon job on every PR; this one runs on main, nightly, manual runs and full-ci PRs.
 #
 # Every input is the dependencies.lock pin, fetched and sha256-verified by the same scripts a
 # developer runs (scripts/fetch-deps.sh, scripts/fetch-schemas.sh); the CMake configure step
@@ -21,7 +21,6 @@
 name: aeron
 
 on:
-  workflow_call:
   push:
     branches: [main]
   schedule:

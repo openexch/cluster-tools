@@ -1,19 +1,6 @@
-# Publishes the operator-tool binaries and the media driver's launch files in three ways, every one after the same build
-# and test gates on the architecture the binaries run on. Nothing is ever built on a box: it is a small machine running
-# the live money path, and a cmake build of aeron there would take RAM and CPU from it.
-#
-#   S3 (push to main, v* tag): arm64 only, under the commit sha or releases/<tag>. Same pipeline, bucket, role and prefix
-#      discipline as match's publish job. The console reads it while its engine source is s3
-#      (its default; ARTIFACT_BUCKET).
-#   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/cluster-tools-package:<full sha>, one OCI artifact holding every
-#      file of linux/amd64 and linux/arm64 and manifest.json. Every main commit is published; publishing is not
-#      deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
-#      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
-#      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes
-#      nothing.
-#   Release (v* tag): linux/amd64 and linux/arm64, a GitHub Release with every file and SHA256SUMS and manifest.json
-#      uploaded last, and the same files on GHCR under the tag's sha.
-#
+# Publish a GitHub Release and its GHCR package only for an annotated vX.Y.Z or vX.Y.Z-rc.N
+# pointing to a commit with green main CI. A dispatch verifies a local OCI layout.
+# The tag workflow only requests a build. All publishing logic runs from main.
 # The engine hosts run Ubuntu 24.04 on amd64 and on arm64. Every package (edge and release) carries both architectures,
 # each built and tested natively on an ubuntu-24.04 runner, and package.py refuses to stage an ELF file whose machine is
 # not its architecture's or that needs a glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc).
@@ -25,44 +12,36 @@
 name: publish
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
+  workflow_run:
+    workflows: ['Release tag']
+    types: [completed]
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or full commit sha to publish on the edge channel; it must be on main's history
+        description: Branch, tag or full commit sha to test without publishing; it must be on main's history
         required: true
         default: main
         type: string
       dry_run:
-        description: Build and test both architectures, package into a local OCI layout only; push nothing to GHCR
+        description: Must be true. Dispatches only verify packages. Push an annotated version tag to request approval.
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  release-tests:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    permissions:
-      contents: read
-    uses: ./.github/workflows/aeron.yml
-
   # What this run builds and where it goes. Everything downstream reads these outputs, never the event again.
   resolve:
-    # The S3 publish is opt-in per repo, the same switch the other publishing repos use (it needs a bucket and an OIDC
-    # role that do not exist in a fresh clone or a fork):
-    #   gh variable set ARTIFACT_PUBLISH --body true -R openexch/cluster-tools
-    # (The IAM role's trust policy must also list this repo; cloud-console's scripts/setup-artifact-pipeline.sh is the
-    # record of that list.) Without it a push still builds and publishes its GHCR package (edge on main, release on a
-    # tag); a dispatch always builds its edge package.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
     outputs:
       sha: ${{ steps.r.outputs.sha }}
       short_sha: ${{ steps.r.outputs.short_sha }}
@@ -71,43 +50,35 @@ jobs:
       version: ${{ steps.r.outputs.version }}
       channel: ${{ steps.r.outputs.channel }}
       arches: ${{ steps.r.outputs.arches }}
-      s3: ${{ steps.r.outputs.s3 }}
-      package: ${{ steps.r.outputs.package }}
-      push_ghcr: ${{ steps.r.outputs.push_ghcr }}
       release: ${{ steps.r.outputs.release }}
       built_at: ${{ steps.r.outputs.built_at }}
       money_version: ${{ steps.r.outputs.money_version }}
       money_sha256: ${{ steps.r.outputs.money_sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # main's history: a dispatched ref must be on it
 
       - name: Resolve the build
         id: r
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref }}
           DRY_RUN: ${{ inputs.dry_run }}
-          S3_ON: ${{ vars.ARTIFACT_PUBLISH }}
+          REQUEST_TAG: ${{ github.event.workflow_run.display_title }}
+          REQUEST_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           refuse() { echo "::error::$*"; exit 1; }
           git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
           # Every build is both architectures of the engine hosts (Ubuntu 24.04, amd64 and arm64).
-          S3=false; PACKAGE=true; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
+          RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
           case "$EVENT" in
-            push)
-              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
-              [ "${S3_ON}" = "true" ] && S3=true
-              if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-                # A release: both architectures, a GitHub Release and GHCR. A tag that is not vX.Y.Z is refused by the
-                # manifest step (package.py), so it gets no release; the S3 publish of the tag runs as before.
-                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
-              else
-                # A push to main: the edge package of this commit on GHCR.
-                CHANNEL=edge; PUSH_GHCR=true
-              fi
+            workflow_run)
+              SHA="$REQUEST_SHA"; TAG="$REQUEST_TAG"; REF="refs/tags/$TAG"
+              bash .github/scripts/release-gate.sh "$REF" "$SHA"
+              VERSION="${TAG#v}"; CHANNEL=release; RELEASE=true
               ;;
             workflow_dispatch)
               [[ "${INPUT_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "ref '${INPUT_REF}' is not a branch, tag or sha name"
@@ -123,7 +94,7 @@ jobs:
                 || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
               REF=refs/heads/main; CHANNEL=edge
               # A dry run builds and packages both architectures and pushes nothing.
-              [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
+              [ "${DRY_RUN}" = "true" ] || refuse "manual publication is disabled; push an annotated version tag"
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
           esac
@@ -148,30 +119,18 @@ jobs:
             echo "version=${VERSION}"
             echo "channel=${CHANNEL}"
             echo "arches=${ARCHES}"
-            echo "s3=${S3}"
-            echo "package=${PACKAGE}"
-            echo "push_ghcr=${PUSH_GHCR}"
             echo "release=${RELEASE}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "money_version=${MONEY_VERSION}"
             echo "money_sha256=${MONEY_SHA256}"
           } | tee -a "$GITHUB_OUTPUT"
 
-  publish:
-    needs: [resolve, release-tests]
-    if: >-
-      !cancelled() && needs.resolve.result == 'success' &&
-      (needs.release-tests.result == 'success' ||
-       (needs.resolve.outputs.release != 'true' && needs.release-tests.result == 'skipped'))
-    # One run at a time per destination, the next one queues; a branch run and a tag run must never cancel each other,
-    # each publishes its own prefix. Serialising the writes is what keeps them ordered, and the pointer move below still
-    # refuses to go backwards, because a displaced or retried run can arrive late. A dispatch queues per sha, so two
-    # dispatches never displace each other.
+  build:
+    needs: [resolve]
     concurrency:
-      group: publish-${{ github.repository }}-${{ github.event_name == 'push' && 'push' || needs.resolve.outputs.sha }}-${{ matrix.arch }}
+      group: publish-${{ github.repository }}-${{ needs.resolve.outputs.sha }}-${{ matrix.arch }}
       cancel-in-progress: false
     strategy:
-      # The arm64 leg carries the S3 publish; an amd64 failure must not cancel it.
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.resolve.outputs.arches) }}
@@ -181,12 +140,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      id-token: write # OIDC: no long-lived AWS keys in this repo
     env:
-      BUCKET: openexch-build-artifacts-675715936685
-      # The prefix builds are addressed by. The box asks for named files inside it,
-      # so more files under the same prefix later is additive.
-      ARTIFACT: cluster-tools
       # What a bare ubuntu 24.04 arm64 box needs to run the tool: the CLI itself
       # (aeron linked statically), the media driver, and BOTH shared libraries the
       # driver needs — libaeron_driver.so (aeronmd links it dynamically) and
@@ -209,20 +163,19 @@ jobs:
       # Aeron, SBE and the wire schemas are NOT named here: dependencies.lock pins them and
       # scripts/fetch-deps.sh + scripts/fetch-schemas.sh fetch and sha256-verify them.
       CMAKE_VERSION: 3.31.6
-      # The commit this run builds: the pushed one, or the one a dispatch resolved.
+      # The source commit and the workflow commit on main can differ.
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
       ARCH: ${{ matrix.arch }}
       # The dynamic loader as ldd prints it on this architecture
       LOADER_RE: ${{ matrix.arch == 'arm64' && '(/lib/)?ld-linux-aarch64\.so' || '(/lib64/)?ld-linux-x86-64\.so' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
       # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
       - name: Check out the packaging scripts
-        if: needs.resolve.outputs.package == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .ci
           sparse-checkout: .github/scripts
@@ -230,7 +183,7 @@ jobs:
       # SBE codegen is java (adapters/sbe/gen-codecs.sh), with the sbe-tool + agrona jars
       # that scripts/fetch-deps.sh fetches and verifies against dependencies.lock.
       - name: Set up Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: 21
@@ -251,7 +204,7 @@ jobs:
       # restores the previous lock's files (restore-keys), so only the pins that changed are
       # downloaded; PRUNE_CACHE drops the files the lock no longer names before the save.
       - name: Cache pinned downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: deps-cache
           key: deps-publish-${{ matrix.arch }}-${{ hashFiles('dependencies.lock') }}
@@ -283,7 +236,7 @@ jobs:
       # The engine wire schemas the tools speak: the money schema by content from core main's history, the match
       # schemas at the commits the lock pins (never a branch tip, never vendored: two copies of a wire schema drift).
       - name: Check out core main's history (the money schema is pinned by content)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: openexch/core
           ref: main
@@ -303,7 +256,7 @@ jobs:
           scripts/check-harness-on-main.sh "$JAR" pinned/core
 
       - name: Check out match at the order-schema pin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: openexch/match
           ref: ${{ steps.pins.outputs.match_ref }}
@@ -312,7 +265,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Check out match at the driver-properties pin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: openexch/match
           ref: ${{ steps.pins.outputs.driver_props_ref }}
@@ -355,9 +308,7 @@ jobs:
           echo "libdriver=${PWD}/${LIBDRIVER}" >> "$GITHUB_OUTPUT"
           echo "libaeron=${PWD}/${LIBAERON}" >> "$GITHUB_OUTPUT"
 
-      # The publish gate. ci.yml already proves the no-aeron hexagon on x86 for
-      # every PR; this run proves the same tests on the deploy architecture, in the
-      # same job that uploads — red here means nothing reaches the bucket.
+      # Both native test runs must pass before the package is assembled.
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -492,161 +443,25 @@ jobs:
           done
           echo "bare-box closure verified"
 
-      # Where this build belongs. A branch push is addressed by commit sha and is
-      # fetchable but not deployable in production; a tag push is addressed by the
-      # tag under releases/ and is the only thing the release channel will install.
-      # Both are published: replaying an old incident needs the commit build that
-      # produced its state, whether or not it was ever released.
-      - name: Work out where this build belongs
-        id: dest
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            echo "prefix=${ARTIFACT}/releases/${TAG}" >> "$GITHUB_OUTPUT"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prefix=${ARTIFACT}/${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
-          # Stamped once here and reused, so the value in the manifest is the same
-          # one the pointer comparison sorts on.
-          echo "builtAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
       # The package for GHCR and the GitHub Release: the same stripped, verified files, named <file>-linux-<arch> so both
-      # architectures of a release sit side by side. Like the S3 manifest, no reportedSha: a stripped ELF carries no
+      # architectures of a release sit side by side. No reportedSha: a stripped ELF carries no
       # version stamp; the sha-addressed package and manifest.json are the traceability record.
       - name: Stage the package
-        if: needs.resolve.outputs.package == 'true'
         run: python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files "${FILES}" --goarch "${ARCH}"
 
       - name: Hand the package to the publishing jobs
-        if: needs.resolve.outputs.package == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-${{ matrix.arch }}
           path: package/
           if-no-files-found: error
           retention-days: 7
 
-      # The S3 publish: arm64 only, on a push only, exactly as before.
-      - name: Configure AWS credentials
-        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: arn:aws:iam::675715936685:role/openexch-ci-artifact-publisher
-          aws-region: eu-central-1
-
-      # Payload first, manifest last. S3 has no atomic multi-object write, so until
-      # the manifest lands the prefix is an upload in progress and the box must
-      # refuse to deploy from it. Unlike match there is no version stamp INSIDE the
-      # artifact (a stripped ELF carries no manifest to stamp): the sha-addressed
-      # prefix and manifest.json are the traceability record.
-      - name: Publish
-        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
-        env:
-          DEST: ${{ steps.dest.outputs.prefix }}
-          TAG: ${{ steps.dest.outputs.tag }}
-          BUILT_AT: ${{ steps.dest.outputs.builtAt }}
-        run: |
-          set -euo pipefail
-          PREFIX="s3://${BUCKET}/${DEST}"
-
-          ENTRIES=""
-          for f in ${FILES}; do
-            SUM=$(sha256sum "dist/$f" | cut -d' ' -f1)
-            BYTES=$(stat -c%s "dist/$f")
-            aws s3 cp "dist/$f" "${PREFIX}/${f}" \
-              --checksum-algorithm SHA256 --no-progress
-            ENTRIES="${ENTRIES}${ENTRIES:+,}{\"name\": \"${f}\", \"sha256\": \"${SUM}\", \"bytes\": ${BYTES}}"
-          done
-
-          # The tag field is what makes a release prefix self-describing, same as
-          # match: a per-commit build copied into releases/ carries no tag and gets
-          # caught rather than deployed.
-          cat > manifest.json <<JSON
-          {
-            "repo": "${ARTIFACT}",
-            "sha": "${GITHUB_SHA}",
-            "shortSha": "$(git rev-parse --short HEAD)",
-            "ref": "${GITHUB_REF}",
-            "tag": "${TAG}",
-            "builtAt": "${BUILT_AT}",
-            "runId": "${GITHUB_RUN_ID}",
-            "artifacts": [${ENTRIES}]
-          }
-          JSON
-          python3 -c 'import json,sys; json.load(open("manifest.json"))' || {
-            echo "::error::the manifest this job just wrote is not valid JSON"
-            exit 1
-          }
-          aws s3 cp manifest.json "${PREFIX}/manifest.json" --no-progress
-
-      # A publish step that cannot tell "uploaded" from "did nothing" is a step
-      # that says yes (cluster-kit's first publish reported success having uploaded
-      # nothing). Read every file back and compare bytes.
-      - name: Verify the uploads landed
-        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
-        env:
-          DEST: ${{ steps.dest.outputs.prefix }}
-        run: |
-          set -euo pipefail
-          for f in ${FILES}; do
-            aws s3 cp "s3://${BUCKET}/${DEST}/${f}" ./roundtrip --no-progress
-            diff <(sha256sum < "dist/$f") <(sha256sum < ./roundtrip) \
-              || { echo "::error::$f did not round-trip"; exit 1; }
-            echo "$f round-tripped"
-          done
-
-      # Branch pushes only. The pointer moves after the payload is verified
-      # readable, so "latest" can never name a prefix that is not fully there.
-      # Releases deliberately have NO pointer: the newest release is computed by
-      # listing the prefixes, because two tags' runs can finish out of order.
-      - name: Move the latest pointer
-        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64' && steps.dest.outputs.release == 'false'
-        env:
-          BUILT_AT: ${{ steps.dest.outputs.builtAt }}
-        run: |
-          set -euo pipefail
-
-          # Compare before writing. Serialising publishes makes them ordered in
-          # the common case, but a displaced pending run or a retried old one can
-          # still arrive late, and a pointer that went backwards would hand the
-          # box an older build than it already had. ISO-8601 UTC sorts
-          # lexicographically, so the string comparison IS a time comparison.
-          CURRENT=$(aws s3 cp "s3://${BUCKET}/${ARTIFACT}/latest" - 2>/dev/null || true)
-          if [ -n "$CURRENT" ] && [ "$CURRENT" != "${GITHUB_SHA}" ]; then
-            CURRENT_AT=$(aws s3 cp "s3://${BUCKET}/${ARTIFACT}/${CURRENT}/manifest.json" - \
-              2>/dev/null | jq -r '.builtAt // ""' || true)
-            if [ -n "$CURRENT_AT" ] && [ "$CURRENT_AT" \> "$BUILT_AT" ]; then
-              echo "latest already names ${CURRENT} built at ${CURRENT_AT}, which is newer than"
-              echo "this build (${BUILT_AT}); leaving the pointer alone."
-              exit 0
-            fi
-          fi
-
-          printf '%s' "${GITHUB_SHA}" > latest
-          aws s3 cp latest "s3://${BUCKET}/${ARTIFACT}/latest" \
-            --content-type text/plain --no-progress
-
-      - name: Say what was published
-        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
-        env:
-          DEST: ${{ steps.dest.outputs.prefix }}
-        run: echo "published s3://${BUCKET}/${DEST}"
-
   # One manifest for the whole package (every architecture), written once and handed to GHCR and the GitHub Release, so
   # both carry the same bytes. Then the package goes through a local OCI layout and back: push, pull, every file checked
   # against the manifest. That proves the packaging on every run, a dry run included, without touching a registry.
-  #
-  # It depends on the build and test gate only, never on the S3 upload: a build leg hands its package over right after
-  # its gates, before any S3 step, so it runs whatever S3 did, and the manifest step refuses unless every required
-  # architecture's package is there (a leg whose gate failed hands nothing over).
   package:
-    needs: [resolve, publish]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.package == 'true' }}
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -655,12 +470,12 @@ jobs:
       COMPONENT: cluster-tools
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
       - name: Collect the staged architectures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: package-*
           path: pkg
@@ -702,7 +517,7 @@ jobs:
             --out "${RUNNER_TEMP}/layout-pulled" --expect-manifest pkg/files/manifest.json "${ARCH_ARGS[@]}"
 
       - name: Hand the package on
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
           path: |
@@ -711,27 +526,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # GHCR: a dispatched edge build or a release. One OCI manifest, so the tag exists only when every layer is in. A sha is
+  # GHCR: a verified release. One OCI manifest, so the tag exists only when every layer is in. A sha is
   # published once: a tag that already exists is left as it is (a re-dispatch, or a release of a commit already on the
   # edge channel) and only verified. Then the package is pulled back with NO credentials and every file checked against
   # its manifest: that is the proof the package is public and whole.
   ghcr:
+    name: GHCR ${{ needs.resolve.outputs.tag }} at ${{ needs.resolve.outputs.short_sha }}
     needs: [resolve, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.push_ghcr == 'true' }}
+    if: >-
+      github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
+      needs.resolve.outputs.release == 'true'
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+      actions: read
     env:
+      TAG: ${{ needs.resolve.outputs.tag }}
       REPOSITORY: ghcr.io/openexch/cluster-tools-package
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: dl
@@ -745,6 +566,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          GH_TOKEN="$GITHUB_TOKEN" bash .github/scripts/release-gate.sh "refs/tags/$TAG" "$SOURCE_SHA"
           AUTH="${RUNNER_TEMP}/ghcr-auth.json"
           printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin --registry-config "${AUTH}"
           STATE=$(python3 -I .github/scripts/package.py exists --repository "${REPOSITORY}" --registry-config "${AUTH}" --tag "${SOURCE_SHA}")
@@ -781,22 +603,27 @@ jobs:
   # The GitHub Release of a v* tag: every file and SHA256SUMS, then manifest.json LAST (a release without it is an
   # upload in progress, which the console refuses). Then every asset is downloaded with no token and checked.
   release:
+    name: GitHub Release ${{ needs.resolve.outputs.tag }} at ${{ needs.resolve.outputs.short_sha }}
     needs: [resolve, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.release == 'true' }}
+    if: >-
+      github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
+      needs.resolve.outputs.release == 'true'
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: dl
@@ -812,7 +639,12 @@ jobs:
             echo "::error::cannot tell whether a release for ${TAG} exists: ${OUT}"
             exit 1
           fi
-          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
+          bash .github/scripts/release-gate.sh "refs/tags/$TAG" "$SOURCE_SHA"
+          flags=()
+          if [[ "$TAG" == *-rc.* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "${TAG}" "${flags[@]}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
             --notes "Built from ${SOURCE_SHA} for linux/amd64 and linux/arm64 (Ubuntu 24.04, glibc 2.39 or newer). manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
           FILES=$(jq -r '.artifacts[].name' dl/pkg/files/manifest.json)
           for f in ${FILES}; do

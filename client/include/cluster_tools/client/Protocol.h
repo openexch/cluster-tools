@@ -76,7 +76,7 @@ enum class ConnectError : std::uint8_t
     ATTEMPTS_EXHAUSTED,      // every attempt timed out or lost its connection
     AUTHENTICATION_REJECTED, // SessionEvent AUTHENTICATION_REJECTED: wrong/missing credential (terminal)
     CLUSTER_ERROR,           // SessionEvent ERROR, e.g. version or session limit (terminal)
-    CHALLENGE_UNSUPPORTED,   // the cluster challenged; v1 credentials refuse challenges (terminal)
+    CHALLENGE_UNSUPPORTED,   // invalid or unsupported challenge (terminal)
 };
 
 const char *nameOf(ClientState state) noexcept;

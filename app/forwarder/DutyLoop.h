@@ -20,7 +20,7 @@
 // backoff = runtime::FORWARDER_IDLE, spin 100, yield 100, then nanosleep 100 us; sleep = nanosleep 1 ms; busy_spin =
 // never a yield or a sleep; the only sleep is between iterations, never inside a step); the heartbeat counter is
 // bumped every iteration (main's watchdog) and the StatusBoard snapshot is published every 100 ms. The
-// stop and resync flags are main's (signals) and fwd-http's (POST /resync).
+// main thread handles stop and resync signals.
 
 namespace cluster_tools { namespace app { namespace forwarder {
 
@@ -81,8 +81,8 @@ int runDuty(Agent &agent, Supervisor &supervisor, StatusBoard &board, const std:
     return agent.stopReason().exitCode;
 }
 
-// fwd-http: GET /health /ready /metrics, POST /resync; nothing else.
-inline HttpResponse route(const HttpRequest &request, const StatusBoard &board, Supervisor &supervisor)
+// fwd-http: GET /health, /ready and /metrics only.
+inline HttpResponse route(const HttpRequest &request, const StatusBoard &board, const Supervisor &supervisor)
 {
     HttpResponse response;
     if ("GET" == request.method && "/health" == request.path)
@@ -111,14 +111,7 @@ inline HttpResponse route(const HttpRequest &request, const StatusBoard &board, 
         response.body = renderPrometheus(board.read());
         return response;
     }
-    if ("POST" == request.method && "/resync" == request.path)
-    {
-        supervisor.resyncRequested.store(true, std::memory_order_release); // T4, the only thing http may set
-        response.status = 202;
-        response.body = "resync requested\n";
-        return response;
-    }
-    if ("/health" == request.path || "/ready" == request.path || "/metrics" == request.path || "/resync" == request.path)
+    if ("/health" == request.path || "/ready" == request.path || "/metrics" == request.path)
     {
         response.status = 405;
         response.body = "method not allowed\n";
