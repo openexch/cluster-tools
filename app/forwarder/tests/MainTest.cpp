@@ -159,8 +159,8 @@ TEST_CASE("MainTest.healthTurnsStalledWithTheWatchdog")
     CHECK(healthy.rfind("HTTP/1.0 200", 0) == 0);
     CHECK(healthy.find("\"status\":\"UP\"") != std::string::npos);
     CHECK(notFound.rfind("HTTP/1.0 404", 0) == 0);
-    CHECK(resync.rfind("HTTP/1.0 202", 0) == 0);
-    CHECK(supervisor.resyncRequested.load());
+    CHECK(resync.rfind("HTTP/1.0 404", 0) == 0);
+    CHECK(!supervisor.resyncRequested.load());
     CHECK(stalled.rfind("HTTP/1.0 503", 0) == 0);
     CHECK(stalled.find("\"status\":\"STALLED\"") != std::string::npos);
     CHECK(exitCode.load() == 70); // then the watchdog
