@@ -233,8 +233,8 @@ One resumable FORWARDER session on the core and one on the ME. Every pending cor
 ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted. A dispatch the ME
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
-registration, a new leader on either cluster, a gap, an admission change, an overflow, an operator `SIGHUP`
-or `POST /resync`. Nothing is written to disk; a restart is a cold start.
+registration, a new leader on either cluster, a gap, an admission change, or an overflow.
+Operators can request a manual resync with `SIGHUP`. Nothing is written to disk. A restart is a cold start.
 
 ```bash
 env FWD_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron FWD_DRIVER_TIMEOUT_MS=5000 FWD_INSTANCE_ID=1 \

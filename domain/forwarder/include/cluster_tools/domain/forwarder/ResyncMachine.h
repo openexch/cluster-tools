@@ -44,7 +44,7 @@ enum class Trigger : std::uint8_t
     T1 = 1, // entry into C3 (registration of a session, re-registration after a core NewLeaderEvent)
     T2 = 2, // ME NewLeaderEvent in M3, or a new ME session reaching M3
     T3 = 3, // BROADCAST GLOBAL AdmissionState change
-    T4 = 4, // operator: SIGHUP or POST /resync
+    T4 = 4, // operator: SIGHUP
     T5 = 5, // live gap
     T6 = 6, // shape violation, malformed 104/105
     T7 = 7, // head probe answer above the cursor

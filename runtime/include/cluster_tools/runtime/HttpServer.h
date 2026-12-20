@@ -8,9 +8,8 @@
 
 // HttpServer - the HTTP thread of ct-forwarder (fwd-http) and ct-bridge (bridge-http)
 // (one copy in runtime/): a minimal blocking HTTP/1.0 server for GET
-// /health, /ready, /metrics (and the forwarder's POST /resync). It owns no liveness decision and never touches a session, the
-// ring or the domain: the handler reads the StatusBoard and at most sets the resync atomic. Every accepted
-// socket gets SO_RCVTIMEO / SO_SNDTIMEO of 2 s, so a client that connects and sends nothing cannot hold the
+// /health, /ready and /metrics. The handler reads status without changing session or domain state.
+// Every accepted socket gets SO_RCVTIMEO / SO_SNDTIMEO of 2 s, so a client that connects and sends nothing cannot hold the
 // thread; shutdown() shuts the listening socket down so a blocked accept() returns (the stop path).
 
 namespace cluster_tools { namespace runtime {
