@@ -23,7 +23,7 @@ mkdir -p "$REPO/deploy/media-driver"
 printf 'aeron.mtu.length=8192\naeron.dir.delete.on.start=true\n' > "$REPO/deploy/media-driver/driver.properties"
 git -C "$REPO" init -q
 git -C "$REPO" -c user.email=t@t -c user.name=t add -A
-git -C "$REPO" -c user.email=t@t -c user.name=t commit -q -m pin
+git -C "$REPO" -c user.email=t@t -c user.name=t commit --no-gpg-sign -q -m pin
 REF=$(git -C "$REPO" rev-parse HEAD)
 SUM=$(sha256sum "$REPO/deploy/media-driver/driver.properties" | cut -d' ' -f1)
 

@@ -64,6 +64,8 @@ third_party/doctest/ vendored test framework (MIT)
 
 ## Build and test
 
+The five-minute PR job runs `make test` with `WITH_AERON=OFF` and samples 20 property cases. Use `make full FULL_DIR=build-full` after configuring the full build below. Main and nightly runs also check codecs and Aeron. Add `full-ci` before the next PR push to request both. The release gate requires successful CI and Aeron runs on the tagged main commit.
+
 Every pinned input is in `dependencies.lock` (Aeron 1.54.3, sbe-tool 1.40.1, agrona 2.5.0, the three wire
 schemas: the money schema by content, its git blob id and sha256; the match schemas by commit and sha256).
 `scripts/fetch-deps.sh` downloads and verifies the jars and the Aeron tarball; `scripts/fetch-schemas.sh`

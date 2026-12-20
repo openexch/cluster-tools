@@ -1,7 +1,7 @@
 # The Aeron-linked build: the cluster client, the transport adapters, codegen
 # for the cluster protocol + money-schema + order-schema, the codec goldens and every unit
 # test that needs generated code. Separate from ci.yml on purpose: ci.yml stays the fast
-# WITH_AERON=OFF hexagon job on every PR; this one only runs when a path it builds changes.
+# WITH_AERON=OFF hexagon job on every PR; this one runs on main, nightly, manual runs and full-ci PRs.
 #
 # Every input is the dependencies.lock pin, fetched and sha256-verified by the same scripts a
 # developer runs (scripts/fetch-deps.sh, scripts/fetch-schemas.sh); the CMake configure step
@@ -23,28 +23,18 @@ name: aeron
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
   pull_request:
-    paths:
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'dependencies.lock'
-      - 'scripts/**'
-      - 'client/**'
-      - 'archive/**'
-      - 'adapters/**'
-      - 'ports/**'
-      - 'domain/**'
-      - 'app/**'
-      - 'app/journal-tail/**'
-      - 'app/forwarder/**'
-      - 'domain/forwarder/**'
-      - 'runtime/**'
-      - 'tests/**'
-      - 'third_party/**'
-      - '.github/workflows/aeron.yml'
+
+concurrency:
+  group: aeron-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   aeron:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     env:
       CMAKE_VERSION: 3.31.6
