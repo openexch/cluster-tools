@@ -386,6 +386,7 @@ struct AppRigT
         s.responseChannel = "aeron:udp?endpoint=127.0.0.1:0|term-length=4m";
         s.ingressChannel = "aeron:udp?term-length=4m|mtu=8192";
         s.credentials = Bytes(38, 0x33);
+        s.credentials[0] = 1;
         s.maxConnectAttempts = 3;
         return s;
     }
