@@ -534,9 +534,13 @@ ConfigResult parseBridgeConfig(const EnvGetter &getenv, const DirProbe &probe)
         {
             problems.add("BRIDGE_HTTP_BIND", "BRIDGE_HTTP_BIND host '" + host + "' is not an IPv4 address");
         }
+        else if ("127.0.0.1" != host && "localhost" != host)
+        {
+            problems.add("BRIDGE_HTTP_BIND", "BRIDGE_HTTP_BIND must use 127.0.0.1 or localhost");
+        }
         else
         {
-            c.httpHost = host;
+            c.httpHost = "127.0.0.1";
             c.httpPort = static_cast<std::uint16_t>(*port);
         }
     }
