@@ -284,7 +284,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
     BRIDGE_JOURNAL_STREAM=4001 BRIDGE_JOURNAL_CHANNEL=aeron:ipc BRIDGE_REPLAY_STREAM=9101 BRIDGE_JOURNAL_MTU=1408 \
     BRIDGE_LOCAL_HOST=10.0.0.9 BRIDGE_CORE_CLUSTER_ADDRESSES=10.0.0.1,10.0.0.2,10.0.0.3 BRIDGE_CORE_PORT_BASE=9000 \
     CLUSTER_PORT_STRIDE=100 BRIDGE_CORE_EGRESS_ENDPOINT=10.0.0.9:0 CORE_AUTH_CREDENTIAL=3:BRIDGE:<64 hex> \
-    ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=10.0.0.9:9600 ct-bridge
+    ME_JOURNAL_READER_CREDENTIAL=11:GATEWAY:<64 hex> BRIDGE_INSTANCE_ID=1 BRIDGE_HTTP_BIND=127.0.0.1:9600 ct-bridge
 ```
 
 | Variable | Rule |
@@ -303,7 +303,7 @@ env BRIDGE_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron BRIDGE_DRIVER_TIMEOUT_M
 | `CORE_AUTH_CREDENTIAL` | `keyId:BRIDGE:secretHex` |
 | `ME_JOURNAL_READER_CREDENTIAL` | `keyId:GATEWAY:secretHex`, required, no default: a `GATEWAY` key of the ME members' `ME_AUTH_KEYS` that each member names in `SETTLEMENT_JOURNAL_READER_KEY_IDS`. Every source presents it at archive connect; unset, malformed or another class exits 78 (the message names the key id, never the secret) |
 | `BRIDGE_INSTANCE_ID` | 1..INT64_MAX |
-| `BRIDGE_HTTP_BIND` | `ipv4:port` |
+| `BRIDGE_HTTP_BIND` | `127.0.0.1:port` for the local agent. `localhost` resolves to the same fixed address. |
 | `BRIDGE_HALT_ON_GAP` | refused if present (the core enforces density) |
 
 `embedded` needs `BRIDGE_DRIVER_DIR` on a tmpfs of at least 256 MB (smallest passing size of the

@@ -310,10 +310,15 @@ TEST_CASE("BridgeConfigTest.egressEndpointNotWildcard")
 TEST_CASE("BridgeConfigTest.httpBindIsHostPort")
 {
     Env env = external();
-    env["BRIDGE_HTTP_BIND"] = "0.0.0.0:9600"; // allowed only when written out
-    const ConfigResult wildcard = parse(env);
-    REQUIRE(wildcard.ok());
-    CHECK(wildcard.config.httpHost == "0.0.0.0");
+    for (const char *remote : { "0.0.0.0:9600", "10.0.0.9:9600" })
+    {
+        env["BRIDGE_HTTP_BIND"] = remote;
+        CHECK(mentions(parse(env), "BRIDGE_HTTP_BIND must use 127.0.0.1"));
+    }
+    env["BRIDGE_HTTP_BIND"] = "localhost:9600";
+    const ConfigResult local = parse(env);
+    REQUIRE(local.ok());
+    CHECK(local.config.httpHost == "127.0.0.1");
     env["BRIDGE_HTTP_BIND"] = "127.0.0.1:0"; // ephemeral, for tests
     CHECK(parse(env).ok());
     for (const char *bad : { "9600", ":9600", "127.0.0.1:", "127.0.0.1:65536" })
