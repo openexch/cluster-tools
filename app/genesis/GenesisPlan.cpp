@@ -656,7 +656,8 @@ PlanResult parsePlan(const std::string &text)
     plan.genesisId = f.integer("genesisId", 1, I64_MAX);
     if (nullptr != root.find("catalogVersion"))
     {
-        plan.catalog = 1 == f.integer("catalogVersion", 1, 1);
+        plan.catalog =
+            GENESIS_INPUT_VERSION == f.integer("catalogVersion", GENESIS_INPUT_VERSION, GENESIS_INPUT_VERSION);
     }
     if (const Value *gate = f.take("gate", true))
     {

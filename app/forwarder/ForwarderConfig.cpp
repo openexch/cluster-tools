@@ -160,10 +160,13 @@ const std::vector<std::string> &forwarderConfigKeys()
     static const std::vector<std::string> keys = {
         "FWD_CORE_INGRESS",
         "FWD_CORE_RESPONSE_CHANNEL",
+        "CORE_AUTH_CREDENTIAL",
         "FWD_ME_INGRESS",
         "FWD_ME_RESPONSE_CHANNEL",
+        "ME_AUTH_CREDENTIAL",
         "FWD_INGRESS_CHANNEL",
         "FWD_DRIVER_MODE",
+        "AERON_DIR",
         "FWD_DRIVER_DIR",
         "FWD_DRIVER_TIMEOUT_MS",
         "FWD_IDLE_MODE",

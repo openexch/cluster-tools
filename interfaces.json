@@ -1,0 +1,12 @@
+{
+  "requires": {
+    "aeron-protocol": [1, 1],
+    "cluster-auth": [2, 2],
+    "core-behaviour": [4, 5],
+    "match-behaviour": [2, 2],
+    "me-journal": [2, 2],
+    "money-wire": [12, 12],
+    "order-journal": [2, 2],
+    "order-wire": [13, 13]
+  }
+}

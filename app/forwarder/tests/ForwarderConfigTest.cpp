@@ -23,6 +23,7 @@
 
 #include "ForwarderConfig.h"
 #include "common/RetiredSettings.h"
+#include "common/StrictEnvironment.h"
 
 using namespace cluster_tools::app::forwarder;
 
@@ -536,6 +537,18 @@ TEST_CASE("ForwarderConfigTest.unknownFwdVariablesAreRefusedNamed")
             CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
         }
     }
+    // ... and the list is exactly what the parser reads and honours (the package manifest's settings come from it):
+    // every name it looks up except a retired one and FORWARDER_IDLE_MODE, which are looked up only to be refused
+    std::set<std::string> accepted;
+    for (const std::string &name : asked)
+    {
+        if (!cluster_tools::app::common::isRetiredSetting(name) && "FORWARDER_IDLE_MODE" != name)
+        {
+            accepted.insert(name);
+        }
+    }
+    CHECK(std::set<std::string>(keys.begin(), keys.end()) == accepted);
+    CHECK(keys.size() == accepted.size());
     // ... a valid environment has nothing to refuse, other prefixes are not the forwarder's ...
     std::vector<std::string> names;
     for (const auto &kv : validEnv())

@@ -991,6 +991,9 @@ TEST_CASE("settings: an unknown GENESIS_ variable is refused by name")
             CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
         }
     }
+    // ... and the list is exactly what the parser reads (the package manifest's settings come from it)
+    CHECK(std::set<std::string>(keys.begin(), keys.end()) == asked);
+    CHECK(keys.size() == asked.size());
     // ... a valid environment has nothing to refuse, and a typo is refused by name
     std::vector<std::string> names;
     for (const auto &kv : baseEnv())

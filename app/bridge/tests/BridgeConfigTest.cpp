@@ -134,7 +134,7 @@ TEST_CASE("BridgeConfigTest.everyKeyMissingIsRefusedAndNamed")
     CHECK(c.httpHost == "127.0.0.1");
     CHECK(c.httpPort == 9600);
     CHECK(c.credentials.sessionClass == cluster_tools::client::SessionClass::BRIDGE);
-    CHECK(configKeys().size() == 21);
+    CHECK(configKeys().size() == 20);
     CHECK(c.idleMode == cluster_tools::runtime::IdleMode::BACKOFF); // BRIDGE_IDLE_MODE unset = backoff
     CHECK(bridgeIdlePolicy(c) == cluster_tools::runtime::BRIDGE_IDLE);
 }
@@ -523,14 +523,19 @@ TEST_CASE("BridgeConfigTest.unknownBridgeVariablesAreRefusedNamed")
             fakeProbe());
     }
     const std::vector<std::string> &keys = configKeys();
+    // ... and the list is exactly what the parser reads and honours (the package manifest's settings come from it):
+    // every name it looks up except a retired one and BRIDGE_HALT_ON_GAP, which are looked up only to be refused
+    std::set<std::string> accepted;
     for (const std::string &name : asked)
     {
-        if (0 == name.compare(0, 7, "BRIDGE_") && !cluster_tools::app::common::isRetiredSetting(name))
+        if (!cluster_tools::app::common::isRetiredSetting(name) && "BRIDGE_HALT_ON_GAP" != name)
         {
-            CAPTURE(name);
-            CHECK(std::find(keys.begin(), keys.end(), name) != keys.end());
+            accepted.insert(name);
         }
     }
+    CHECK(std::set<std::string>(keys.begin(), keys.end()) == accepted);
+    CHECK(keys.size() == accepted.size());
+    CHECK(asked.count("BRIDGE_HALT_ON_GAP") == 1);
     // ... a valid environment has nothing to refuse; other prefixes are not the bridge's; a retired name keeps its own
     // refusal (naming the replacement) and is not reported twice ...
     std::vector<std::string> names;
@@ -540,6 +545,7 @@ TEST_CASE("BridgeConfigTest.unknownBridgeVariablesAreRefusedNamed")
     }
     names.push_back("FWD_TYPO");
     names.push_back("BRIDGE_AE_PORT_BASE");
+    names.push_back("BRIDGE_HALT_ON_GAP"); // refused by parse with its own line, not as an unknown name
     CHECK(unknownBridgeSettings(names).empty());
     // ... and a typo is refused by name
     names.push_back("BRIDGE_JOURNAL_STREM");

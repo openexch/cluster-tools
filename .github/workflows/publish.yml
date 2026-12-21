@@ -474,6 +474,15 @@ jobs:
         with:
           sparse-checkout: .github/scripts
 
+      # The manifest's interface versions (provides from the code, requires from interfaces.json) and its settings list
+      # are read from the built commit, which can differ from the workflow commit.
+      - name: Check out the built commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: src
+          persist-credentials: false
+
       - name: Collect the staged architectures
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -499,7 +508,7 @@ jobs:
           set -euo pipefail
           ARCH_ARGS=()
           for a in $(jq -r '.[]' <<<"${ARCHES}"); do ARCH_ARGS+=(--arch "$a"); done
-          python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
+          python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" --source src \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
             --money-version "${MONEY_VERSION}" --money-sha256 "${MONEY_SHA256}"

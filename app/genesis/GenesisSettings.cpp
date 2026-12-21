@@ -140,6 +140,7 @@ const std::vector<std::string> &genesisSettingKeys()
 {
     static const std::vector<std::string> keys = {
         "GENESIS_DRIVER_MODE",
+        "AERON_DIR",
         "GENESIS_DRIVER_DIR",
         "GENESIS_INSTANCE_ID",
         "GENESIS_DRIVER_TIMEOUT_MS",

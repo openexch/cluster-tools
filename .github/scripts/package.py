@@ -9,7 +9,8 @@ JVM jar) has goarch "all" and is published once, for every architecture.
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json;
              an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR
-  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin
+  manifest   merge the staged entries into <pkg>/files/manifest.json (contract 2) with the build's identity, the
+             interface versions it provides and requires, its money schema sha256 and the settings its processes accept
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
   push       oras push a package directory as one OCI artifact (to a registry or a local OCI layout)
@@ -41,6 +42,39 @@ CHANNELS = ("edge", "release")
 CATALOG_BINARIES = ("ct-genesis", "ct-forwarder")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+# Manifest contract 2. provides: the version of each interface this package produces or serves; requires: the inclusive
+# range of each interface it reads or speaks to. Every name is one of INTERFACES; a manifest naming another is refused.
+CONTRACT = 2
+INTERFACES = (
+    "money-wire", "order-wire", "me-journal", "order-journal", "cluster-auth", "core-behaviour", "match-behaviour",
+    "aeron-protocol", "config-status", "genesis-input", "genesis-activation", "bridge-cli", "engine-http",
+    "money-read-db", "market-history-db", "projection-db", "gateway-api",
+    "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
+    "market-sim-catalog",
+)
+# The requires ranges: interfaces.json at the root of the built commit, {"requires": {"<interface>": [min, max]}}.
+INTERFACES_FILE = "interfaces.json"
+# The provides values, each read from the one line of the built commit's code that defines it, never typed here.
+PROVIDES_FROM_CODE = (
+    ("aeron-protocol", "client/include/cluster_tools/client/Protocol.h",
+     r"inline constexpr int AERON_PROTOCOL_VERSION = ([0-9]+);"),
+    ("genesis-input", "app/genesis/GenesisPlan.h",
+     r"inline constexpr std::int64_t GENESIS_INPUT_VERSION = ([0-9]+);"),
+    ("genesis-activation", "app/genesis/GenesisRunner.cpp",
+     r'"  \\"schema\\": \\"ct-genesis-activation/([0-9]+)\\",\\n"'),
+)
+# market-catalog is provided by the build record both catalog binaries carry (catalog_sha); its version is the record's.
+CATALOG_RECORD = "market-catalog-v1"
+CATALOG_INTERFACE = "market-catalog"
+# The settings: every environment variable a process of this package accepts, read from each process's strict settings
+# table (the list its start refuses unknown names against; its config test holds the table equal to what it reads).
+SETTINGS_TABLES = (
+    ("ct-forwarder", "app/forwarder/ForwarderConfig.cpp", "forwarderConfigKeys"),
+    ("ct-bridge", "app/bridge/BridgeConfig.cpp", "configKeys"),
+    ("ct-genesis", "app/genesis/GenesisSettings.cpp", "genesisSettingKeys"),
+)
+SETTING_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 # The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
 # staged as, and must not need a glibc symbol version newer than the one that release ships.
@@ -146,12 +180,12 @@ def catalog_sha(path, binary):
     """The retained feature record in the selected binary survives strip. Older builds have no record."""
     with open(path, "rb") as f:
         data = f.read()
-    prefix = b"oe-feature:market-catalog-v1:"
+    prefix = f"oe-feature:{CATALOG_RECORD}:".encode()
     if prefix not in data:
         return None
     record = re.search(re.escape(prefix + binary.encode() + b":") + rb"([0-9a-f]{40})\x00", data)
     if not data.startswith(b"\x7fELF") or data.count(prefix) != 1 or not record:
-        refuse(f"{path}: invalid or repeated market-catalog-v1 build record")
+        refuse(f"{path}: invalid or repeated {CATALOG_RECORD} build record")
     sha = record.group(1).decode()
     if os.environ.get("SOURCE_SHA", sha) != sha:
         refuse(f"{path}: catalog build {sha} does not match SOURCE_SHA")
@@ -205,6 +239,95 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
+def read_source(source, rel):
+    path = os.path.join(source, rel)
+    if not os.path.isfile(path):
+        refuse(f"{path} does not exist: --source must be the built commit's tree")
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def positive_int(value, what):
+    if type(value) is not int or value < 1:
+        refuse(f"{what} must be a positive integer, got {value!r}")
+    return value
+
+
+def check_interface(name, what):
+    if name not in INTERFACES:
+        refuse(f"{what} names {name!r}, which is not an interface ({', '.join(INTERFACES)})")
+
+
+def code_provides(source):
+    """Each provides value from the one line of code that defines it: missing or defined twice is refused."""
+    provides = {}
+    for interface, rel, pattern in PROVIDES_FROM_CODE:
+        found = re.findall(pattern, read_source(source, rel))
+        if len(found) != 1:
+            refuse(f"{rel}: {len(found)} definitions of the {interface} version, expected exactly one ({pattern})")
+        provides[interface] = positive_int(int(found[0]), f"{rel}: the {interface} version")
+    return provides
+
+
+def no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        refuse(f"{INTERFACES_FILE}: a key is given twice in {keys}")
+    return dict(pairs)
+
+
+def read_requires(source):
+    """interfaces.json: exactly {"requires": {"<interface>": [min, max]}}, known names, 1 <= min <= max."""
+    try:
+        doc = json.loads(read_source(source, INTERFACES_FILE), object_pairs_hook=no_duplicate_keys)
+    except json.JSONDecodeError as e:
+        refuse(f"{INTERFACES_FILE} is not JSON: {e}")
+    if not isinstance(doc, dict) or list(doc) != ["requires"] or not isinstance(doc["requires"], dict):
+        refuse(f'{INTERFACES_FILE} must be exactly {{"requires": {{"<interface>": [min, max]}}}}')
+    requires = {}
+    for name, span in doc["requires"].items():
+        check_interface(name, INTERFACES_FILE)
+        if not isinstance(span, list) or len(span) != 2:
+            refuse(f"{INTERFACES_FILE}: {name} must be [min, max], got {span!r}")
+        lo = positive_int(span[0], f"{INTERFACES_FILE}: {name} min")
+        hi = positive_int(span[1], f"{INTERFACES_FILE}: {name} max")
+        if lo > hi:
+            refuse(f"{INTERFACES_FILE}: {name} min {lo} is above its max {hi}")
+        requires[name] = [lo, hi]
+    return requires
+
+
+def setting_table(text, rel, function):
+    """The string literals of `function`'s static key table; anything else in the table (a condition, a computed name,
+    a second table) is refused rather than guessed."""
+    head = re.escape(f"const std::vector<std::string> &{function}()") + \
+        r"\s*\{\s*static const std::vector<std::string> keys = \{(.*?)\};\s*return keys;\s*\}"
+    found = re.findall(head, text, re.DOTALL)
+    if len(found) != 1:
+        refuse(f"{rel}: {len(found)} definitions of {function}(), expected exactly one key table")
+    body = re.sub(r"//[^\n]*", "", found[0])
+    names = re.findall(r'"([^"]*)"', body)
+    rest = re.sub(r'"[^"]*"', "", body)
+    if rest.replace(",", "").strip():
+        refuse(f"{rel}: {function}() holds something other than string literals: {rest.strip()!r}")
+    if rest.count(",") not in (len(names), len(names) - 1):
+        refuse(f"{rel}: {function}() is not one name per entry")
+    for n in names:
+        if not SETTING_RE.match(n):
+            refuse(f"{rel}: {function}() names {n!r}, not an environment variable name")
+    if not names or len(set(names)) != len(names):
+        refuse(f"{rel}: {function}() is empty or names a variable twice")
+    return names
+
+
+def source_settings(source):
+    """Every environment variable a process of the package accepts, sorted, once."""
+    settings = set()
+    for _process, rel, function in SETTINGS_TABLES:
+        settings.update(setting_table(read_source(source, rel), rel, function))
+    return sorted(settings)
+
+
 def cmd_manifest(a):
     check_sha(a.sha, "--sha")
     if a.channel not in CHANNELS:
@@ -245,7 +368,32 @@ def cmd_manifest(a):
     if len(set(names)) != len(names) or MANIFEST in names:
         refuse("artifact names collide")
 
+    if not catalog:
+        refuse(f"no {CATALOG_RECORD} build record: a contract {CONTRACT} package needs ct-genesis and ct-forwarder "
+               "built with it on every architecture")
+    expected = {f"{binary}-linux-{arch}" for binary in CATALOG_BINARIES for arch in want}
+    if a.repo != "cluster-tools" or catalog != expected:
+        refuse(f"{CATALOG_RECORD} requires ct-genesis and ct-forwarder from the same build on every architecture")
+
+    provides = code_provides(a.source)
+    provides[CATALOG_INTERFACE] = int(re.fullmatch(r".*-v([1-9][0-9]*)", CATALOG_RECORD).group(1))
+    for name in provides:
+        check_interface(name, "provides")
+    requires = read_requires(a.source)
+    money = "money-wire" in provides or "money-wire" in requires
+    if money:
+        if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
+            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
+        if a.money_version is None:
+            refuse("--money-version (the version of the money schema built with) is required")
+        lo, hi = requires.get("money-wire", [provides.get("money-wire")] * 2)
+        if not lo <= a.money_version <= hi:
+            refuse(f"built with money schema version {a.money_version}, outside money-wire {lo}..{hi}")
+    elif a.money_version is not None or a.money_sha256:
+        refuse("a money schema pin for a package that neither provides nor requires money-wire")
+
     m = {
+        "contract": CONTRACT,
         "repo": a.repo,
         "sha": a.sha,
         "shortSha": a.short_sha,
@@ -255,22 +403,12 @@ def cmd_manifest(a):
         "version": a.version,
         "builtAt": a.built_at,
         "runId": a.run_id,
+        "provides": dict(sorted(provides.items())),
+        "requires": dict(sorted(requires.items())),
     }
-    if a.no_money_schema:
-        if a.money_version is not None or a.money_sha256:
-            refuse("--no-money-schema with a money schema pin")
-    else:
-        if a.money_version is None or a.money_version < 1:
-            refuse("--money-version must be a positive integer")
-        if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
-            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
-        m["moneySchemaVersion"] = a.money_version
+    if money:
         m["moneySchemaSha256"] = a.money_sha256
-    if catalog:
-        expected = {f"{binary}-linux-{arch}" for binary in CATALOG_BINARIES for arch in want}
-        if a.repo != "cluster-tools" or a.no_money_schema or catalog != expected:
-            refuse("market-catalog-v1 requires ct-genesis and ct-forwarder from the same build on every architecture")
-        m["features"] = ["market-catalog-v1"]
+    m["settings"] = source_settings(a.source)
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
@@ -427,9 +565,9 @@ def main():
     s.add_argument("--version", default="")
     s.add_argument("--built-at", required=True)
     s.add_argument("--run-id", required=True)
-    s.add_argument("--money-version", type=int)
-    s.add_argument("--money-sha256")
-    s.add_argument("--no-money-schema", action="store_true")
+    s.add_argument("--source", required=True, help="the built commit's tree: interface versions and settings")
+    s.add_argument("--money-version", type=int, help="the version of the money schema built with")
+    s.add_argument("--money-sha256", help="the sha256 of the money schema built with")
     s.set_defaults(fn=cmd_manifest)
 
     s = sub.add_parser("verify")

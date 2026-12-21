@@ -127,12 +127,15 @@ if(BUILD_TESTING)
     add_test(NAME feed_harness.pin_gate
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-feed-harness-guard.sh" "${CMAKE_COMMAND}")
 
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # The package manifest (contract 2): provides equal the code constants, interfaces.json agrees with the decoders'
+    # floors and ceilings, settings are the processes' strict settings tables, and package.py's refusals. Every
+    # configuration (python3 only).
+    add_test(NAME package.manifest COMMAND Python3::Interpreter -I
+        "${PROJECT_SOURCE_DIR}/.github/scripts/test_package.py")
     # One SBE schema id names one wire schema: sbe-schema-ids.txt lists every id in use (the same file in every
     # repo). The lock's schema ids, the hand-written id constants and, when given, the fetched schemas must
     # equal it; a new constant has to be mapped below. Every configuration (python3 only).
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_test(NAME package.catalog COMMAND Python3::Interpreter -I
-        "${PROJECT_SOURCE_DIR}/.github/scripts/test_catalog_package.py")
     set(_ct_sbe_ids_args
         --root "${CMAKE_CURRENT_SOURCE_DIR}" --owner cluster-tools
         --lock-key "dependencies.lock:money_schema_id=com.openexchange.core.infrastructure.generated"
