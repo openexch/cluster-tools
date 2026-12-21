@@ -64,7 +64,7 @@ third_party/doctest/ vendored test framework (MIT)
 
 ## Build and test
 
-The five-minute PR job runs `make test` with `WITH_AERON=OFF` and samples 20 property cases. Use `make full FULL_DIR=build-full` after configuring the full build below. Main and nightly runs also check codecs and Aeron. Add `full-ci` before the next PR push to request both. The release gate requires successful CI and Aeron runs on the tagged main commit.
+The five-minute PR job runs `make test` with `WITH_AERON=OFF` and samples 20 property cases. Use `make full FULL_DIR=build-full` after configuring the full build below. A second quick job builds the codecs and runs their tests. Pushes to main run the same two jobs. The daily and manual runs add the full property seeds, the negative controls and the Aeron build. Add `full-ci` before the next PR push to request them. A release or an Edge package needs successful daily or manual `ci` and `aeron` runs on its main commit. A red daily run opens an issue, and the next green one closes it.
 
 Every pinned input is in `dependencies.lock` (Aeron 1.54.3, sbe-tool 1.40.1, agrona 2.5.0, the three wire
 schemas: the money schema by content, its git blob id and sha256; the match schemas by commit and sha256).

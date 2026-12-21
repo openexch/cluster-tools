@@ -16,9 +16,9 @@ for workflow in ci.yml aeron.yml; do
     run=$1
     shift
     [[ $run =~ ^[1-9][0-9]*$ ]] || refuse "Expected the $workflow run ID"
-    gh api "$repo/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$sha&per_page=1" |
-        jq -e --arg sha "$sha" --arg run "$run" '.workflow_runs[0] |
+    gh api "$repo/actions/workflows/$workflow/runs?branch=main&head_sha=$sha&per_page=100" |
+        jq -e --arg sha "$sha" --arg run "$run" '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | max_by(.id) |
             (.id | tostring) == $run and .head_sha == $sha and .head_branch == "main" and
-            .event == "push" and .status == "completed" and .conclusion == "success"' >/dev/null ||
-        refuse "The latest main push $workflow run for $sha must still be successful and match run $run"
+            .status == "completed" and .conclusion == "success"' >/dev/null ||
+        refuse "The latest full $workflow run on main for $sha must be successful and match run $run"
 done

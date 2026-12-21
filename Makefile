@@ -4,7 +4,7 @@ FULL_DIR ?= build-full
 JOBS ?= $(shell nproc)
 
 # Keep a deterministic sample. Bridge properties hard-code their run counts in CTest.
-SLOW_TESTS := ^(bridge[.](domain|twolane)|bridge[.]zero_alloc|.*negative_controls|bridge[.]main|forwarder[.]main)
+SLOW_TESTS := (negative_controls$$|^bridge[.]zero_alloc$$)
 test fast:
 	cmake -S . -B "$(FAST_DIR)" -DWITH_AERON=OFF -DWITH_CODECS=OFF
 	cmake --build "$(FAST_DIR)" --parallel "$(JOBS)"

@@ -24,14 +24,14 @@ concurrency:
 jobs:
   domain:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 180 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && 180 || 10 }}
     steps:
       - uses: actions/checkout@v4
       - name: Test release policy
         run: bash .github/scripts/test-release-gate.sh
       - name: Domain tests
         env:
-          QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          QUICK: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: |
           if [ "$QUICK" = true ]; then
             time make test FAST_DIR=build
@@ -44,7 +44,6 @@ jobs:
   # pins, SBE codegen, the EngineConfig codec and the Java-encoder goldens. Needs Java only;
   # the Aeron-linked build stays in aeron.yml.
   codecs:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -110,4 +109,29 @@ jobs:
       - name: build
         run: cmake --build build-codecs -j"$(nproc)"
       - name: test
-        run: ctest --test-dir build-codecs --output-on-failure
+        env:
+          FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        # The domain job runs the tests that need no generated code; a quick run does not repeat them here.
+        run: |
+          if [ "$FULL" = true ]; then
+            ctest --test-dir build-codecs --output-on-failure --no-tests=error
+          else
+            ctest --test-dir build-codecs -R '(codec|sbe|genesis)' --output-on-failure --no-tests=error
+          fi
+
+  # The full suite runs once a day, so nobody watches it: a red run on main opens an issue, the next green one closes it.
+  daily-issue:
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [domain, codecs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open, update or close the issue
+        run: .github/scripts/daily-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}

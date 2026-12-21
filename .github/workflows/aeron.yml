@@ -1,7 +1,7 @@
 # The Aeron-linked build: the cluster client, the transport adapters, codegen
 # for the cluster protocol + money-schema + order-schema, the codec goldens and every unit
 # test that needs generated code. Separate from ci.yml on purpose: ci.yml stays the fast
-# WITH_AERON=OFF hexagon job on every PR; this one runs on main, nightly, manual runs and full-ci PRs.
+# WITH_AERON=OFF hexagon job on every PR; this one runs daily, by hand and on full-ci PRs.
 #
 # Every input is the dependencies.lock pin, fetched and sha256-verified by the same scripts a
 # developer runs (scripts/fetch-deps.sh, scripts/fetch-schemas.sh); the CMake configure step
@@ -21,8 +21,6 @@
 name: aeron
 
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
@@ -37,7 +35,7 @@ concurrency:
 
 jobs:
   aeron:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     env:
       CMAKE_VERSION: 3.31.6
@@ -142,3 +140,20 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  # The full suite runs once a day, so nobody watches it: a red run on main opens an issue, the next green one closes it.
+  daily-issue:
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [aeron]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open, update or close the issue
+        run: .github/scripts/daily-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}
