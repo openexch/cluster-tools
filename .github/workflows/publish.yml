@@ -1,5 +1,6 @@
 # Publish a GitHub Release and its GHCR package only for an annotated vX.Y.Z or vX.Y.Z-rc.N
-# pointing to a commit with green main CI. A dispatch verifies a local OCI layout.
+# pointing to a commit with green main CI. A dispatch verifies a local OCI layout; with dry_run unchecked and a full
+# main commit sha it publishes an Edge package to GHCR, never a tag or a GitHub Release.
 # The tag workflow only requests a build. All publishing logic runs from main.
 # The engine hosts run Ubuntu 24.04 on amd64 and on arm64. Every package (edge and release) carries both architectures,
 # each built and tested natively on an ubuntu-24.04 runner, and package.py refuses to stage an ELF file whose machine is
@@ -18,12 +19,12 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or full commit sha to test without publishing; it must be on main's history
+        description: Full main commit SHA for Edge publication. Dry runs also accept branches and tags on main's history.
         required: true
         default: main
         type: string
       dry_run:
-        description: Must be true. Dispatches only verify packages. Push an annotated version tag to request approval.
+        description: Verify only (default). Uncheck to publish a public Edge package to GHCR from main.
         required: true
         default: true
         type: boolean
@@ -51,6 +52,9 @@ jobs:
       channel: ${{ steps.r.outputs.channel }}
       arches: ${{ steps.r.outputs.arches }}
       release: ${{ steps.r.outputs.release }}
+      edge: ${{ steps.r.outputs.edge }}
+      ci_run: ${{ steps.r.outputs.ci_run }}
+      aeron_run: ${{ steps.r.outputs.aeron_run }}
       built_at: ${{ steps.r.outputs.built_at }}
       money_version: ${{ steps.r.outputs.money_version }}
       money_sha256: ${{ steps.r.outputs.money_sha256 }}
@@ -73,7 +77,7 @@ jobs:
           refuse() { echo "::error::$*"; exit 1; }
           git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
           # Every build is both architectures of the engine hosts (Ubuntu 24.04, amd64 and arm64).
-          RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
+          RELEASE=false; EDGE=false; CI_RUN=""; AERON_RUN=""; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64","amd64"]'
           case "$EVENT" in
             workflow_run)
               SHA="$REQUEST_SHA"; TAG="$REQUEST_TAG"; REF="refs/tags/$TAG"
@@ -94,7 +98,14 @@ jobs:
                 || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
               REF=refs/heads/main; CHANNEL=edge
               # A dry run builds and packages both architectures and pushes nothing.
-              [ "${DRY_RUN}" = "true" ] || refuse "manual publication is disabled; push an annotated version tag"
+              if [ "${DRY_RUN}" != "true" ]; then
+                CI_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${SHA}&per_page=1" --jq '.workflow_runs[0].id // empty')
+                [ -n "${CI_RUN}" ] || refuse "${SHA} has no ci.yml run of a push to main"
+                AERON_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aeron.yml/runs?event=push&branch=main&head_sha=${SHA}&per_page=1" --jq '.workflow_runs[0].id // empty')
+                [ -n "${AERON_RUN}" ] || refuse "${SHA} has no aeron.yml run of a push to main"
+                bash .github/scripts/edge-gate.sh "$SHA" "$CI_RUN" "$AERON_RUN"
+                EDGE=true
+              fi
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
           esac
@@ -120,6 +131,9 @@ jobs:
             echo "channel=${CHANNEL}"
             echo "arches=${ARCHES}"
             echo "release=${RELEASE}"
+            echo "edge=${EDGE}"
+            echo "ci_run=${CI_RUN}"
+            echo "aeron_run=${AERON_RUN}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "money_version=${MONEY_VERSION}"
             echo "money_sha256=${MONEY_SHA256}"
@@ -576,6 +590,85 @@ jobs:
         run: |
           set -euo pipefail
           GH_TOKEN="$GITHUB_TOKEN" bash .github/scripts/release-gate.sh "refs/tags/$TAG" "$SOURCE_SHA"
+          AUTH="${RUNNER_TEMP}/ghcr-auth.json"
+          printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin --registry-config "${AUTH}"
+          STATE=$(python3 -I .github/scripts/package.py exists --repository "${REPOSITORY}" --registry-config "${AUTH}" --tag "${SOURCE_SHA}")
+          if [ "${STATE}" = "present" ]; then
+            echo "::notice::${REPOSITORY}:${SOURCE_SHA} is already published; a sha is published once, leaving it as it is"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            python3 -I .github/scripts/package.py push --repository "${REPOSITORY}" --registry-config "${AUTH}" \
+              --tag "${SOURCE_SHA}" --dir dl/pkg/files
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f "${AUTH}"
+
+      # Every architecture this run built must be in the published package, an already published one included: a sha
+      # first published for arm64 only is refused here rather than reported as published.
+      - name: Pull it back anonymously and verify every file
+        env:
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          ARCHES: ${{ needs.resolve.outputs.arches }}
+        run: |
+          set -euo pipefail
+          ANON="${RUNNER_TEMP}/anonymous.json"
+          echo '{}' > "${ANON}"
+          EXPECT=()
+          [ "${PUSHED}" = "true" ] && EXPECT=(--expect-manifest dl/pkg/files/manifest.json)
+          for a in $(jq -r '.[]' <<<"${ARCHES}"); do EXPECT+=(--arch "$a"); done
+          python3 -I .github/scripts/package.py pull --repository "${REPOSITORY}" --registry-config "${ANON}" \
+            --tag "${SOURCE_SHA}" --out "${RUNNER_TEMP}/pulled" "${EXPECT[@]}" || {
+            echo "::error::anonymous pull of ${REPOSITORY}:${SOURCE_SHA} failed. If it was refused (denied/unauthorized), the package is private or not linked to openexch/cluster-tools: an org owner sets Package settings > Change visibility > Public and links it to the repository"
+            exit 1
+          }
+          echo "published ${REPOSITORY}:${SOURCE_SHA}"
+
+  # An Edge build of a main commit, published by hand to GHCR under its full sha: the same package and the same checks
+  # as a release's, with the Edge gate in place of the tag's. It creates no tag and no GitHub Release.
+  edge:
+    name: Edge package at ${{ needs.resolve.outputs.short_sha }}
+    needs: [resolve, package]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.dry_run == false && needs.resolve.outputs.edge == 'true'
+    concurrency:
+      group: cluster-tools-package-edge-${{ needs.resolve.outputs.sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      REPOSITORY: ghcr.io/openexch/cluster-tools-package
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: dl
+
+      - name: Install oras
+        run: .github/scripts/install-oras.sh "${RUNNER_TEMP}/oras"
+
+      - name: Push to GHCR
+        id: push
+        env:
+          CI_RUN: ${{ needs.resolve.outputs.ci_run }}
+          AERON_RUN: ${{ needs.resolve.outputs.aeron_run }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_REF: ${{ inputs.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          GH_TOKEN="$GITHUB_TOKEN" bash .github/scripts/edge-gate.sh "$SOURCE_SHA" "$CI_RUN" "$AERON_RUN"
+          jq -e --arg sha "$SOURCE_SHA" '.repo == "cluster-tools" and .sha == $sha and .contract == 2 and .channel == "edge" and
+            .ref == "refs/heads/main" and .tag == "" and .version == ""' dl/pkg/files/manifest.json >/dev/null
           AUTH="${RUNNER_TEMP}/ghcr-auth.json"
           printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin --registry-config "${AUTH}"
           STATE=$(python3 -I .github/scripts/package.py exists --repository "${REPOSITORY}" --registry-config "${AUTH}" --tag "${SOURCE_SHA}")
