@@ -8,6 +8,7 @@
 
 #include <sys/statvfs.h>
 
+#include <openssl/hmac.h>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -78,18 +79,38 @@ ac::CredentialsSupplier credentialsSupplier(const std::vector<std::uint8_t> &cre
     {
         return ac::CredentialsSupplier(); // the wrapper's default: no credentials in the connect request
     }
-    // The C client asks for the credentials on every connect attempt and hands them to on-free once the request is
-    // sent: each call hands over a fresh copy, wiped before it is freed. No challenge is answered (the cluster-kit
-    // authenticator never challenges).
+    // Only the version, class and key id leave in the initial request.
+    if (credentials.size() != 38 || credentials[0] != 1)
+    {
+        return ac::CredentialsSupplier();
+    }
     auto held = std::make_shared<HeldCredentials>();
     held->bytes = credentials;
     return ac::CredentialsSupplier(
         [held]() -> std::pair<const char *, std::uint32_t> {
-            char *copy = new char[held->bytes.size()];
-            std::memcpy(copy, held->bytes.data(), held->bytes.size());
-            return { copy, static_cast<std::uint32_t>(held->bytes.size()) };
+            char *copy = new char[6];
+            std::memcpy(copy, held->bytes.data(), 6);
+            copy[0] = 2;
+            return { copy, 6 };
         },
-        ac::defaultCredentialsOnChallenge,
+        [held](std::pair<const char *, std::uint32_t> challenge) -> std::pair<const char *, std::uint32_t> {
+            const auto *bytes = challenge.first;
+            if (!bytes || challenge.second != 54 || std::memcmp(bytes, "OE-ARCH2", 8) != 0 ||
+                bytes[8] != 2 || std::memcmp(bytes + 9, held->bytes.data() + 1, 5) != 0)
+            {
+                return { nullptr, 0 };
+            }
+            unsigned int length = 0;
+            auto proof = std::make_unique<char[]>(32);
+            if (!HMAC(EVP_sha256(), held->bytes.data() + 6, 32,
+                    reinterpret_cast<const unsigned char *>(bytes), challenge.second,
+                    reinterpret_cast<unsigned char *>(proof.get()), &length) || length != 32)
+            {
+                ::explicit_bzero(proof.get(), 32);
+                return { nullptr, 0 };
+            }
+            return { proof.release(), length };
+        },
         [](std::pair<const char *, std::uint32_t> encoded) {
             if (nullptr != encoded.first)
             {
