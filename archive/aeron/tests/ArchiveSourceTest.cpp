@@ -118,24 +118,35 @@ TEST_CASE("ArchiveSourceTest.channelsCarryTheLocalHost")
     CHECK(udpChannel("fd00::9", "0") == "aeron:udp?endpoint=[fd00::9]:0");
 }
 
-// The connect request's credentials: the configured bytes exactly, a fresh copy per connect attempt (the C client
-// frees each with the wrapper's on-free, delete[]); none configured = the wrapper's default (nothing sent).
-TEST_CASE("ArchiveSourceTest.connectCredentialsAreTheConfiguredFrame")
+TEST_CASE("ArchiveSourceTest.archiveHelloAndProof")
 {
     std::vector<std::uint8_t> frame = { 1, 1, 11, 0, 0, 0 };
     frame.insert(frame.end(), 32, 0xc1);
     auto supplier = credentialsSupplier(frame);
     const auto first = supplier.m_encodedCredentials();
     const auto second = supplier.m_encodedCredentials();
-    REQUIRE(first.second == 38);
-    REQUIRE(second.second == 38);
-    CHECK(first.first != second.first); // one copy per connect attempt
-    CHECK(0 == std::memcmp(first.first, frame.data(), frame.size()));
-    CHECK(0 == std::memcmp(second.first, frame.data(), frame.size()));
+    const unsigned char hello[] = { 2, 1, 11, 0, 0, 0 };
+    REQUIRE(first.second == 6);
+    REQUIRE(second.second == 6);
+    CHECK(first.first != second.first);
+    CHECK(0 == std::memcmp(first.first, hello, 6));
+    CHECK(0 == std::memcmp(second.first, hello, 6));
+    char challenge[54] = "OE-ARCH2";
+    std::memcpy(challenge + 8, hello, 6);
+    const auto proof = supplier.m_onChallenge({ challenge, 54 });
+    const unsigned char expected[] = { 36, 109, 3, 12, 55, 147, 93, 233, 160, 122, 165, 54, 148, 99, 61, 117, 236, 11, 22, 60, 237, 154, 181, 172, 130, 78, 124, 114, 91, 87, 68, 7 };
+    REQUIRE(proof.second == 32);
+    CHECK(0 == std::memcmp(proof.first, expected, 32));
+    supplier.m_onFree(proof);
+    challenge[9] = 4;
+    CHECK(supplier.m_onChallenge({ challenge, 54 }).second == 0);
+    challenge[9] = 1;
+    std::memcpy(challenge, "OE-AUTH2", 8);
+    CHECK(supplier.m_onChallenge({ challenge, 54 }).second == 0);
     supplier.m_onFree(first);
     supplier.m_onFree(second);
     const auto challenged = supplier.m_onChallenge({ "x", 1 });
-    CHECK(challenged.first == nullptr); // a challenge is never answered
+    CHECK(challenged.first == nullptr);
     CHECK(challenged.second == 0);
 
     const auto none = credentialsSupplier({}).m_encodedCredentials();

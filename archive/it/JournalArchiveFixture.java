@@ -22,7 +22,7 @@
 //
 // With FIXTURE_ARCHIVE_AUTH=journal in the environment the archive enforces the rules of the ME settlement journal
 // archive (match ArchiveAuthority.journal): the fixture's own client is the owner (a random in-JVM credential, any
-// request); a remote session must present the cluster-kit v1 frame ([u8 1][u8 class][i32 keyId LE][32 B secret])
+// request); a remote session must present the cluster-kit Archive hello and proof
 // of a GATEWAY key of the table below that is named as a reader (key 11 only; key 12 is a GATEWAY key that is not
 // named, key 13 a BRIDGE key), else it is rejected at connect; a reader may send READ_ACTIONS only, StopReplay and
 // every mutation answer UNAUTHORISED_ACTION. Unset: Aeron's default (everyone, everything).
@@ -336,17 +336,16 @@ public class JournalArchiveFixture {
         new SecureRandom().nextBytes(OWNER);
     }
 
-    /** The reader principal of a credential, or REJECT: a GATEWAY key of the table, named as a reader, its secret. */
+    /** The reader principal of a credential, or REJECT: a GATEWAY key of the table, named as a reader. */
     static byte[] judge(final byte[] c) {
-        if (c == null || c.length != CREDENTIAL_LENGTH || c[0] != 1) {
+        if (c == null || c.length != 6 || c[0] != 2) {
             return REJECT;
         }
         final int sessionClass = c[1] & 0xFF;
         final int keyId = (c[2] & 0xFF) | (c[3] & 0xFF) << 8 | (c[4] & 0xFF) << 16 | (c[5] & 0xFF) << 24;
         final Object[] key = KEYS.get(keyId);
         if (key == null || (int)key[0] != sessionClass || sessionClass != GATEWAY
-                || Arrays.stream(READER_KEY_IDS).noneMatch(id -> id == keyId)
-                || !Arrays.equals((byte[])key[1], Arrays.copyOfRange(c, 6, CREDENTIAL_LENGTH))) {
+                || Arrays.stream(READER_KEY_IDS).noneMatch(id -> id == keyId)) {
             return REJECT;
         }
         return new byte[]{1, (byte)sessionClass, c[2], c[3], c[4], c[5]};
@@ -355,15 +354,45 @@ public class JournalArchiveFixture {
     static final Authenticator GATE = new Authenticator() {
         final Map<Long, byte[]> pending = new HashMap<>();
 
+        final Map<Long, byte[]> proofs = new HashMap<>();
+        final SecureRandom random = new SecureRandom();
+
         public void onConnectRequest(final long sessionId, final byte[] credentials, final long nowMs) {
+            proofs.remove(sessionId);
             pending.put(sessionId, Arrays.equals(credentials, OWNER) ? OWNER_PRINCIPAL : judge(credentials));
         }
 
         public void onChallengeResponse(final long sessionId, final byte[] credentials, final long nowMs) {
-            pending.put(sessionId, REJECT);
+            final byte[] expected = proofs.remove(sessionId);
+            if (expected == null || !java.security.MessageDigest.isEqual(expected, credentials)) {
+                pending.put(sessionId, REJECT);
+            }
         }
 
         public void onConnectedSession(final SessionProxy proxy, final long nowMs) {
+            final byte[] principal = pending.get(proxy.sessionId());
+            if (principal == null || principal == REJECT || principal == OWNER_PRINCIPAL) {
+                finish(proxy);
+                return;
+            }
+            final byte[] nonce = new byte[32];
+            random.nextBytes(nonce);
+            final byte[] challenge = java.nio.ByteBuffer.allocate(54).order(ByteOrder.LITTLE_ENDIAN)
+                    .put("OE-ARCH2".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                    .put((byte)2).put(principal, 1, 5).putLong(proxy.sessionId()).put(nonce).array();
+            final int id = java.nio.ByteBuffer.wrap(principal).order(ByteOrder.LITTLE_ENDIAN).getInt(2);
+            try {
+                final var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(new javax.crypto.spec.SecretKeySpec((byte[])KEYS.get(id)[1], "HmacSHA256"));
+                if (proxy.challenge(challenge)) {
+                    proofs.put(proxy.sessionId(), mac.doFinal(challenge));
+                }
+            } catch (java.security.GeneralSecurityException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        private void finish(final SessionProxy proxy) {
             final byte[] principal = pending.get(proxy.sessionId());
             if (principal == null || principal == REJECT) {
                 pending.remove(proxy.sessionId());
@@ -378,9 +407,9 @@ public class JournalArchiveFixture {
         }
 
         public void onChallengedSession(final SessionProxy proxy, final long nowMs) {
-            pending.remove(proxy.sessionId());
-            rejected.incrementAndGet();
-            proxy.reject();
+            if (!proofs.containsKey(proxy.sessionId())) {
+                finish(proxy);
+            }
         }
     };
 
