@@ -58,10 +58,8 @@ struct ArchiveSourceConfig
     std::int32_t replayStreamId = 0;    // <prefix>REPLAY_STREAM
     std::uint64_t messageTimeoutNs = ARCHIVE_MESSAGE_TIMEOUT_NS;
     bool keyByArchiveId = false;        // list(): the archive id in every recording key (FollowSettings)
-    // The encoded credentials of the archive connect request, set by every caller. The ME settlement journal
-    // archive admits only a reader presenting the cluster-kit v1 frame (38 bytes) of a GATEWAY key its member
-    // names in SETTLEMENT_JOURNAL_READER_KEY_IDS; empty sends none (an archive without an authenticator, such as
-    // the core's order journal archive). Non-empty also marks the session as a READER: the archive refuses its
+    // Local v1 key material. The wire carries a six-byte hello and an Archive-specific proof.
+    // A credentialed reader lets the subscription close instead of sending a denied
     // StopReplay, so stopReplay() sends nothing and the replay ends when the subscription is closed.
     std::vector<std::uint8_t> credentials;
 };
