@@ -487,10 +487,20 @@ harness bump's regen run rewrites `domain/bridge/tests/fixtures/e1/`, whose `SHA
 
 ## Artifacts
 
-A package advertises `market-catalog-v1` only when the stripped `ct-genesis` and `ct-forwarder`
-binaries on every architecture carry the matching feature record and source commit. Staging reads
-those records directly. Rebuilding an older revision without them produces an unmarked package.
-A mixture of marked and unmarked programs or revisions fails packaging.
+Every package carries a `manifest.json` (contract 2) that `.github/scripts/package.py manifest` writes from the built
+commit, never from a hand-kept list:
+
+- `provides`: the interface versions the package serves, each read from the one line of code that defines it
+  (`aeron-protocol` from `AERON_PROTOCOL_VERSION`, `genesis-input` from `GENESIS_INPUT_VERSION`, `genesis-activation`
+  from the activation record's `ct-genesis-activation/<n>`), and `market-catalog` from the build record that the
+  stripped `ct-genesis` and `ct-forwarder` on every architecture must carry (staging reads it; a package without it, or
+  with a mixture of records or revisions, is refused).
+- `requires`: the inclusive `[min, max]` range of each interface the package reads or speaks to, from
+  `interfaces.json`. `package.manifest` holds each range equal to the decoders' versions in code and the
+  `dependencies.lock` floors; package.py refuses an unknown interface name or a range with min above max.
+- `moneySchemaSha256`: the sha256 of the money schema the build was made with (the lock's pin).
+- `settings`: every environment variable `ct-forwarder`, `ct-bridge` and `ct-genesis` accept, read from their strict
+  settings tables; each process's config test holds its table equal to the names its reader accepts.
 
 `publish.yml` builds on arm64 Linux, runs the tests, and publishes `ct-forwarder`,
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,

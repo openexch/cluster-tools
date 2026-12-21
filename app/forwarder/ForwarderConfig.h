@@ -81,7 +81,10 @@ using EnvGetter = std::function<const char *(const char *name)>;
 
 ConfigResult parseForwarderConfig(const EnvGetter &getenv, const runtime::DirProbe &probe = runtime::systemDirProbe());
 
-// Every FWD_* variable the forwarder reads (the strict-environment list).
+// Every environment variable the forwarder accepts: each FWD_* name (the strict-environment list) and the shared names
+// it reads (the two credentials, AERON_DIR). The package manifest's settings list is read from this table
+// (.github/scripts/package.py), and ForwarderConfigTest holds it equal to the names parseForwarderConfig reads and
+// honours.
 const std::vector<std::string> &forwarderConfigKeys();
 // Strict environment: one refusal line per FWD_* variable of `environmentNames` that is neither a forwarderConfigKeys()
 // entry nor in `extraKnown` (a test build's own key, e.g. FWD_CAPTURE_DIR of ct_forwarder_tc_capture). main refuses the

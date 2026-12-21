@@ -24,6 +24,13 @@ inline constexpr std::int64_t OFFER_TRANSPORT_ERROR = -100;
 // by the consensus module.
 inline constexpr std::int32_t PROTOCOL_SEMANTIC_VERSION = (0 << 16) | (3 << 8) | 0;
 
+// The Aeron cluster and archive wire this package speaks and ships (the aeronmd of dependencies.lock aeron_version),
+// declared as aeron-protocol in the package manifest (.github/scripts/package.py reads this line). It is ours, not
+// Aeron's: bump it when an Aeron upgrade breaks that wire, and move AERON_PROTOCOL_AERON_VERSION with every Aeron pin
+// change (a test holds it equal to the lock).
+inline constexpr int AERON_PROTOCOL_VERSION = 1;
+inline constexpr const char *AERON_PROTOCOL_AERON_VERSION = "1.54.3";
+
 // ConsensusModule.Configuration.LEADER_HEARTBEAT_TIMEOUT_DEFAULT_NS, used when the
 // SessionEvent OK predates the leaderHeartbeatTimeoutNs field.
 inline constexpr std::int64_t LEADER_HEARTBEAT_TIMEOUT_DEFAULT_NS = 10'000'000'000LL;

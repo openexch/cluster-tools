@@ -76,13 +76,16 @@ struct DirProbe
 };
 DirProbe systemDirProbe();
 
-// The configuration variables in table order (the order parse() reports problems in).
+// Every environment variable ct-bridge accepts, in table order (the order parse() reports problems in). The package
+// manifest's settings list is read from this table (.github/scripts/package.py), and BridgeConfigTest holds it equal to
+// the names parseBridgeConfig reads and honours.
 const std::vector<std::string> &configKeys();
 
 ConfigResult parseBridgeConfig(const EnvGetter &getenv, const DirProbe &probe = systemDirProbe());
 
 // Strict environment: one refusal line per BRIDGE_* variable of `environmentNames` that is not a configKeys() entry
-// (common/StrictEnvironment.h). main refuses the start (exit 78) on any.
+// (common/StrictEnvironment.h), BRIDGE_HALT_ON_GAP aside (parse refuses it by its own line). main refuses the start
+// (exit 78) on any.
 std::vector<std::string> unknownBridgeSettings(const std::vector<std::string> &environmentNames);
 
 // The bridge-duty thread's idle policy for the configured mode (backoff = runtime::BRIDGE_IDLE).

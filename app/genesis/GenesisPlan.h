@@ -32,6 +32,9 @@
 
 namespace cluster_tools { namespace app { namespace genesis {
 
+// The version of this input file ("catalogVersion"), declared as genesis-input in the package manifest
+// (.github/scripts/package.py reads this line).
+inline constexpr std::int64_t GENESIS_INPUT_VERSION = 1;
 inline constexpr std::uint32_t CORE_GENESIS_CONFIG_VERSION = 1; // the one CoreConfig of a genesis
 inline constexpr std::uint32_t CORE_GENESIS_BEHAVIOR = 4;       // legacy compiled tables
 inline constexpr std::uint32_t CATALOG_BEHAVIOR = 5;

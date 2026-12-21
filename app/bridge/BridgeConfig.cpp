@@ -56,14 +56,16 @@ const std::vector<std::string> &configKeys()
         "ME_JOURNAL_READER_CREDENTIAL",
         "BRIDGE_INSTANCE_ID",
         "BRIDGE_HTTP_BIND",
-        "BRIDGE_HALT_ON_GAP",
     };
     return keys;
 }
 
 std::vector<std::string> unknownBridgeSettings(const std::vector<std::string> &environmentNames)
 {
-    return common::unknownSettingRefusals(environmentNames, { "BRIDGE_" }, configKeys(), "ct-bridge");
+    // BRIDGE_HALT_ON_GAP is not a setting: parseBridgeConfig refuses it with its own line, so it is not named twice
+    std::vector<std::string> known = configKeys();
+    known.push_back("BRIDGE_HALT_ON_GAP");
+    return common::unknownSettingRefusals(environmentNames, { "BRIDGE_" }, known, "ct-bridge");
 }
 
 DirProbe systemDirProbe()
