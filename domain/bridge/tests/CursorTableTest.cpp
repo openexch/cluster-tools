@@ -2,6 +2,8 @@
 // validity of 7.2.
 #include "doctest/doctest.h"
 
+#include <limits>
+
 #include "BridgeTestSupport.h"
 
 using namespace ct_bridge_test;
@@ -228,6 +230,7 @@ TEST_CASE("CursorTableTest.invalidReportsAreRefused")
     };
     const Shape shapes[] = {
         { "negative cursor", 5, -1, 0, 0 },
+        { "cursor without a following sequence", 5, std::numeric_limits<std::int64_t>::max(), 0, 0 },
         { "negative epoch", -5, 3, 0, 0 },
         { "epoch without cursor", 5, 0, 0, 0 },
         { "cursor without epoch", 0, 3, 0, 0 },

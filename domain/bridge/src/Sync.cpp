@@ -1,5 +1,7 @@
 #include "cluster_tools/domain/bridge/Sync.h"
 
+#include <limits>
+
 #include "cluster_tools/domain/bridge/TestSeams.h"
 
 namespace cluster_tools { namespace domain { namespace bridge {
@@ -13,6 +15,7 @@ const char *reportFaultName(ReportFault fault) noexcept
     {
         case ReportFault::NONE: return "none";
         case ReportFault::NEGATIVE_CURSOR: return "negative_cursor";
+        case ReportFault::CURSOR_LIMIT: return "cursor_limit";
         case ReportFault::NEGATIVE_EPOCH: return "negative_epoch";
         case ReportFault::EPOCH_CURSOR_PAIR: return "epoch_cursor_pair";
         case ReportFault::HALT_REASON_RANGE: return "halt_reason_range";
@@ -31,6 +34,10 @@ ReportFault validateReport(const FeedPositionReport &r) noexcept
     if (r.lastAppliedJournalSeq < 0)
     {
         return ReportFault::NEGATIVE_CURSOR;
+    }
+    if (std::numeric_limits<std::int64_t>::max() == r.lastAppliedJournalSeq)
+    {
+        return ReportFault::CURSOR_LIMIT; // the next sequence, cursor + 1, does not exist
     }
     if (r.meEpoch < 0)
     {

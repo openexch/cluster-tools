@@ -114,6 +114,8 @@ forwarder_unknown_template_total{cluster="me",template="22"} 300
 forwarder_core_malformed_total 0
 # TYPE forwarder_dispatch_seq_below_one_total counter
 forwarder_dispatch_seq_below_one_total 0
+# TYPE forwarder_dispatch_seq_at_limit_total counter
+forwarder_dispatch_seq_at_limit_total 0
 # TYPE forwarder_aeron_errors_total counter
 forwarder_aeron_errors_total 0
 # TYPE forwarder_duty_max_cycle_us gauge

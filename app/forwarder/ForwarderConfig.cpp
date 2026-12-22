@@ -379,9 +379,13 @@ ConfigResult parseForwarderConfig(const EnvGetter &getenv, const runtime::DirPro
     {
         e.push_back("FWD_HTTP_BIND must be host:port with a port in 1..65535, got '" + bind + "'");
     }
+    else if (const std::string host = bind.substr(0, colon); "127.0.0.1" != host && "localhost" != host)
+    {
+        e.push_back("FWD_HTTP_BIND must use 127.0.0.1 or localhost, got '" + bind + "'");
+    }
     else
     {
-        c.httpHost = bind.substr(0, colon);
+        c.httpHost = "127.0.0.1";
         c.httpPort = static_cast<std::uint16_t>(port);
     }
     return r;

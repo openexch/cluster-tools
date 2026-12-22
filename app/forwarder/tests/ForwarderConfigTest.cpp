@@ -190,13 +190,24 @@ TEST_CASE("ForwarderConfigTest.unroutableOrMalformedValuesAreRefused")
     env = validEnv();
     env["FWD_INGRESS_CHANNEL"] = "aeron:udp?endpoint=1.2.3.4:5";
     CHECK_FALSE(parse(env).ok());
-    for (const char *bind : { "9600", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:70000", "127.0.0.1:96x" })
+    for (const char *bind : { "9600", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:70000", "127.0.0.1:96x",
+            "0.0.0.0:9600", "10.0.0.9:9600", "example.com:9600" })
     {
         CAPTURE(bind);
         env = validEnv();
         env["FWD_HTTP_BIND"] = bind;
         CHECK(mentions(parse(env), "FWD_HTTP_BIND"));
     }
+}
+
+TEST_CASE("ForwarderConfigTest.localhostIsTheLoopbackAddress")
+{
+    auto env = validEnv();
+    env["FWD_HTTP_BIND"] = "localhost:9600";
+    const ConfigResult r = parse(env);
+    REQUIRE(r.ok());
+    CHECK(r.config.httpHost == "127.0.0.1");
+    CHECK(r.config.httpPort == 9600);
 }
 
 TEST_CASE("ForwarderConfigTest.endpointHelpers")

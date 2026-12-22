@@ -106,7 +106,9 @@ ActivationSeen FileActivationStore::read()
 bool FileActivationStore::write(const std::string &text, std::string &error)
 {
     const std::string tmp = m_path + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    // Always a new file of our own: a leftover of a run that stopped half way, or a link, is removed and never written.
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0)
     {
         error = "cannot create " + tmp;

@@ -270,7 +270,7 @@ env FWD_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron FWD_DRIVER_TIMEOUT_MS=5000
 | `FWD_CORE_RESPONSE_CHANNEL`, `FWD_ME_RESPONSE_CHANNEL` | `aeron:udp?endpoint=host:port` (port 0 = driver-assigned), never `0.0.0.0`; two equal fixed ports exit 78 |
 | `CORE_AUTH_CREDENTIAL`, `ME_AUTH_CREDENTIAL` | `keyId:FORWARDER:secretHex` |
 | `FWD_INGRESS_CHANNEL` | the base ingress channel of both clusters |
-| `FWD_HTTP_BIND` | `host:port`; port 0 refused |
+| `FWD_HTTP_BIND` | `127.0.0.1:port` for the local agent; `localhost` resolves to the same fixed address, another host and port 0 are refused |
 
 `embedded` needs `FWD_DRIVER_DIR` on a tmpfs of at least 64 MB per forwarder (measured: 49.3 MB used at the
 peak of a load with both clusters' 4m ingress terms). Below that the forwarder reports `storage_starved`
