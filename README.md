@@ -117,9 +117,10 @@ app/bridge/it/run-bridge-it.sh <build> <core-cluster.jar> <harness.jar> <drill|a
 ```
 
 Every run that starts a core or match member passes it the settings from `scripts/engine-env.sh`
-(the cluster-kit lifecycle bounds, retention floor, journal retention and port stride; the core's role and driver
-mode): the processes have no default for them and refuse the start of a member that leaves one unset. That file is
-the one place their values live.
+(the cluster-kit lifecycle bounds, retention floor, journal retention, archive and port stride; the core's role and
+driver settings; the key a member presents to its peers; the CPU of its HTTP endpoint): the processes have no default
+for them and refuse the start of a member that leaves one unset, or serve no `/ready`. That file is the one place their
+values live.
 
 The Java settlement bridge is gone from core at the pinned money schema (its jar keeps only the `dump` and
 `set-money-journal` commands), so the `bridge.parity` check that mapped every Java bridge test to a C++ test, and
