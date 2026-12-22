@@ -77,8 +77,10 @@ trap 'exit 143' TERM INT HUP
 hex() { printf "$1%.0s" $(seq 1 32); }
 CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*"
 ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*"
-# The bridge's ME journal reader key (GATEWAY 12): the members name it in SETTLEMENT_JOURNAL_READER_KEY_IDS.
+# The bridge's ME journal reader key (GATEWAY 12): the members name its id in SETTLEMENT_JOURNAL_READER_KEY_IDS and in
+# SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
+ME_JOURNAL_READER_KEY_ID=${ME_JOURNAL_READER%%:*}
 CORE_BASE=32000
 ME_BASE=33000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
@@ -153,7 +155,9 @@ start_me() {
     mkdir -p "$D/me$i"
     # shellcheck disable=SC2046
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
-        SETTLEMENT_JOURNAL_READER_KEY_IDS=12 SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID" \
+        SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID" SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" \
+        CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
         CLUSTER_PORT_BASE=$ME_BASE \
         BASE_DIR="$D/me$i" ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
         java "${JAVA_OPTS[@]}" -Xmx768m $(engine_dir_opt me "$i") -jar "$ME_JAR" >> "$D/me$i.log" 2>&1 &
