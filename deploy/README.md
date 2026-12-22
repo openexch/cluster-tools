@@ -38,6 +38,27 @@ Units, launchers and an image definition for the external media driver (`aeronmd
 - Workers: `Restart=on-failure`, backoff 2 s to 60 s, `RestartPreventExitStatus=78`.
 - cgroup limits (`MemoryMax`, `CPUQuota`) are unit properties: set them in a per-host drop-in.
 
+## Network and trust
+
+The cluster network and every host with access to a cluster's ingress are trusted, the hosts of these processes
+included. Aeron traffic is neither encrypted nor signed per message, by design, for latency. Login to the clusters
+is authenticated ([trust model](https://github.com/openexch/cluster-kit/blob/main/docs/auth.md#trust-model)). Run these processes on the
+private network with the engines: none of them faces users, only the [gateway](https://github.com/openexch/gateway/blob/main/deploy/README.md#network-and-trust)
+does.
+
+What each one must reach (port offsets: [matching engine](https://github.com/openexch/match/blob/main/deploy/README.md#network-and-trust),
+[core](https://github.com/openexch/core/blob/main/deploy/README.md#ports)):
+
+| Process | Connects to | Members send UDP back to |
+|---|---|---|
+| `ct-forwarder` | core ingress, ME ingress | `FWD_CORE_RESPONSE_CHANNEL`, `FWD_ME_RESPONSE_CHANNEL` |
+| `ct-bridge` | core ingress, ME journal archive | `BRIDGE_CORE_EGRESS_ENDPOINT`, replay ports on `BRIDGE_LOCAL_HOST` |
+| `ct-genesis` | both ingresses, both node HTTP endpoints | `GENESIS_RESPONSE_CHANNEL` |
+| `ct-journal-tail` | the archives it is given | replay ports on `--local-host` |
+
+`/health`, `/ready` and `/metrics` of the workers ask for no credential. `ct-bridge` accepts only a loopback
+`BRIDGE_HTTP_BIND`; give `FWD_HTTP_BIND` of `ct-forwarder` a loopback address too.
+
 ## Image
 
 ```sh

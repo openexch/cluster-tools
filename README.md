@@ -13,7 +13,7 @@ The client sends version, role and key id, then answers the server challenge wit
 HMAC-SHA256 using OpenSSL libcrypto. Install the OpenSSL development package with
 static libcrypto for Aeron builds. The credential settings are unchanged. Roll out
 compatible clients and cluster members together. There is no fallback to sending a
-secret in a normal session connect request. Archive readers retain their v1 protocol.
+secret in a normal session connect request. Archive readers answer the same kind of challenge.
 
 ## Where it fits in v1
 
@@ -167,7 +167,7 @@ fails `find_package` by name. Binaries, test builds and the session stub are nev
 - `FollowSettings::expectedEpoch` (at least 1, given by the owner, or `SourceSet::expectEpoch`) skips recordings of another epoch and counts them in `foreignEpochRecordings`.
 - `relistInterval` (0 by default, so the bridge is unchanged) finds a successor while the old recording still reads ACTIVE.
 - `SourceSet::readerCheckpoint(logicalSeq)` reports the attached source's own recording and position.
-- Archive credentials are explicit per source: `ArchiveSourceConfig::credentials` (and `ArchiveSettings::credentials`, which `SourceSet` copies to every source) are the encoded bytes of the archive connect request. A reader of the ME settlement journal archive sets the 38-byte frame of its `GATEWAY` reader key (`client::parseMeJournalReaderCredential` reads `ME_JOURNAL_READER_CREDENTIAL`; `parseArchiveSettings` does not read it, so `archive_core` stays free of the client library); a reader of the core order journal archive, which has no authenticator, leaves it empty. A source with credentials is a reader: it never sends `StopReplay` (the journal archive refuses it for readers) and ends a replay by closing its subscription.
+- Archive credentials are explicit per source: `ArchiveSourceConfig::credentials` (and `ArchiveSettings::credentials`, which `SourceSet` copies to every source) are the 38-byte local frame of the reader's key; the connect request carries only the version, class and key id, and the secret is not sent. A reader of the ME settlement journal archive sets the frame of its `GATEWAY` reader key (`client::parseMeJournalReaderCredential` reads `ME_JOURNAL_READER_CREDENTIAL`; `parseArchiveSettings` does not read it, so `archive_core` stays free of the client library); a reader of the core's order journal sets the frame of its own `GATEWAY` key. A source with credentials is a reader: it never sends `StopReplay` (the journal archive refuses it for readers) and ends a replay by closing its subscription.
 - `keyByArchiveId` puts the archive id in recording keys. Enable it only when the archives have a configured, stable `aeron.archive.id`; Aeron's default id changes on every archive start.
 
 ## Session stub (test-only)
@@ -330,7 +330,7 @@ Halts, from `/health` and `/ready`:
 5. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
 
 ME journal archive access. Each ME member's settlement journal archive authenticates every control session: a remote
-reader presents the cluster-kit v1 credential frame (`[u8 1][u8 class][i32 keyId LE][32 B secret]`) of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS`; any
+reader sends a hello with the class and key id of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS` and answers the archive's challenge with HMAC-SHA256, so the secret is not sent; any
 other key, class or secret is rejected at connect, and the source faults and retries every second (the archive's
 answer is in the source fault's detail). A reader may list, query and replay; it may not stop a replay, so the
 bridge never sends `StopReplay`: closing its replay subscription ends the replay on the archive. The archive frees
@@ -354,8 +354,8 @@ ct-journal-tail --aeron-dir /dev/shm/aeron --archive 10.0.0.1:9010 --control-str
 
 `--profile me|core-order` picks the journal (default `me`); a core order journal frame prints `log=` for the core log position.
 With `--profile me` the tail presents `ME_JOURNAL_READER_CREDENTIAL` (`keyId:GATEWAY:secretHex`, as for ct-bridge;
-environment only, never a flag) and exits 78 when it is unset, malformed or of another class; the core order journal
-archive has no authenticator and the variable is not read. Each admitted frame prints as `FRAME seq=... template=... epoch=...`; a refused frame prints as
+environment only, never a flag) and exits 78 when it is unset, malformed or of another class; with `--profile core-order`
+the variable is not read and no credential is presented. Each admitted frame prints as `FRAME seq=... template=... epoch=...`; a refused frame prints as
 `REFUSED <reason> ...` and the tail continues. `--cursor C --epoch E` seeds the resume memo. Exit 0 after
 `--to-seq`, 75 on `--timeout-ms`, 78 on a usage error, 70 on a fatal error.
 
