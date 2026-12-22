@@ -111,6 +111,7 @@ struct ResyncCounters
     std::uint64_t requestsSent = 0;
     std::uint64_t ignoredIdleTriggers = 0;
     std::uint64_t seqBelowOne = 0; // Refused in every mode
+    std::uint64_t seqAtLimit = 0;  // INT64_MAX as a dispatchSeq or a head: no sequence can follow it, refused
 };
 
 class ResyncMachine

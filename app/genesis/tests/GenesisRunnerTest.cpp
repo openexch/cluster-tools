@@ -6,6 +6,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -858,6 +859,32 @@ TEST_CASE("the activation record file: its gate mode is read; another value make
     CHECK_FALSE(seen.present);
     CHECK(contains(seen.problem, "gate is not \"HELD_FOR_GO_LIVE\" or \"OPEN_AT_GENESIS\""));
     std::remove(path.c_str());
+    ::rmdir(dir);
+}
+
+TEST_CASE("the activation record file: a link or a leftover at the temporary path is replaced, never written through")
+{
+    char dir[] = "/tmp/ct-genesis-record-XXXXXX";
+    REQUIRE(nullptr != ::mkdtemp(dir));
+    const std::string path = std::string(dir) + "/activation.json";
+    const std::string other = std::string(dir) + "/other";
+    { std::ofstream(other) << "keep"; }
+    REQUIRE(0 == ::symlink(other.c_str(), (path + ".tmp").c_str()));
+    gn::FileActivationStore store(path);
+    std::string error;
+    REQUIRE(store.write("{\"genesisId\": 7}", error));
+    std::string kept;
+    std::getline(std::ifstream(other), kept);
+    CHECK("keep" == kept);
+    CHECK(7 == store.read().genesisId);
+    struct stat info{};
+    REQUIRE(0 == ::lstat(path.c_str(), &info));
+    CHECK(S_ISREG(info.st_mode));
+    { std::ofstream(path + ".tmp") << "a run that stopped half way"; }
+    REQUIRE(store.write("{\"genesisId\": 8}", error));
+    CHECK(8 == store.read().genesisId);
+    std::remove(path.c_str());
+    std::remove(other.c_str());
     ::rmdir(dir);
 }
 

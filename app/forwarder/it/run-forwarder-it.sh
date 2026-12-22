@@ -112,10 +112,12 @@ trap 'exit 143' TERM INT HUP # a timeout or ^C still runs the EXIT trap (the chi
 hex() { printf "$1%.0s" $(seq 1 32); }
 # core keys (core TestAuth layout, users=* on every key): one key per role; fwdA, fwdB and the tap are three
 # FORWARDER keys.
-CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;7:FORWARDER:$(hex 77)::users=*;8:FORWARDER:$(hex 88)::users=*;9:TREASURY:$(hex 99)::users=*"
-ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;7:FORWARDER:$(hex 7a)::users=*;8:FORWARDER:$(hex 8a)::users=*;12:GATEWAY:$(hex c2)::users=*"
-# The bridge's ME journal reader key (GATEWAY 12): the members name it in SETTLEMENT_JOURNAL_READER_KEY_IDS.
+CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;7:FORWARDER:$(hex 77)::users=*;8:FORWARDER:$(hex 88)::users=*;9:TREASURY:$(hex 99)::users=*;$MEMBER_KEY_ENTRY"
+ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;7:FORWARDER:$(hex 7a)::users=*;8:FORWARDER:$(hex 8a)::users=*;12:GATEWAY:$(hex c2)::users=*;$MEMBER_KEY_ENTRY"
+# The bridge's ME journal reader key (GATEWAY 12): the members name its id in SETTLEMENT_JOURNAL_READER_KEY_IDS and in
+# SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
+ME_JOURNAL_READER_KEY_ID=${ME_JOURNAL_READER%%:*}
 export ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" # ct-journal-tail reads it from the environment
 export T1_ADMIN_KEY="1:ADMIN:$(hex 11)" T1_TOOL_KEY="2:TOOL:$(hex 22)" T1_BRIDGE_KEY="3:BRIDGE:$(hex 33)"
 export T1_GATEWAY_KEY="5:GATEWAY:$(hex 55)" T1_TAP_KEY="8:FORWARDER:$(hex 88)" T1_ME_ADMIN_KEY="4:ADMIN:$(hex 44)"
@@ -153,8 +155,8 @@ start_ae() { # node
     mkdir -p "$W/ae$i"
     env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
         CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" \
-        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
-        java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae" -jar "$CORE_JAR" >> "$W/ae$i.log" 2>&1 &
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) AERON_DIR="$SHM/ae$i" \
+        "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" -jar "$CORE_JAR" >> "$W/ae$i.log" 2>&1 &
     PID[ae$i]=$!
 }
 
@@ -163,12 +165,15 @@ start_me() { # node
     mkdir -p "$W/me$i"
     # With the bridge the ME journals its settlement records (schema 4) into its journal archive
     local journalEnv=()
-    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_READER_KEY_IDS=12
+    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true
+        SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
+        SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
         SETTLEMENT_JOURNAL_DIR="$W/me-journal")
-    env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
+    # ct-journal-tail's credential is exported above; a match member refuses an ME_ variable it does not know
+    env -u ME_JOURNAL_READER_CREDENTIAL "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
         CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me$i" \
         ME_AUTH_KEYS="$ME_KEYS" METRICS_PORT=$(node_port $ME_BASE $i) \
-        java "${JAVA_OPTS[@]}" -Xmx768m -Daeron.dir="$SHM/me" -jar "$ME_JAR" >> "$W/me$i.log" 2>&1 &
+        "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" -Xmx768m -Daeron.dir="$SHM/me" -jar "$ME_JAR" >> "$W/me$i.log" 2>&1 &
     PID[me$i]=$!
 }
 

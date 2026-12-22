@@ -298,6 +298,7 @@ std::string renderPrometheus(const ForwarderSnapshot &s)
     }
     counter(out, "forwarder_core_malformed_total", s.counters.coreMalformed);
     counter(out, "forwarder_dispatch_seq_below_one_total", s.counters.dispatchSeqBelowOne);
+    counter(out, "forwarder_dispatch_seq_at_limit_total", s.resync.seqAtLimit);
     counter(out, "forwarder_aeron_errors_total", s.aeronErrors);
     gauge(out, "forwarder_duty_max_cycle_us", static_cast<std::int64_t>(s.dutyMaxCycleUs));
     counter(out, "forwarder_log_dropped_total", s.logDropped);

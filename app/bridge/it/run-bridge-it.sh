@@ -60,7 +60,7 @@ AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
 HEAD_SHA=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
 
 hex() { printf "$1%.0s" $(seq 1 32); }
-CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;10:BRIDGE:$(hex aa)::users=*;11:BRIDGE:$(hex bb)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;9:TREASURY:$(hex 99)::users=*"
+CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;10:BRIDGE:$(hex aa)::users=*;11:BRIDGE:$(hex bb)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;9:TREASURY:$(hex 99)::users=*;$MEMBER_KEY_ENTRY"
 BRIDGE_KEY="3:BRIDGE:$(hex 33)"
 CORE_BASE=24000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
@@ -119,8 +119,8 @@ start_ae() { # node
     mkdir -p "$D/ae$i"
     env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES="$(ae_addresses)" \
         CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$D/ae$i" CORE_AUTH_KEYS="$CORE_KEYS" \
-        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
-        java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae$i" -jar "$CORE_JAR" >> "$D/ae$i.log" 2>&1 &
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) AERON_DIR="$SHM/ae$i" \
+        "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" -jar "$CORE_JAR" >> "$D/ae$i.log" 2>&1 &
     PID[ae$i]=$!
 }
 
