@@ -51,10 +51,10 @@ trap cleanup EXIT
 
 # core TestAuth.KEYS: one key per class (the FORWARDER key is 6:FORWARDER:66..66). Every key
 # carries the explicit any-user scope ::users=*; a key with no users field makes the core refuse to boot.
-KEYS="1:ADMIN:$(printf '11%.0s' {1..32})::users=*;2:TOOL:$(printf '22%.0s' {1..32})::users=*;3:BRIDGE:$(printf '33%.0s' {1..32})::users=*;5:GATEWAY:$(printf '55%.0s' {1..32})::users=*;6:FORWARDER:$(printf '66%.0s' {1..32})::users=*"
+KEYS="1:ADMIN:$(printf '11%.0s' {1..32})::users=*;2:TOOL:$(printf '22%.0s' {1..32})::users=*;3:BRIDGE:$(printf '33%.0s' {1..32})::users=*;5:GATEWAY:$(printf '55%.0s' {1..32})::users=*;6:FORWARDER:$(printf '66%.0s' {1..32})::users=*;$MEMBER_KEY_ENTRY"
 # match ME_AUTH_KEYS (S6): the ME has no anonymous mode; one GATEWAY key (market data) for the IT's ME session,
 # every key explicitly users=* (the ME has no user scope).
-ME_KEYS="5:GATEWAY:$(printf '55%.0s' {1..32})::users=*"
+ME_KEYS="5:GATEWAY:$(printf '55%.0s' {1..32})::users=*;$MEMBER_KEY_ENTRY"
 CORE_BASE=22000
 ME_BASE=23000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
@@ -64,15 +64,18 @@ node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 HOST=127.0.0.1
 JAVA_OPTS=(--add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED
     -Xms256m -Xmx512m -XX:+UseZGC)
+# a constrained host: shared driver threads, backoff idle, small terms (/dev/shm)
+NODE_ENV=(TRANSPORT_IDLE_MODE=backoff TRANSPORT_DRIVER_THREADING=shared TRANSPORT_TERM_LENGTH=4m
+    TRANSPORT_LOG_TERM_LENGTH=16m TRANSPORT_SNAPSHOT_TERM_LENGTH=8m)
 
 declare -A CORE_PID
 start_ae_node() {
     local i=$1
     mkdir -p "$W/ae$i"
-    env "${CORE_MEMBER_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
+    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
         CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$W/ae$i" CORE_AUTH_KEYS="$KEYS" \
-        CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
-        java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/ae" -jar "$CORE_JAR" > "$W/ae$i.log" 2>&1 &
+        CORE_NODE_PORT=$(node_port $CORE_BASE $i) AERON_DIR="$SHM/ae$i" \
+        "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" -jar "$CORE_JAR" > "$W/ae$i.log" 2>&1 &
     CORE_PID[$i]=$!
     PIDS+=($!)
 }
@@ -105,9 +108,9 @@ DRIVER_DIR="$SHM/client-driver"
 start_driver "$DRIVER_DIR" "$W/aeronmd.log"
 for i in 0 1 2; do start_ae_node "$i"; done
 mkdir -p "$W/me0"
-env "${MATCH_MEMBER_ENV[@]}" CLUSTER_NODE=0 CLUSTER_ADDRESSES=localhost CLUSTER_PORT_BASE=$ME_BASE \
+env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" CLUSTER_NODE=0 CLUSTER_ADDRESSES=localhost CLUSTER_PORT_BASE=$ME_BASE \
     BASE_DIR="$W/me0" ME_AUTH_KEYS="$ME_KEYS" \
-    METRICS_PORT=$(node_port $ME_BASE 0) java "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/me" -jar "$ME_JAR" > "$W/me0.log" 2>&1 &
+    METRICS_PORT=$(node_port $ME_BASE 0) "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" -Daeron.dir="$SHM/me" -jar "$ME_JAR" > "$W/me0.log" 2>&1 &
 PIDS+=($!)
 
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
