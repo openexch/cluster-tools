@@ -25,6 +25,18 @@ std::string seconds(std::int64_t ns)
     return text;
 }
 
+Priority priorityOf(LogLevel level) noexcept
+{
+    switch (level)
+    {
+        case LogLevel::INFO: return Priority::INFO;
+        case LogLevel::WARN: return Priority::WARNING;
+        case LogLevel::ERROR: return Priority::ERROR;
+        case LogLevel::CRITICAL: return Priority::CRITICAL;
+    }
+    return Priority::INFO;
+}
+
 sigset_t supervisedSignals()
 {
     sigset_t set;
@@ -52,11 +64,30 @@ void Supervisor::blockSignals()
 void NonBlockingLogWriter::operator()(const LogRecord &r) noexcept
 {
     char line[320];
-    const int n = std::snprintf(line, sizeof(line), "%s [%lld] %s\n", nameOf(r.level),
-        static_cast<long long>(r.nowNs / 1'000'000), r.text);
+    const int n = journalStream(m_fd)
+        ? std::snprintf(line, sizeof(line), "%s%s\n", LogLevel::CRITICAL == r.level ? "CRITICAL " : "", r.text)
+        : std::snprintf(line, sizeof(line), "%s [%lld] %s\n", nameOf(r.level),
+              static_cast<long long>(r.nowNs / 1'000'000), r.text);
     if (n > 0)
     {
-        write(line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
+        write(priorityOf(r.level), line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
+    }
+}
+
+bool NonBlockingLogWriter::write(Priority priority, const char *text, std::size_t length) noexcept
+{
+    if (!journalStream(m_fd))
+    {
+        return write(text, length);
+    }
+    try
+    {
+        const std::string line = journalLine(priority, std::string_view(text, length));
+        return write(line.data(), line.size());
+    }
+    catch (...) // out of memory: the line without its priority rather than no line
+    {
+        return write(text, length);
     }
 }
 
@@ -95,7 +126,7 @@ void Supervisor::exitProcess(int code, const std::string &why)
     NonBlockingLogWriter writer(2); // never blocks on a stuck stderr
     if (n > 0)
     {
-        writer.write(line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
+        writer.write(0 == code ? Priority::INFO : Priority::ERROR, line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
     }
     std::_Exit(code);
 }

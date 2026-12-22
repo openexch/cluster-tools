@@ -17,6 +17,7 @@ set_target_properties(ct_client_aeron PROPERTIES EXPORT_NAME client_aeron)
 target_include_directories(ct_client_aeron PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(ct_client_aeron PUBLIC ct_client aeron_client_wrapper aeron_static Threads::Threads)
+target_link_libraries(ct_client_aeron PRIVATE ct_runtime) # JournalLine: the shape of its stderr lines
 target_compile_options(ct_client_aeron PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)

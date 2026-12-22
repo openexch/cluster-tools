@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cluster_tools/runtime/HttpServer.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/StatusBoardT.h"
 
@@ -47,12 +48,16 @@ struct SupervisorSettings
 // Main drains the LogRing through this writer. It never blocks: a record goes out only when the fd is
 // writable right now (poll with 0 timeout; a record is < PIPE_BUF, so one write of it cannot block on a pipe), else it is
 // dropped and counted. A stuck stderr can therefore not stall the watchdog or the SIGTERM handling.
+// A record is "LEVEL [monotonic ms] text"; when the fd is the journal, which has both the level and the time, it is
+// "<p>text" (JournalLine.h). CRITICAL stays in the text: it says more than an error priority.
 class NonBlockingLogWriter
 {
 public:
     explicit NonBlockingLogWriter(int fd) : m_fd(fd) {}
     void operator()(const LogRecord &record) noexcept;
     bool write(const char *text, std::size_t length) noexcept;
+    // A formatted line with its priority: journalLine() when the fd is the journal, else as it is.
+    bool write(Priority priority, const char *text, std::size_t length) noexcept;
     std::uint64_t dropped() const noexcept { return m_dropped.load(std::memory_order_relaxed); }
 
 private:

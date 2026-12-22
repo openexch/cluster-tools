@@ -7,6 +7,8 @@
 #include <Aeron.h>
 #include "aeron_client_error.h"
 
+#include "cluster_tools/runtime/JournalLine.h"
+
 namespace cluster_tools { namespace client { namespace aeron_transport {
 
 bool isFatalAeronError(const std::exception &error) noexcept
@@ -58,7 +60,7 @@ AeronFatalMonitor::AeronFatalMonitor(FatalAction action) : m_action(std::move(ac
 
 void AeronFatalMonitor::exitProcess(const std::string &message)
 {
-    std::fprintf(stderr, "FATAL aeron client error, exiting %d: %s\n", FATAL_EXIT_CODE, message.c_str());
+    runtime::stderrLine(runtime::Priority::CRITICAL, "FATAL aeron client error, exiting %d: %s\n", FATAL_EXIT_CODE, message.c_str());
     std::fflush(stderr);
     std::_Exit(FATAL_EXIT_CODE);
 }
@@ -75,7 +77,7 @@ void AeronFatalMonitor::onError(const std::exception &error)
         fatal(error.what());
         return;
     }
-    std::fprintf(stderr, "aeron client error (non-fatal): %s\n", error.what());
+    runtime::stderrLine(runtime::Priority::WARNING, "aeron client error (non-fatal): %s\n", error.what());
 }
 
 void AeronFatalMonitor::onClientClosed()

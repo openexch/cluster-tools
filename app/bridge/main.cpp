@@ -45,6 +45,7 @@
 
 #include "cluster_tools/runtime/ConductorWatch.h"
 #include "cluster_tools/runtime/HttpServer.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/Supervisor.h"
 
@@ -73,6 +74,9 @@ namespace aa = cluster_tools::archive::aeron_archive;
 
 namespace {
 
+using runtime::Priority;
+using runtime::stderrLine;
+
 runtime::NonBlockingLogWriter g_stderr(2); // main's log drain never blocks on stderr
 
 void writeRecord(const runtime::LogRecord &r)
@@ -83,7 +87,7 @@ void writeRecord(const runtime::LogRecord &r)
 [[noreturn]] void onTerminate() noexcept
 {
     static const char line[] = "ct-bridge: std::terminate (an exception escaped a noexcept boundary), exit 70\n";
-    g_stderr.write(line, sizeof(line) - 1);
+    g_stderr.write(Priority::ERROR, line, sizeof(line) - 1);
     std::_Exit(70);
 }
 
@@ -93,7 +97,8 @@ void line(const char *format, const std::string &a)
     const int n = std::snprintf(text, sizeof(text), format, a.c_str());
     if (n > 0)
     {
-        g_stderr.write(text, static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
+        g_stderr.write(Priority::ERROR, text,
+            static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
     }
 }
 
@@ -120,14 +125,14 @@ int run()
         const bool dom = cluster_tools::domain::bridge::test_seams::forceDisable(CT_BRIDGE_NC_PRESET);
         (void)app;
         (void)dom;
-        std::fprintf(stderr, "ct-bridge NEGATIVE-CONTROL BUILD: rules off: %s\n", CT_BRIDGE_NC_PRESET);
+        stderrLine(Priority::INFO, "ct-bridge NEGATIVE-CONTROL BUILD: rules off: %s\n", CT_BRIDGE_NC_PRESET);
     }
 #endif
 #if defined(CT_BRIDGE_TC_DRIVERSTALL)
-    std::fprintf(stderr, "ct-bridge TEST-CORRUPTION BUILD: the embedded driver runs on a manual duty cycle; SIGUSR2 stops it\n");
+    stderrLine(Priority::INFO, "ct-bridge TEST-CORRUPTION BUILD: the embedded driver runs on a manual duty cycle; SIGUSR2 stops it\n");
 #endif
 #if defined(CT_BRIDGE_TC_CONDUCTORSTALL)
-    std::fprintf(stderr, "ct-bridge TEST-CORRUPTION BUILD: SIGUSR2 parks the Aeron client conductor\n");
+    stderrLine(Priority::INFO, "ct-bridge TEST-CORRUPTION BUILD: SIGUSR2 parks the Aeron client conductor\n");
 #endif
 
     // 3.3 step 2: the strict configuration, before any Aeron object (a 78 after connectAeron would become a 70)
@@ -138,17 +143,17 @@ int run()
     {
         for (const std::string &error : config.errors)
         {
-            std::fprintf(stderr, "ct-bridge config: %s\n", error.c_str());
+            stderrLine(Priority::ERROR, "ct-bridge config: %s\n", error.c_str());
         }
         for (const std::string &error : unknownSettings)
         {
-            std::fprintf(stderr, "ct-bridge config: %s\n", error.c_str());
+            stderrLine(Priority::ERROR, "ct-bridge config: %s\n", error.c_str());
         }
-        std::fprintf(stderr, "ct-bridge: refusing to start (exit 78, C1)\n");
+        stderrLine(Priority::ERROR, "ct-bridge: refusing to start (exit 78, C1)\n");
         return 78;
     }
     const br::BridgeConfig &c = config.config;
-    std::fprintf(stderr,
+    stderrLine(Priority::INFO,
         "ct-bridge %s identity %" PRId64 " money v%d (%s) journal v%d (%s) aeron %s; driver %s (%s, timeout %" PRId64
         " ms); idle %s; core %s egress %s; %zu archive source(s); http %s:%u\n",
         CT_BRIDGE_VERSION, c.instanceId, cluster_tools::build_info::MONEY_SCHEMA_VERSION,
@@ -173,10 +178,10 @@ int run()
     std::string error;
     if (!http.bind(c.httpHost, c.httpPort, error))
     {
-        std::fprintf(stderr, "ct-bridge: %s (exit 78, C1)\n", error.c_str());
+        stderrLine(Priority::ERROR, "ct-bridge: %s (exit 78, C1)\n", error.c_str());
         return 78;
     }
-    std::fprintf(stderr, "ct-bridge: http listening on %s:%u\n", c.httpHost.c_str(), static_cast<unsigned>(http.boundPort()));
+    stderrLine(Priority::INFO, "ct-bridge: http listening on %s:%u\n", c.httpHost.c_str(), static_cast<unsigned>(http.boundPort()));
 
     // 3.3 step 4: the driver per mode
     std::unique_ptr<br::EmbeddedDriver> driver;
@@ -193,11 +198,11 @@ int run()
 #endif
         if (!driver->start(dir, manual, error))
         {
-            std::fprintf(stderr, "ct-bridge: embedded media driver: %s (exit 78, C3)\n", error.c_str());
+            stderrLine(Priority::ERROR, "ct-bridge: embedded media driver: %s (exit 78, C3)\n", error.c_str());
             return 78;
         }
         aeronDir = dir;
-        std::fprintf(stderr, "ct-bridge: embedded media driver at %s, idle strategy %s%s\n", dir.c_str(),
+        stderrLine(Priority::INFO, "ct-bridge: embedded media driver at %s, idle strategy %s%s\n", dir.c_str(),
             nullptr == driver->idleStrategyName(3) ? "?" : driver->idleStrategyName(3), // SHARED threading: the one agent
             driver->reclaimed() ? " (a stale dir of this instance was reused and cleaned)" : "");
     }
@@ -290,13 +295,13 @@ int run()
             return;
         }
 #if defined(CT_BRIDGE_TC_DRIVERSTALL)
-        std::fprintf(stderr, "ct-bridge TEST-CORRUPTION: SIGUSR2: the embedded driver stops (the client stays alive)\n");
+        stderrLine(Priority::INFO, "ct-bridge TEST-CORRUPTION: SIGUSR2: the embedded driver stops (the client stays alive)\n");
         if (driver)
         {
             driver->stopDriving();
         }
 #else
-        std::fprintf(stderr, "ct-bridge TEST-CORRUPTION: SIGUSR2: parking the client conductor\n");
+        stderrLine(Priority::INFO, "ct-bridge TEST-CORRUPTION: SIGUSR2: parking the client conductor\n");
         g_parkConductor.store(true, std::memory_order_release);
         const std::uint8_t key[8] = {};
         aeron->addCounter(1101, key, sizeof(key), "ct-bridge conductor-stall trigger");
@@ -318,7 +323,8 @@ int run()
             reason.exitCode, reason.detail);
         if (n > 0)
         {
-            g_stderr.write(text, static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
+            g_stderr.write(0 == reason.exitCode ? Priority::INFO : Priority::ERROR, text,
+                static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
         }
     }
     monitor->beginDeliberateClose();
@@ -326,7 +332,7 @@ int run()
     if (driver && !driver->close(2'000))
     {
         static const char slow[] = "ct-bridge: the embedded driver did not close within 2 s (exit 70)\n";
-        g_stderr.write(slow, sizeof(slow) - 1);
+        g_stderr.write(Priority::ERROR, slow, sizeof(slow) - 1);
         exitCode = 70;
     }
     std::_Exit(exitCode); // no destructor may hold a half-alive process
@@ -339,7 +345,7 @@ int main(int argc, char **argv)
     std::set_terminate(&onTerminate); // first: nothing ends the process with SIGABRT (3.1)
     if (argc > 1)
     {
-        std::fprintf(stderr, "ct-bridge: takes no command-line arguments, got '%s' (every setting is an environment "
+        stderrLine(Priority::ERROR, "ct-bridge: takes no command-line arguments, got '%s' (every setting is an environment "
             "variable; exit 64)\n", argv[1]);
         return 64;
     }
@@ -354,7 +360,7 @@ int main(int argc, char **argv)
     catch (...)
     {
         static const char unknown[] = "ct-bridge: fatal: unknown exception, exit 70\n";
-        g_stderr.write(unknown, sizeof(unknown) - 1);
+        g_stderr.write(Priority::ERROR, unknown, sizeof(unknown) - 1);
     }
     std::_Exit(70);
 }
