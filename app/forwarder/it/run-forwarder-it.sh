@@ -60,6 +60,10 @@
 #                   still running, T2 resync rises on both forwarders, and first-apply-check.py names "the window holds
 #                   template-9 ids" and "some ids are checked"; any of these missing FAILs the row ("FAULT: ...")
 #   of5-shuffle     RED: first-apply-check.py --shuffle over of5's files (run of5 first in the same invocation): inversions > 0
+#   quarantine-exit IT_CORE_BRIDGE=<core-bridge.jar> (the core's operator tool). Two orders, one resting and one whose
+#                   CREATE is pending because no forwarder runs, are quarantined and their exits accepted. While no
+#                   forwarder runs both stay in the core's book, one cancel is pending and the other exit waits; once fwdA
+#                   is back both leave it CANCELLED, neither rests at the ME, and the oracle holds
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
 set -uo pipefail
 
@@ -1256,6 +1260,50 @@ gate_first_apply() { # label fault
     [ "$GATE_CAPTURE_RC" = 0 ] && [ $jrc -eq 0 ] && [ $orc -eq 0 ] && [ $GATE_FIRST_APPLY_RC -eq 0 ] && [ ${#faultFails[@]} -eq 0 ]
 }
 
+# The core's operator tool against this core, with the runner's ADMIN key.
+core_tool() {
+    env COREDUMP_DRIVER_MODE=external AERON_DIR="$DRIVER_DIR" BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost \
+        BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_LOCAL_HOST=localhost \
+        CORE_AUTH_CREDENTIAL="$T1_ADMIN_KEY" java "${JAVA_OPTS[@]}" -jar "$IT_CORE_BRIDGE" "$@"
+}
+wait_ae_counter() { # name value timeout_s
+    for _ in $(seq 1 $(($3 * 2))); do [ "$(ae_counter "$1")" = "$2" ] && return 0; sleep 0.5; done
+    return 1
+}
+gate_quarantine_exit() {
+    local resting pending ok=0 detail q p sent waiting rcR rcP o
+    gate_events_bg quarantine-exit || { result quarantine-exit fail "the event recorder is not armed"; return; }
+    resting=$(core_driver place "$DRIVER_DIR" "$CORE_INGRESS" 1 1 2>&1 | sed -n 's/^ORDER //p')
+    wait_ae_counter core_pending_commands 0 30 || ok=1
+    kill -TERM "${PID[fwdA]}"; wait_exit fwdA 5
+    pending=$(core_driver place "$DRIVER_DIR" "$CORE_INGRESS" 2 2 2>&1 | sed -n 's/^ORDER //p')
+    [ -n "$resting" ] && [ -n "$pending" ] || { gate_events_stop; start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
+        result quarantine-exit fail "orders not placed (resting '$resting', pending '$pending')"; return; }
+    for o in "$resting" "$pending"; do core_tool quarantine-order "$o" >> "$W/quarantine-order.log" 2>&1 || ok=1; done
+    core_tool quarantine-exit 1 "$resting" > "$W/quarantine-exit-resting.log" 2>&1 & PID[exit-resting]=$!
+    core_tool quarantine-exit 2 "$pending" > "$W/quarantine-exit-pending.log" 2>&1 & PID[exit-pending]=$!
+    wait_ae_counter 'core_quarantine_exits_total{result="sent"}' 1 30 || ok=1
+    wait_ae_counter 'core_quarantine_exits_total{result="waiting"}' 1 30 || ok=1
+    sleep 5 # no forwarder: nothing reaches the ME, so neither order may leave the book
+    q=$(ae_counter core_order_quarantined); p=$(ae_counter core_pending_commands)
+    sent=$(ae_counter 'core_quarantine_exits_total{result="sent"}'); waiting=$(ae_counter 'core_quarantine_exits_total{result="waiting"}')
+    detail="without a forwarder: quarantined $q, pending commands $p, exits sent $sent waiting $waiting"
+    [ "$q" = 2 ] && [ "$p" = 2 ] && [ "$sent" = 1 ] && [ "$waiting" = 1 ] || ok=1
+    grep -q 'left the book' "$W"/quarantine-exit-*.log && { ok=1; detail="$detail; an order LEFT THE BOOK before the ME answered"; }
+    start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001; wait_ready 24001 60 || ok=1
+    wait_exit exit-resting 90; rcR=$WAIT_RC; wait_exit exit-pending 90; rcP=$WAIT_RC
+    [ "$rcR" = 0 ] && [ "$rcP" = 0 ] || ok=1
+    sleep 1; gate_events_stop
+    oracle quarantine-exit 24001 || ok=1
+    for o in "$resting" "$pending"; do
+        [ "$(awk -v o="$o" '$1 == o { s = $4 } END { print s }' "$W/events-quarantine-exit.txt")" = CANCELLED ] || { ok=1; detail="$detail; order $o not CANCELLED"; }
+        awk -v o="$o" '$2 == o { f = 1 } END { exit !f }' "$W/open-quarantine-exit.txt" && { ok=1; detail="$detail; order $o RESTS at the ME"; }
+    done
+    q=$(ae_counter core_order_quarantined); [ "$q" = 0 ] || ok=1
+    detail="$detail; with fwdA back: tool exits $rcR and $rcP, quarantined $q; $ORACLE_DETAIL"
+    [ $ok -eq 0 ] && result quarantine-exit ok "$detail" || result quarantine-exit fail "$detail"
+}
+
 gate_scenario() {
     local s=$1
     case "$s" in
@@ -1272,6 +1320,10 @@ gate_scenario() {
         if [ $rrc -eq 1 ] && [[ "$red" == *"OF5 FAIL: "*"0 inversions"* ]]; then result of5-meleader-nc ok "RED as required: without the window: $red"
         elif [ $rrc -eq 0 ]; then result of5-meleader-nc fail "INCONCLUSIVE: no inversion inside the window (the ME leader change truncated nothing): $red"
         else result of5-meleader-nc fail "failed for another reason (rc $rrc): $red"; fi ;;
+    quarantine-exit)
+        [ -n "$BRIDGE_BIN" ] || { result quarantine-exit fail "needs IT_BRIDGE (no outcome reaches the core without it)"; return 0; }
+        [ -f "${IT_CORE_BRIDGE:-}" ] || { result quarantine-exit fail "NOT RUN: IT_CORE_BRIDGE (core-bridge.jar) is not set"; return 0; }
+        gate_quarantine_exit ;;
     t1-names) # ItCoreDriver events prints UNKNOWN_<raw> for an unnamed enum value, no cluster
         local out rc; out=$(core_driver names 2>&1); rc=$?; out=$(tr '\n' ' ' <<< "$out")
         if [ $rc -eq 0 ] && [[ "$out" == *"NAMES PASS"* ]]; then result t1-names ok "$out"

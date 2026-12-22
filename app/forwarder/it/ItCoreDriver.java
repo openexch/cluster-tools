@@ -30,6 +30,8 @@
 //       channel) records every BROADCAST OrderEvent for <seconds> (0 = until SIGTERM), one flushed line
 //       "orderId userId eventKind status reason meReason receiveMs" (enum names, UNKNOWN_<raw> for a value the schema
 //       does not name). Prints "EVENTS armed" once registered, "EVENTS count=N" at the end.
+//   place <aeronDir> <ingress> <user> <tag>
+//       one resting LIMIT GTC BUY of <user> (GATEWAY session; <tag> makes its ids unique); prints "ORDER <orderId>".
 //   names
 //       No cluster: the events naming on the raw values 200 (unnamed by EventKind, OrderStatus and
 //       CoreRejectReason: get() throws) and 255 (the uint8 null value: NULL_VAL), plus one named value. Prints one
@@ -62,6 +64,7 @@ import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
+import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventBatchDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEventDecoder;
@@ -336,6 +339,41 @@ public final class ItCoreDriver {
         }
     }
 
+    private static void place(final String aeronDir, final String ingress, final long user, final long tag) throws Exception {
+        try (Session gw = new Session(aeronDir, ingress, "T1_GATEWAY_KEY")) {
+            gw.register(0x8500 + tag, SessionClass.GATEWAY, false, 0);
+            gw.frames.clear();
+            final long corr = 0x51AC0000L + tag;
+            final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(gw.out, 0, gw.header)
+                    .correlationId(corr).userId(user).clientOrderIdHigh(0x51AC).clientOrderIdLow(tag)
+                    .requestIdHigh(0x51AC).requestIdLow(tag).marketId(1).side(Side.BUY)
+                    .orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(10 * ONE).quantity(ONE).budget(0)
+                    .stopPrice(0).trailingDelta(0).displayQty(0).expiresAtUs(0);
+            gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+            final MessageHeaderDecoder h = new MessageHeaderDecoder();
+            final OrderAckDecoder ack = new OrderAckDecoder();
+            final OrderRejectDecoder reject = new OrderRejectDecoder();
+            final long deadline = System.currentTimeMillis() + TIMEOUT_MS;
+            int seen = 0;
+            while (System.currentTimeMillis() < deadline) {
+                gw.poll();
+                for (; seen < gw.frames.size(); seen++) {
+                    final UnsafeBuffer b = new UnsafeBuffer(gw.frames.get(seen));
+                    h.wrap(b, 0);
+                    if (h.templateId() == OrderAckDecoder.TEMPLATE_ID && ack.wrapAndApplyHeader(b, 0, h).correlationId() == corr) {
+                        System.out.println("ORDER " + ack.orderId());
+                        return;
+                    }
+                    if (h.templateId() == OrderRejectDecoder.TEMPLATE_ID && reject.wrapAndApplyHeader(b, 0, h).correlationId() == corr) {
+                        throw new IllegalStateException("the order was refused: reason " + reject.reasonRaw());
+                    }
+                }
+                Thread.sleep(2);
+            }
+            throw new IllegalStateException("no answer to the order");
+        }
+    }
+
     private static void pending(final String aeronDir, final String ingress, final Path outFile, final long sourceEpoch)
             throws Exception {
         try (Session tap = new Session(aeronDir, ingress, "T1_TAP_KEY")) {
@@ -594,6 +632,12 @@ public final class ItCoreDriver {
                         throw new IllegalArgumentException("events <aeronDir> <ingress> <outFile> <seconds>");
                     }
                     events(args[1], args[2], Path.of(args[3]), Integer.parseInt(args[4]));
+                    break;
+                case "place":
+                    if (args.length != 5) {
+                        throw new IllegalArgumentException("place <aeronDir> <ingress> <user> <tag>");
+                    }
+                    place(args[1], args[2], Long.parseLong(args[3]), Long.parseLong(args[4]));
                     break;
                 case "names":
                     names();
