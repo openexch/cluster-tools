@@ -114,8 +114,10 @@ hex() { printf "$1%.0s" $(seq 1 32); }
 # FORWARDER keys.
 CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;7:FORWARDER:$(hex 77)::users=*;8:FORWARDER:$(hex 88)::users=*;9:TREASURY:$(hex 99)::users=*"
 ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;7:FORWARDER:$(hex 7a)::users=*;8:FORWARDER:$(hex 8a)::users=*;12:GATEWAY:$(hex c2)::users=*"
-# The bridge's ME journal reader key (GATEWAY 12): the members name it in SETTLEMENT_JOURNAL_READER_KEY_IDS.
+# The bridge's ME journal reader key (GATEWAY 12): the members name its id in SETTLEMENT_JOURNAL_READER_KEY_IDS and in
+# SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
+ME_JOURNAL_READER_KEY_ID=${ME_JOURNAL_READER%%:*}
 export ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" # ct-journal-tail reads it from the environment
 export T1_ADMIN_KEY="1:ADMIN:$(hex 11)" T1_TOOL_KEY="2:TOOL:$(hex 22)" T1_BRIDGE_KEY="3:BRIDGE:$(hex 33)"
 export T1_GATEWAY_KEY="5:GATEWAY:$(hex 55)" T1_TAP_KEY="8:FORWARDER:$(hex 88)" T1_ME_ADMIN_KEY="4:ADMIN:$(hex 44)"
@@ -163,7 +165,9 @@ start_me() { # node
     mkdir -p "$W/me$i"
     # With the bridge the ME journals its settlement records (schema 4) into its journal archive
     local journalEnv=()
-    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true SETTLEMENT_JOURNAL_READER_KEY_IDS=12
+    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true
+        SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
+        SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
         SETTLEMENT_JOURNAL_DIR="$W/me-journal")
     env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" "${journalEnv[@]}" CLUSTER_NODE="$i" \
         CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$ME_BASE BASE_DIR="$W/me$i" \
