@@ -15,6 +15,7 @@ enum class ReportFault : std::uint8_t
 {
     NONE,
     NEGATIVE_CURSOR,
+    CURSOR_LIMIT,       // INT64_MAX: no sequence can follow it
     NEGATIVE_EPOCH,
     EPOCH_CURSOR_PAIR,  // (E == 0) != (C == 0), the S7 2.1 invariant
     HALT_REASON_RANGE,  // haltReasonRaw > 5

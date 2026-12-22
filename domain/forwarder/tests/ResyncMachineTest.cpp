@@ -1,6 +1,8 @@
 // ResyncMachineTest: the dispatch machine (4.3) and the resync rules.
 #include "doctest/doctest.h"
 
+#include <limits>
+
 #include <vector>
 
 #include "ResyncHarness.h"
@@ -467,6 +469,33 @@ TEST_CASE("ResyncMachineTest.triggersFromEachMode")
     CHECK(h.ring.empty());
     CHECK(h.send().kind == RequestKind::PROBE);
     CHECK(h.m.counters().resyncs[1] == 2);
+}
+
+TEST_CASE("ResyncMachineTest.aSequenceWithoutASuccessorIsRefusedAndCounted")
+{
+    constexpr std::int64_t LIMIT = std::numeric_limits<std::int64_t>::max();
+    Harness h;
+    h.registerLive(3);
+    h.entry(LIMIT);
+    CHECK(h.m.counters().seqAtLimit == 1);
+    CHECK(h.m.cursor() == 3);
+    CHECK(h.m.mode() == Mode::LIVE);
+    CHECK(h.ring.depth() == 0);
+    h.entry(4); // the next real dispatch goes on
+    CHECK(h.m.cursor() == 4);
+    CHECK(h.ringSeqs() == std::vector<std::int64_t>{ 4 });
+
+    // a head at the limit never becomes the cursor: the page is asked again
+    Harness g;
+    g.m.onRegistered(g.now);
+    g.end(g.send().correlationId, 0, 3);
+    g.end(g.send().correlationId, 0, LIMIT);
+    CHECK(g.m.counters().seqAtLimit == 1);
+    CHECK(g.m.cursor() == 0);
+    CHECK(g.m.mode() == Mode::RESYNCING);
+    g.end(g.send().correlationId, 0, 3);
+    CHECK(g.m.mode() == Mode::LIVE);
+    CHECK(g.m.cursor() == 3);
 }
 
 TEST_CASE("ResyncMachineTest.seqBelowOneIsRefusedInEveryMode")

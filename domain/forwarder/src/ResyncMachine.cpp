@@ -1,5 +1,7 @@
 #include "cluster_tools/domain/forwarder/ResyncMachine.h"
 
+#include <limits>
+
 #include "cluster_tools/domain/forwarder/TestSeams.h"
 
 namespace cluster_tools { namespace domain { namespace forwarder {
@@ -8,6 +10,8 @@ using test_seams::Rule;
 using test_seams::disabled;
 
 namespace {
+
+constexpr std::int64_t SEQ_LIMIT = std::numeric_limits<std::int64_t>::max();
 
 bool noTriggers()
 {
@@ -230,6 +234,11 @@ void ResyncMachine::onDispatch(const Dispatch &d, const Classification &c, std::
         m_counters.seqBelowOne++;
         return;
     }
+    if (SEQ_LIMIT == d.dispatchSeq)
+    {
+        m_counters.seqAtLimit++; // a cursor there has no successor
+        return;
+    }
     const HeldEntry entry{ d, c };
     switch (m_mode)
     {
@@ -347,6 +356,12 @@ void ResyncMachine::onProbeAnswer(std::int32_t count, std::int64_t head, std::in
 
 void ResyncMachine::finishPage(std::int32_t count, std::int64_t head, std::int64_t nowNs) noexcept
 {
+    if (SEQ_LIMIT == head)
+    {
+        m_counters.seqAtLimit++; // the head becomes the cursor, and a cursor there has no successor
+        shapeViolation(ShapeCheck::S2, nowNs);
+        return;
+    }
     // S1: count within the page and within what was held.
     if (!disabled(Rule::RESYNC_SHAPE_S1) &&
         (count < 0 || count > PAGE_ENTRIES || static_cast<std::size_t>(count) > m_hold.size()))
