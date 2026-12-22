@@ -99,10 +99,10 @@ jobs:
               REF=refs/heads/main; CHANNEL=edge
               # A dry run builds and packages both architectures and pushes nothing.
               if [ "${DRY_RUN}" != "true" ]; then
-                CI_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${SHA}&per_page=1" --jq '.workflow_runs[0].id // empty')
-                [ -n "${CI_RUN}" ] || refuse "${SHA} has no ci.yml run of a push to main"
-                AERON_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aeron.yml/runs?event=push&branch=main&head_sha=${SHA}&per_page=1" --jq '.workflow_runs[0].id // empty')
-                [ -n "${AERON_RUN}" ] || refuse "${SHA} has no aeron.yml run of a push to main"
+                CI_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&head_sha=${SHA}&per_page=100" --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | max_by(.id) | .id // empty')
+                [ -n "${CI_RUN}" ] || refuse "${SHA} has no full ci.yml run on main; start that workflow on main first"
+                AERON_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/aeron.yml/runs?branch=main&head_sha=${SHA}&per_page=100" --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | max_by(.id) | .id // empty')
+                [ -n "${AERON_RUN}" ] || refuse "${SHA} has no full aeron.yml run on main; start that workflow on main first"
                 bash .github/scripts/edge-gate.sh "$SHA" "$CI_RUN" "$AERON_RUN"
                 EDGE=true
               fi
