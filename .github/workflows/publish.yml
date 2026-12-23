@@ -346,28 +346,32 @@ jobs:
           mkdir dist
           # The negative-control and test-corruption forwarders are never published. This build does not
           # set CT_FORWARDER_TEST_BUILDS, so they must not exist; and nothing in FILES may name them.
-          if find build -type f -name 'ct_forwarder_nc_*' -o -type f -name 'ct_forwarder_tc_*' | grep -q .; then
+          FOUND=$(find build -type f \( -name 'ct_forwarder_nc_*' -o -name 'ct_forwarder_tc_*' \) -print -quit)
+          if [ -n "$FOUND" ]; then
             echo "::error::a ct_forwarder_nc_*/ct_forwarder_tc_* test build is in the publish tree"; exit 1
           fi
           if echo " ${FILES} " | grep -qE 'ct_forwarder_(nc|tc)_'; then
             echo "::error::FILES names a forwarder test build"; exit 1
           fi
           # The same for the bridge's negative-control and test-corruption builds (CT_BRIDGE_TEST_BUILDS is not set)
-          if find build -type f \( -name 'ct_bridge_nc_*' -o -name 'ct_bridge_tc_*' -o -name 'ct_bridge_negctl' \) | grep -q .; then
+          FOUND=$(find build -type f \( -name 'ct_bridge_nc_*' -o -name 'ct_bridge_tc_*' -o -name 'ct_bridge_negctl' \) -print -quit)
+          if [ -n "$FOUND" ]; then
             echo "::error::a ct_bridge_nc_*/ct_bridge_tc_*/ct_bridge_negctl test build is in the publish tree"; exit 1
           fi
           if echo " ${FILES} " | grep -qE 'ct_bridge_(nc|tc)_|ct_bridge_negctl'; then
             echo "::error::FILES names a bridge test build"; exit 1
           fi
           # The same for the genesis tool's test build (CT_GENESIS_TEST_BUILDS is not set)
-          if find build -type f -name 'ct_genesis_tc*' | grep -q .; then
+          FOUND=$(find build -type f -name 'ct_genesis_tc*' -print -quit)
+          if [ -n "$FOUND" ]; then
             echo "::error::a ct_genesis_tc test build is in the publish tree"; exit 1
           fi
           if echo " ${FILES} " | grep -q 'ct_genesis_tc'; then
             echo "::error::FILES names the genesis test build"; exit 1
           fi
           # The session stub is a test-only program (CT_SESSION_STUB is not set): never in the publish tree, never in FILES
-          if find build -type f -name 'ct_session_stub*' | grep -q .; then
+          FOUND=$(find build -type f -name 'ct_session_stub*' -print -quit)
+          if [ -n "$FOUND" ]; then
             echo "::error::ct_session_stub (a test-only program) is in the publish tree"; exit 1
           fi
           if echo " ${FILES} " | grep -q 'ct_session_stub'; then
@@ -409,14 +413,15 @@ jobs:
           cd dist
           for f in ${BINARIES}; do
             echo "== $f"
-            env -i ldd "$f"
-            if env -i ldd "$f" | grep -q 'not found'; then
+            NEEDS=$(env -i ldd "$f")
+            printf '%s\n' "$NEEDS"
+            if grep -q 'not found' <<< "$NEEDS"; then
               echo "::error::$f has unresolved dependencies"; exit 1
             fi
             # Anchored on the .so suffix so libc cannot accidentally admit
             # libcrypto, and the loader is matched by its absolute path too —
             # ldd prints it as /lib/ld-linux-aarch64.so.1.
-            BAD=$(env -i ldd "$f" | awk '{print $1}' | grep -vE \
+            BAD=$(awk '{print $1}' <<< "$NEEDS" | grep -vE \
               "^(linux-vdso\.so|${LOADER_RE}|libaeron_driver\.so|libaeron\.so|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libstdc\+\+\.so|libgcc_s\.so)" \
               || true)
             if [ -n "$BAD" ]; then
