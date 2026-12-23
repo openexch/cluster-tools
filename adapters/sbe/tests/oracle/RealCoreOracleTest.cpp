@@ -1,6 +1,6 @@
 // RealCoreOracleTest (the E3 foundation): the real BridgeDomain + BridgeCodec, reading
 // SimArchive sources built from an `story` journal through real follower, feed the REAL behaviour-3 core
-// (`serve`, assets b05b8e8 production code inside the pinned harness jar). The records of round r are appended to
+// (`serve`, the production code inside the pinned harness jar). The records of round r are appended to
 // the simulated archives only after `ROUND r` was applied (the ME journals an answer only after it saw the command),
 // so the log order equals the story's. Faults: cold restarts of the domain at random points (the one BRIDGE session
 // of the story reused: its second RegisterSession answers DUPLICATE), elections ("drop the uncommitted tail, deliver
@@ -10,7 +10,17 @@
 // Class 1 (clean): the final snapshotSha256 equals the story's clean hash; lastAppliedJournalSeq == N; no latch
 // (the `L` line of DUMP asserted); feedDuplicateCount == 0 (N = 1); invariantsHold; per sync ascending
 // offers. Class 2 (a hole on every source): GAP at e; DUMP(e - 1) equals the clean model prefix with `L true 1`;
-// after an operator refill the re-scan recovers, ADMIN OPEN, and the final hash equals the clean run's with `L false 0`.
+// after an operator refill the re-scan recovers with `L false 0`. The halt closed every market, so the core holds the
+// stops of each reopened market until its next trade: the snapshot carries that mark (MARKET_STATE stopsWait and
+// stopsWaitTradeId), the clean run's does not. So the end is judged in three steps, each a plain hash equality:
+//   1. the marks: the hole run equals a clean run in which exactly the markets expected to be marked were closed and
+//      opened right after record e (a market whose story has a tick after a later trade is expected to be unmarked);
+//   2. non-vacuity: with a mark expected, the hole run differs from the clean run;
+//   3. after one tick with a new trade in every market, in both runs, the hole run equals the clean run.
+// Holes that hold a stop past its own trigger tick are left out of class 2 by the story's contents (heldPastTrigger) and
+// counted: the core rightly does not send that stop, while the recorded ME journal still carries its fills. Class 4 is
+// one such hole: the stop keeps waiting, the fill of the order the core never sent is refused whole (SETTLE_REFUSED,
+// `L true 5`), and no balance, hold or order changes.
 // Class 3: an outcome with ledgerCapacity 0 (or a release entry with commandIdHigh 0) on every copy: the
 // core refuses it, the bridge rotates once per source and parks in CORE_REFUSED, the seq offered at most
 // stormFences x sources times.
@@ -21,10 +31,17 @@
 #include "SimArchive.h"
 
 #include "cluster_tools/adapters/sbe/BridgeCodec.h"
+#include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 #include "cluster_tools/archive/FollowPolicy.h"
 #include "cluster_tools/archive/FollowerLoop.h"
 #include "cluster_tools/archive/ResumeMemo.h"
 #include "cluster_tools/domain/bridge/BridgeDomain.h"
+
+#include "com_openexchange_core_infrastructure_generated/CreateOrder.h"
+#include "com_openexchange_core_infrastructure_generated/Deposit.h"
+#include "com_openexchange_core_infrastructure_generated/MarketTick.h"
+#include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
+#include "com_openexchange_core_infrastructure_generated/OrderEntryGate.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -47,7 +64,20 @@ using namespace std::chrono_literals;
 
 namespace {
 
-enum class Kind { CLEAN, HOLE, CORE_ONLY };
+namespace money = com::openexchange::core::infrastructure::generated;
+namespace journal_codec = cluster_tools::sbe_adapter::journal_codec;
+
+enum class Kind { CLEAN, HOLE, CORE_ONLY, HELD_STOP };
+
+// The harness core: its markets and the sessions of the story besides the bridge's.
+constexpr std::int32_t MARKETS = 5;
+constexpr std::int64_t ADMIN_SESSION = 801, TREASURY_SESSION = 804, FORWARDER_SESSION = 806;
+
+// A fault of this test's own story, switched on by the negative-control run like a rule of the domain.
+bool testFault(const char *name)
+{
+    return nullptr != std::getenv((std::string("CT_TEST_DISABLE_") + name).c_str());
+}
 
 std::int64_t rd64(const std::uint8_t *p)
 {
@@ -95,6 +125,15 @@ std::string run(const std::string &cmd)
     return WIFEXITED(rc) && WEXITSTATUS(rc) == 0 ? "" : "command failed: " + cmd;
 }
 
+// every line of a dump but the latch's: balances, holds, orders, the feed position
+std::vector<std::string> moneyLines(const ct_oracle::ServeClient::Dump &d)
+{
+    std::vector<std::string> out;
+    std::copy_if(d.lines.begin(), d.lines.end(), std::back_inserter(out),
+        [](const std::string &l) { return l.rfind("L ", 0) != 0; });
+    return out;
+}
+
 // the core port: frames are in flight (uncommitted) until the "cluster" commits them to serve in order
 struct OracleCore : CorePort
 {
@@ -115,6 +154,8 @@ struct OracleCore : CorePort
     int frames = 0, queries = 0, feedHalts = 0;
     std::int64_t lastHaltExpected = 0, lastHaltSeen = 0;
     std::uint8_t lastHaltReason = 0;
+    std::int64_t refusalSeq = 0; // HELD_STOP: the money state just before and after the frame that carries it
+    std::vector<std::string> beforeRefusal, afterRefusal;
 
     OracleCore(ct_oracle::ServeClient &s, std::int64_t sess, std::mt19937_64 &r) : serve(s), session(sess), rng(r) {}
 
@@ -170,9 +211,20 @@ struct OracleCore : CorePort
             else
             {
                 ++frames;
+                const std::vector<std::int64_t> seqs = seqsOf(f.data(), f.size());
+                const bool refusal = 0 != refusalSeq && beforeRefusal.empty() &&
+                    std::find(seqs.begin(), seqs.end(), refusalSeq) != seqs.end();
+                if (refusal)
+                {
+                    beforeRefusal = moneyLines(serve.dump());
+                }
                 for (auto &e : serve.frame(session, f.data(), f.size()))
                 {
                     egress.emplace_back(iteration, std::move(e));
+                }
+                if (refusal)
+                {
+                    afterRefusal = moneyLines(serve.dump());
                 }
             }
         }
@@ -284,39 +336,356 @@ struct Bridge
     }
 };
 
+struct StoryTick
+{
+    std::int32_t market = 0;
+    std::int64_t bid = 0, ask = 0;
+    std::size_t round = 0;
+};
+
+struct StoryTrade
+{
+    std::int32_t market = 0;
+    std::int64_t seq = 0, id = 0, takerOrder = 0, makerOrder = 0;
+    std::size_t round = 0;
+};
+
+// a stop order and the first tick after it that reaches its stop price
+struct StoryStop
+{
+    std::int32_t market = 0;
+    bool sell = false;
+    std::int64_t price = 0;
+    std::optional<std::size_t> triggerRound;
+};
+
 struct Story
 {
     std::vector<std::vector<ct_oracle::Bytes>> rounds; // the schema 4 records of each round's ME answer
+    std::vector<StoryTick> ticks;
+    std::vector<StoryTrade> trades;
+    std::vector<StoryStop> stops;
 };
+
+// the frames of one round's core block (FLOG: magic, u32 count, then u8 kind, i64 session, i64 time, u32 length, bytes)
+std::vector<ct_oracle::Bytes> readBlock(const std::string &path)
+{
+    using namespace ct_bridge_codec_test;
+    const Bytes b = readFile(path);
+    if (!magic(b, "FLOG"))
+    {
+        throw std::runtime_error("not a FLOG file: " + path);
+    }
+    std::vector<ct_oracle::Bytes> out;
+    std::size_t at = 8;
+    for (std::uint32_t i = 0, n = le32(b, 4); i < n; ++i)
+    {
+        const std::uint8_t kind = b.at(at);
+        const std::size_t length = le32(b, at + 17);
+        at += 21;
+        if (at + length > b.size())
+        {
+            throw std::runtime_error("FLOG entry truncated: " + path);
+        }
+        if (1 == kind)
+        {
+            out.emplace_back(b.begin() + static_cast<long>(at), b.begin() + static_cast<long>(at + length));
+        }
+        at += length;
+    }
+    if (at != b.size())
+    {
+        throw std::runtime_error("FLOG trailing bytes: " + path);
+    }
+    return out;
+}
+
+template <typename Message>
+bool decodeMoney(ct_oracle::Bytes &f, Message &m)
+{
+    money::MessageHeader h(reinterpret_cast<char *>(f.data()), f.size());
+    if (h.templateId() != Message::sbeTemplateId())
+    {
+        return false;
+    }
+    m.wrapForDecode(reinterpret_cast<char *>(f.data()), money::MessageHeader::encodedLength(), h.blockLength(), h.version(),
+        f.size());
+    return true;
+}
 
 Story readStory(const std::string &dir)
 {
     using namespace ct_bridge_codec_test;
     Story s;
     std::vector<ct_oracle::Bytes> cur;
+    std::int64_t seq = 0;
     for (const FjrEntry &e : decodeFjr(readFile(dir + "/journal.fjr")))
     {
         if (e.flush)
         {
             s.rounds.push_back(cur);
             cur.clear();
+            continue;
         }
-        else
+        ++seq;
+        cur.push_back(e.record);
+        journal_codec::TradeRecord t;
+        journal_codec::TradeParties p;
+        if (journal_codec::decodeTrade(e.record.data(), e.record.size(), t, &p))
         {
-            cur.push_back(e.record);
+            s.trades.push_back({ t.marketId, seq, t.tradeId, p.takerOmsOrderId, p.makerOmsOrderId, s.rounds.size() });
+        }
+    }
+    for (std::size_t r = 0; r < s.rounds.size(); ++r)
+    {
+        for (ct_oracle::Bytes &f : readBlock(dir + "/blocks/round-" + std::to_string(r) + ".flog"))
+        {
+            money::CreateOrder create;
+            money::MarketTick tick;
+            if (decodeMoney(f, create))
+            {
+                if (0 != create.trailingDelta())
+                {
+                    throw std::runtime_error("the story has a trailing stop: heldPastTrigger does not know its trigger tick");
+                }
+                if (0 != create.stopPrice())
+                {
+                    s.stops.push_back({ create.marketId(), 1 == create.sideRaw(), create.stopPrice(), std::nullopt });
+                }
+            }
+            else if (decodeMoney(f, tick))
+            {
+                s.ticks.push_back({ tick.marketId(), tick.bestBid(), tick.bestAsk(), r });
+                for (StoryStop &stop : s.stops)
+                {
+                    const bool reached = stop.sell ? tick.bestBid() > 0 && tick.bestBid() <= stop.price
+                                                   : tick.bestAsk() > 0 && tick.bestAsk() >= stop.price;
+                    if (stop.market == tick.marketId() && !stop.triggerRound && reached)
+                    {
+                        stop.triggerRound = r;
+                    }
+                }
+            }
         }
     }
     return s;
+}
+
+// A trade of the market after record e in a round before `round` (a round's core block precedes its ME answer).
+bool tradedBetween(const Story &s, std::int32_t market, std::int64_t e, std::size_t round)
+{
+    return std::any_of(s.trades.begin(), s.trades.end(),
+        [&](const StoryTrade &t) { return t.market == market && t.seq > e && t.round < round; });
+}
+
+// The hole at e closes the markets and the fill of e reopens them, in the ME answer of round r. A stop whose trigger tick
+// comes after that, with no trade of its market in between, is held through that tick: the core does not send it there,
+// and the recorded ME journal, which answers a core that did, no longer belongs to this run.
+bool heldPastTrigger(const Story &s, std::int64_t e, std::size_t r)
+{
+    return std::any_of(s.stops.begin(), s.stops.end(), [&](const StoryStop &stop) {
+        return stop.triggerRound && *stop.triggerRound > r && !tradedBetween(s, stop.market, e, *stop.triggerRound);
+    });
+}
+
+// The mark a market carries at the end of the story: the last trade id at the reopening, or nothing when a later tick
+// followed a later trade.
+std::vector<std::optional<std::int64_t>> expectedMarks(const Story &s, std::int64_t e, std::size_t r)
+{
+    std::vector<std::optional<std::int64_t>> out(static_cast<std::size_t>(MARKETS) + 1);
+    for (std::int32_t m = 1; m <= MARKETS; ++m)
+    {
+        if (std::any_of(s.ticks.begin(), s.ticks.end(),
+                [&](const StoryTick &t) { return t.market == m && t.round > r && tradedBetween(s, m, e, t.round); }))
+        {
+            continue;
+        }
+        std::int64_t last = 0;
+        for (const StoryTrade &t : s.trades)
+        {
+            last = t.market == m && t.seq <= e ? t.id : last;
+        }
+        out[static_cast<std::size_t>(m)] = last;
+    }
+    return out;
+}
+
+template <typename Message>
+ct_oracle::Bytes moneyFrame(Message &m)
+{
+    return ct_oracle::Bytes(m.buffer(), m.buffer() + money::MessageHeader::encodedLength() + m.encodedLength());
+}
+
+void sendGate(ct_oracle::ServeClient &serve, std::int64_t corr, std::int32_t market, bool open)
+{
+    char buf[256] = {};
+    money::OrderEntryGate g;
+    g.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(corr).marketId(market)
+        .state(open ? money::GateState::OPEN : money::GateState::SUSPENDED).reason(money::GateReason::ADMIN);
+    const ct_oracle::Bytes f = moneyFrame(g);
+    (void)serve.frame(ADMIN_SESSION, f.data(), f.size());
+}
+
+// A tick with a new trade and no quote (nothing can trigger on it) in the markets 1..last, above every version and trade
+// id of a story.
+void sendTradeTicks(ct_oracle::ServeClient &serve, std::int64_t meEpoch, std::int32_t last)
+{
+    for (std::int32_t m = 1; m <= last; ++m)
+    {
+        char buf[256] = {};
+        money::MarketTick t;
+        t.wrapAndApplyHeader(buf, 0, sizeof(buf)).marketId(m).bookVersion(1'000'000).bestBid(0).bestAsk(0)
+            .lastTradePrice(100'0000'0000LL).lastTradeId(1'000'000).meEpoch(meEpoch);
+        const ct_oracle::Bytes f = moneyFrame(t);
+        (void)serve.frame(FORWARDER_SESSION, f.data(), f.size());
+    }
+}
+
+void sendDeposit(ct_oracle::ServeClient &serve, std::int64_t amount)
+{
+    char buf[256] = {};
+    money::Deposit d;
+    d.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(0xDE1).userId(1).assetId(0).amount(amount).requestIdHigh(0xDE1)
+        .requestIdLow(1);
+    const ct_oracle::Bytes f = moneyFrame(d);
+    (void)serve.frame(TREASURY_SESSION, f.data(), f.size());
+}
+
+std::string snapshotSha(ct_oracle::ServeClient &serve)
+{
+    return ct_oracle::jsonField(serve.finish(), "snapshotSha256");
+}
+
+// The story without a hole, record by record. With `reopen`, right after record e the markets it names are closed and
+// opened again; the last applied trade id at that point is returned.
+std::int64_t runWithoutHole(ct_oracle::ServeClient &serve, const Story &story, const std::string &dir, std::int64_t e,
+    const std::vector<std::int32_t> &reopen)
+{
+    const ct_oracle::Ready ready = serve.boot(dir);
+    std::int64_t seq = 0, lastTradeId = 0;
+    for (std::size_t r = 0; r < story.rounds.size(); ++r)
+    {
+        (void)serve.round(static_cast<std::uint32_t>(r));
+        for (const ct_oracle::Bytes &rec : story.rounds[r])
+        {
+            for (const ct_oracle::Bytes &f : ct_bridge_codec_test::translate({ { false, rec } }))
+            {
+                (void)serve.frame(ready.bridgeSession, f.data(), f.size());
+            }
+            if (++seq == e)
+            {
+                lastTradeId = std::stoll(ct_oracle::jsonField(serve.finish(), "lastAppliedTradeId"));
+                for (const std::int32_t m : reopen)
+                {
+                    sendGate(serve, 0x6A7E00 + 2 * m, m, false);
+                    sendGate(serve, 0x6A7E01 + 2 * m, m, true);
+                }
+            }
+        }
+    }
+    return lastTradeId;
+}
+
+// The dump hash of a core that applied every round's commands up to round r and the records before e: the state at a GAP
+// at e. DUMP's own prefix leaves out the commands of round r when e is the round's first record.
+std::string cleanPrefixSha(const Story &story, const std::string &dir, std::int64_t e, std::size_t r)
+{
+    ct_oracle::ServeClient serve(CT_JAVA, CT_FEED_HARNESS_JAR, dir + ".prefix.log");
+    const ct_oracle::Ready ready = serve.boot(dir);
+    std::int64_t seq = 0;
+    for (std::size_t i = 0; i <= r; ++i)
+    {
+        (void)serve.round(static_cast<std::uint32_t>(i));
+        for (const ct_oracle::Bytes &rec : story.rounds[i])
+        {
+            if (++seq >= e)
+            {
+                break;
+            }
+            for (const ct_oracle::Bytes &f : ct_bridge_codec_test::translate({ { false, rec } }))
+            {
+                (void)serve.frame(ready.bridgeSession, f.data(), f.size());
+            }
+        }
+    }
+    return serve.dump().liveSha;
+}
+
+// The end of a healed hole run (class 2, the three steps of the header comment); empty when it holds.
+std::string judgeReopened(ct_oracle::ServeClient &hole, const Story &story, const ct_oracle::Ready &ready,
+    const std::string &dir, std::int64_t e, std::size_t r)
+{
+    const std::string java = CT_JAVA, jar = CT_FEED_HARNESS_JAR;
+    const std::vector<std::optional<std::int64_t>> marks = expectedMarks(story, e, r);
+    std::vector<std::int32_t> marked;
+    std::string names;
+    std::int64_t lastTrade = 0;
+    for (const StoryTrade &t : story.trades)
+    {
+        lastTrade = t.seq <= e ? t.id : lastTrade;
+    }
+    for (std::int32_t m = 1; m <= MARKETS; ++m)
+    {
+        const auto &mark = marks[static_cast<std::size_t>(m)];
+        names += " " + std::to_string(m) + (mark ? ":waits after trade " + std::to_string(*mark) : ":none");
+        if (mark)
+        {
+            marked.push_back(m);
+        }
+    }
+    const std::string end = snapshotSha(hole);
+    ct_oracle::ServeClient reopened(java, jar, dir + ".reopened.log");
+    const std::int64_t atReopening = runWithoutHole(reopened, story, dir, e, marked);
+    if (atReopening != lastTrade)
+    {
+        return "the last trade id at the reopening is " + std::to_string(atReopening) + ", the story's is " +
+            std::to_string(lastTrade);
+    }
+    if (snapshotSha(reopened) != end)
+    {
+        return "snapshotSha256 " + end + " is not the clean run's with the expected marks (" + names + " )";
+    }
+    ct_oracle::ServeClient clean(java, jar, dir + ".clean.log");
+    (void)runWithoutHole(clean, story, dir, 0, {});
+    if (snapshotSha(clean) != ready.cleanSha)
+    {
+        return "the run without a hole does not end in the clean hash";
+    }
+    if (!marked.empty() && end == ready.cleanSha)
+    {
+        return "the reopened markets carry no mark, expected" + names;
+    }
+    if (testFault("ORACLE_EQUAL_BALANCES"))
+    {
+        sendDeposit(clean, 1'000);
+        sendDeposit(hole, 1'001);
+    }
+    sendTradeTicks(clean, ready.genesisId, MARKETS);
+    sendTradeTicks(hole, ready.genesisId, testFault("ORACLE_LAST_MARKET_TICK") ? MARKETS - 1 : MARKETS);
+    const std::string holeSha = snapshotSha(hole), cleanSha = snapshotSha(clean);
+    std::printf("  marks at the end:%s; after a trade in every market %s\n", names.c_str(),
+        holeSha == cleanSha ? "== clean" : "!= clean");
+    if (holeSha != cleanSha)
+    {
+        return "after a trade in every market snapshotSha256 " + holeSha + " differs from the clean run's " + cleanSha;
+    }
+    if (ct_oracle::jsonField(hole.finish(), "invariantsHold") != "true")
+    {
+        return "invariantsHold is false after the trade ticks";
+    }
+    return "";
 }
 
 struct Outcome
 {
     std::string failure;
     int restarts = 0, elections = 0, holes = 0, rejournals = 0;
+    int candidates = 0, heldOut = 0; // HOLE: the records a hole may be at, and those heldPastTrigger leaves out
     int lostFrames = 0; // FRAME entries an election dropped uncommitted (FENCE_OFF needs at least one)
 };
 
-Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
+// `at`: the record of the hole of HELD_STOP
+Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::int64_t at = 0)
 {
     namespace fs = std::filesystem;
     Outcome out;
@@ -327,6 +696,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
     // a failure the real core's state shows (the oracle's verdict), named first; the bridge-side ascending-offer
     // check is reported only when the core state is clean
     auto coreFail = [&](const std::string &why) { return fail("CORE STATE: " + why); };
+    const bool holed = Kind::HOLE == kind || Kind::HELD_STOP == kind;
     std::mt19937_64 rng(seed);
     const std::string dir = work + "/story-" + std::to_string(seed);
     fs::remove_all(dir);
@@ -360,12 +730,22 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
             {
                 ++seq;
                 const std::uint16_t t = static_cast<std::uint16_t>(rec[2] | (rec[3] << 8));
-                const bool fits = Kind::HOLE == kind ? (seq > 2 && r >= 2 && r + 2 < story.rounds.size() &&
+                const bool fits = holed ? (seq > 2 && r >= 2 && r + 2 < story.rounds.size() &&
                                                            rec != story.rounds[r].back())
                     : Kind::CORE_ONLY == kind ? (r >= 2 && (TEMPLATE_OUTCOME == t ||
                                                                (TEMPLATE_RELEASE == t && rec.size() > RELEASE_MIN_FRAME)))
                                               : false;
-                if (fits)
+                if (!fits)
+                {
+                    continue;
+                }
+                const bool held = holed && heldPastTrigger(story, seq, r);
+                if (Kind::HOLE == kind)
+                {
+                    ++out.candidates;
+                    out.heldOut += held ? 1 : 0;
+                }
+                if (Kind::CORE_ONLY == kind || (Kind::HOLE == kind && !held) || (Kind::HELD_STOP == kind && held && seq == at))
                 {
                     candidates.emplace_back(seq, r);
                 }
@@ -398,6 +778,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
     bridge->start(now);
     std::int64_t appended = 0;
     std::vector<ct_oracle::Bytes> journal; // every record appended so far (the operator refill)
+    std::int64_t heldStop = 0; // HELD_STOP: the waiting stop's order id
     bool sawGap = false, gapChecked = false, adminOpened = false;
     int sessionUpAt = -1;
     std::size_t nextRound = 0;
@@ -468,7 +849,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
         if (nextRound < story.rounds.size())
         {
             const bool barrier = 0 == nextRound || v.cursor >= ready.barriers[nextRound - 1];
-            if (barrier && (Kind::HOLE != kind || !sawGap || adminOpened || nextRound <= targetRound))
+            if (barrier && (!holed || !sawGap || adminOpened || nextRound <= targetRound))
             {
                 core.commit();
                 core.deliver(now, true);
@@ -491,7 +872,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
                     journal.push_back(rec);
                     for (std::size_t s = 0; s < sources; ++s)
                     {
-                        if ((Kind::HOLE == kind && appended == target) || appended == holeOn[s])
+                        if ((holed && appended == target) || appended == holeOn[s])
                         {
                             continue; // a hole on this source (every source for class 2)
                         }
@@ -521,7 +902,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
             }
         }
         // class 2: the GAP halt, its DUMP against the clean prefix, the operator refill, the recovery, ADMIN OPEN
-        if (Kind::HOLE == kind)
+        if (holed)
         {
             if (!sawGap && v.halt == BridgeHalt::GAP && v.state == State::HALTED)
             {
@@ -534,15 +915,43 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
                         std::to_string(bridge->domain->halt().e) + " reason " + std::to_string(core.lastHaltReason));
                 }
                 const ct_oracle::ServeClient::Dump d = serve.dump(target - 1);
-                if (d.liveSha != d.modelSha)
+                const bool firstOfRound = target - 1 == ready.barriers[targetRound - 1];
+                if (d.liveSha != (firstOfRound ? cleanPrefixSha(story, dir, target, targetRound) : d.modelSha))
                 {
-                    return fail("the money state at the GAP differs from the clean prefix up to e - 1");
+                    return fail("the money state at the GAP at " + std::to_string(target) +
+                        " differs from the clean prefix up to e - 1");
                 }
                 if (d.latchLine() != "L true 1")
                 {
                     return fail("the latch line at the GAP is '" + d.latchLine() + "', expected 'L true 1'");
                 }
                 gapChecked = true;
+                if (Kind::HELD_STOP == kind)
+                {
+                    // the one order PENDING_TRIGGER (7), and the first fill the journal carries for it
+                    for (const std::string &l : d.lines)
+                    {
+                        std::istringstream in(l);
+                        std::string type;
+                        std::int64_t order = 0, user = 0, market = 0, status = 0;
+                        if (in >> type >> order >> user >> market >> status && "O" == type && 7 == status)
+                        {
+                            heldStop = 0 == heldStop ? order : -1;
+                        }
+                    }
+                    const auto fill = std::find_if(story.trades.begin(), story.trades.end(),
+                        [&](const StoryTrade &t) { return t.takerOrder == heldStop || t.makerOrder == heldStop; });
+                    if (heldStop <= 0 || fill == story.trades.end())
+                    {
+                        return fail("the story has no single waiting stop with a fill in the journal");
+                    }
+                    if (std::any_of(story.trades.begin(), story.trades.end(),
+                            [&](const StoryTrade &t) { return t.seq == fill->seq - 1; }))
+                    {
+                        return fail("the fill shares its frame with an earlier trade: the frame would move money");
+                    }
+                    core.refusalSeq = fill->seq;
+                }
                 // the operator refills source 0's archive with the complete journal (a new recording)
                 archives[0]->recordings.clear();
                 active[0] = &archives[0]->record();
@@ -559,7 +968,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
                 adminOpened = true;
             }
         }
-        if (Kind::CORE_ONLY == kind && v.halt == BridgeHalt::CORE_REFUSED)
+        if ((Kind::CORE_ONLY == kind || Kind::HELD_STOP == kind) && v.halt == BridgeHalt::CORE_REFUSED)
         {
             break;
         }
@@ -603,16 +1012,56 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
         }
         return out;
     }
-    if (Kind::HOLE == kind && !gapChecked)
+    if (holed && !gapChecked)
     {
         return coreFail("no GAP halt at the hole " + std::to_string(target));
+    }
+    if (Kind::HELD_STOP == kind)
+    {
+        if (v.halt != BridgeHalt::CORE_REFUSED)
+        {
+            return coreFail(std::string("expected CORE_REFUSED at the fill of the held stop, halt ") + bridgeHaltName(v.halt));
+        }
+        if (ct_oracle::jsonField(result, "lastAppliedJournalSeq") != std::to_string(core.refusalSeq - 1) ||
+            dump.latchLine() != "L true 5")
+        {
+            return coreFail("cursor " + ct_oracle::jsonField(result, "lastAppliedJournalSeq") + " latch '" + dump.latchLine() +
+                "', expected " + std::to_string(core.refusalSeq - 1) + " and 'L true 5' (SETTLE_REFUSED)");
+        }
+        if (core.beforeRefusal.empty() || core.beforeRefusal != core.afterRefusal || core.afterRefusal != moneyLines(dump))
+        {
+            return coreFail("the refused fill changed a balance, a hold, an order or the feed position");
+        }
+        const std::string order = "O " + std::to_string(heldStop) + " ", hold = "H " + std::to_string(heldStop) + " ";
+        std::string orderLine, holdLine;
+        for (const std::string &l : dump.lines)
+        {
+            orderLine = l.rfind(order, 0) == 0 ? l : orderLine;
+            holdLine = l.rfind(hold, 0) == 0 ? l : holdLine;
+        }
+        std::istringstream in(orderLine);
+        std::string type;
+        std::int64_t id = 0, user = 0, market = 0, status = 0, price = 0, quantity = 0, filled = 0;
+        in >> type >> id >> user >> market >> status >> price >> quantity >> filled;
+        if (!in || 7 != status || 0 != filled || holdLine.empty() || holdLine.substr(holdLine.rfind(' ') + 1) == "0")
+        {
+            return coreFail("the stop no longer waits with its hold: '" + orderLine + "' '" + holdLine + "'");
+        }
+        if (ct_oracle::jsonField(result, "invariantsHold") != "true")
+        {
+            return coreFail("invariantsHold is " + ct_oracle::jsonField(result, "invariantsHold"));
+        }
+        std::printf("  held stop %s, its fill %lld refused: '%s' '%s'\n", std::to_string(heldStop).c_str(),
+            (long long)core.refusalSeq, orderLine.c_str(), holdLine.c_str());
+        fs::remove_all(dir);
+        return out;
     }
     if (ct_oracle::jsonField(result, "lastAppliedJournalSeq") != std::to_string(ready.n))
     {
         return coreFail("lastAppliedJournalSeq " + ct_oracle::jsonField(result, "lastAppliedJournalSeq") + " of " + std::to_string(ready.n) +
             " (halt " + bridgeHaltName(v.halt) + ", state " + stateName(v.state) + ", last " + std::to_string(v.last) + ")");
     }
-    if (ct_oracle::jsonField(result, "snapshotSha256") != ready.cleanSha)
+    if (Kind::CLEAN == kind && ct_oracle::jsonField(result, "snapshotSha256") != ready.cleanSha)
     {
         return coreFail("snapshotSha256 " + ct_oracle::jsonField(result, "snapshotSha256") + " differs from the clean run's " + ready.cleanSha);
     }
@@ -631,6 +1080,13 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work)
     if (!core.failure.empty())
     {
         return fail(core.failure);
+    }
+    if (Kind::HOLE == kind)
+    {
+        if (const std::string e = judgeReopened(serve, story, ready, dir, target, targetRound); !e.empty())
+        {
+            return coreFail(e);
+        }
     }
     fs::remove_all(dir);
     return out;
@@ -686,19 +1142,30 @@ TEST_CASE("RealCoreOracleTest.theRealCoreEndsInTheCleanStateAcrossRestartsElecti
 TEST_CASE("RealCoreOracleTest.aHoleOnEverySourceHaltsGapAtTheCleanPrefixAndRecoversAfterTheFill")
 {
     const int n = std::max(1, runs("CT_ORACLE_RUNS", 10) / 3);
-    int failures = 0;
+    int failures = 0, candidates = 0, heldOut = 0;
     std::string first;
     for (int i = 0; i < n; ++i)
     {
         const Outcome o = scenario(base() + 1000 + static_cast<std::uint64_t>(i), Kind::HOLE, workDir());
+        candidates += o.candidates;
+        heldOut += o.heldOut;
         if (!o.failure.empty() && failures++ == 0)
         {
             first = o.failure;
         }
     }
-    MESSAGE("E3 oracle (hole on every source): " << n << " stories");
+    MESSAGE("E3 oracle (hole on every source): " << n << " stories, " << candidates << " records a hole may be at, left out "
+            << heldOut << " (a stop held past its trigger tick)");
     INFO(first);
     CHECK(failures == 0);
+}
+
+TEST_CASE("RealCoreOracleTest.aStopHeldPastItsTriggerTickKeepsWaitingAndItsJournaledFillIsRefusedWhole")
+{
+    // story 45062: the hole at 48 (round 4) follows the round's only trade; the stop's trigger tick opens round 5
+    const Outcome o = scenario(45062, Kind::HELD_STOP, workDir(), 48);
+    INFO(o.failure);
+    CHECK(o.failure.empty());
 }
 
 TEST_CASE("RealCoreOracleTest.aCoreOnlyRangeRecordEndsInCoreRefusedWithoutAReofferLoop")

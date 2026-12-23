@@ -155,7 +155,8 @@ if(BUILD_TESTING)
 
         # 13.17 E3 foundation: the real BridgeDomain + BridgeCodec over SimArchive sources feed the real core (`serve`)
         add_executable(ct_bridge_oracle_tests tests/TestMain.cpp tests/oracle/RealCoreOracleTest.cpp)
-        target_link_libraries(ct_bridge_oracle_tests PRIVATE ct_bridge_codec_seamed ct_bridge_domain_seamed ct_sbe_codecs)
+        target_link_libraries(ct_bridge_oracle_tests PRIVATE ct_bridge_codec_seamed ct_bridge_domain_seamed ct_journal_codec
+            ct_sbe_codecs)
         target_include_directories(ct_bridge_oracle_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle"
             "${PROJECT_SOURCE_DIR}/archive/tests")
