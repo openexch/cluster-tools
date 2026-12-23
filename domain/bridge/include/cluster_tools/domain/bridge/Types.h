@@ -81,8 +81,6 @@ struct AdminAck
 inline constexpr std::uint8_t ADMIN_ACCEPTED = 0;
 inline constexpr std::uint8_t ADMIN_DUPLICATE = 1;
 inline constexpr std::uint8_t ADMIN_REJECTED = 2;
-// CoreRejectReason CORE_BEHIND: the reason of a REJECTED AdminAck while the core knows it is behind its own past.
-inline constexpr std::uint8_t REASON_CORE_BEHIND = 45;
 
 enum class FenceTrigger : std::uint8_t
 {

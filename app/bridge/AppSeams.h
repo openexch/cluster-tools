@@ -42,7 +42,7 @@ enum class Rule : unsigned
     READY_IGNORES_SYNC_CURSOR,  // A confirm fence's sync cursor move is not progress (a lane-ahead lane 503)
     TAP_SWALLOWS,               // the observer tap counts a fault but does not forward it
     RESEND_NEW_CORRELATION,     // the app re-registers (new correlation id) when an ack is late
-    DUPLICATE_IDENTITY_EXITS,   // A REJECTED DUPLICATE_IDENTITY (44) exits 78 at once (no bounded retry)
+    DUPLICATE_IDENTITY_EXITS,   // A REJECTED DUPLICATE_IDENTITY exits 78 at once (no bounded retry)
     DUPLICATE_BUDGET_WALL_CLOCK, // The 44 budget counts wall time (also disconnected), no new-session retry
     INFERRED_READS_LAST_ACK,    // The refusal kind is read from the cumulative acksRejected > 0
     DUP_EPISODE_NEVER_RESET,    // A registration does not end the DUPLICATE_IDENTITY episode

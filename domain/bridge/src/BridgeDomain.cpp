@@ -1307,8 +1307,7 @@ void BridgeDomain::enterCoreRefused(std::int64_t refusedSeq) noexcept
     publish();
 }
 
-// The core says it lost a part of its own log (FeedPositionReport haltReason CORE_BEHIND, or the reason of a refused
-// FeedHalt). Its cursor is not the one this bridge streamed to, so nothing may be offered: no entry, no FeedHalt, no
+// The core says it lost a part of its own log (FeedPositionReport haltReason CORE_BEHIND). Its cursor is not the one this bridge streamed to, so nothing may be offered: no entry, no FeedHalt, no
 // re-scan. The bridge stays up and halted and re-reads the core's state at the halted interval; only a report with
 // another state ends the hold (onReport).
 void BridgeDomain::holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexcept
@@ -2224,14 +2223,6 @@ void BridgeDomain::onAdminAck(const AdminAck &ack, TimePoint now) noexcept
     {
         // Any other reason is a bridge bug (9.2 makes every frame valid): the core did NOT latch, GLOBAL may be open
         BridgeMetrics::add(m_metrics.feedHaltRejected);
-        if (REASON_CORE_BEHIND == ack.reason && !disabled(Rule::CORE_BEHIND_HOLD_OFF))
-        {
-            // the core is closed by its own latch: a second FeedHalt or an exit would change nothing. An outstanding
-            // sync stays outstanding, and the next report decides
-            holdCoreBehind(m_C, m_E);
-            publish();
-            return;
-        }
         if (m_halt.fallback || disabled(Rule::REJECT_EXIT_AT_ONCE))
         {
             m_fatal = Fatal::FEEDHALT_REJECTED;

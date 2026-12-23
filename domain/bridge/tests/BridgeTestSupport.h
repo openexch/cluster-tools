@@ -539,12 +539,7 @@ struct StubCore : CorePort
                 case HaltReason::SETTLE_REFUSED: invalid = false; break;
                 default: invalid = true; break;
             }
-            if (!invalid && static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
-            {
-                e.ack.resultRaw = ADMIN_REJECTED;
-                e.ack.reason = REASON_CORE_BEHIND;
-            }
-            else if (invalid || rejectFeedHalts > 0)
+            if (invalid || rejectFeedHalts > 0)
             {
                 if (!invalid)
                 {
@@ -557,7 +552,7 @@ struct StubCore : CorePort
                 const bool stale = HaltReason::GAP == f.reason ? cursor >= f.seen - 1
                     : HaltReason::EPOCH_MISMATCH == f.reason ? (bound == 0 || f.meEpochSeen == bound)
                     : cursor >= f.expected;
-                const bool writes = 0 == latch || exitClass(static_cast<std::uint8_t>(f.reason)) > exitClass(latch);
+                const bool writes = 0 == latch || (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) != latch && exitClass(static_cast<std::uint8_t>(f.reason)) > exitClass(latch));
                 if (stale || latch == static_cast<std::uint8_t>(f.reason) || !writes ||
                     HaltReason::SOURCE_UNBOUND == f.reason || HaltReason::SETTLE_REFUSED == f.reason)
                 {

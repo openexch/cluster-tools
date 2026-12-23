@@ -25,8 +25,8 @@ inline constexpr std::uint8_t ADMIN_REJECTED = 2;
 inline constexpr std::uint8_t ADMIN_ADOPTED = 3;
 inline constexpr std::uint8_t ADMIN_STALE = 4;
 std::string adminResultName(std::uint8_t result);
-// CoreRejectReason names the AdminAck.reason uses (e.g. 41 ME_LANE_INACTIVE, 44 START_CHECK, 45 CORE_BEHIND). Both name a
-// code this build does not know "unknown N".
+// CoreRejectReason names the AdminAck.reason uses (e.g. ME_LANE_INACTIVE, START_CHECK, CORE_BEHIND). Both name a code
+// this build does not know "unknown N".
 std::string coreReasonName(std::uint8_t reason);
 // RejectReason, the reason of a DepositReject; "unknown N" as above.
 std::string depositReasonName(std::uint8_t reason);

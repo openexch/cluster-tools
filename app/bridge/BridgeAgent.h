@@ -1164,8 +1164,9 @@ private:
             if (m_registrar.retryAfterRejection())
             {
                 m_counters.duplicateIdentityRetries++;
-                log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44) in an earlier session or "
+                log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) in an earlier session or "
                     "term: retry %llu now in session epoch %lld term %lld, %.1f s of the %.1f s connected budget used",
+                    static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
                     static_cast<unsigned long long>(m_counters.duplicateIdentityRetries), static_cast<long long>(epoch),
                     static_cast<long long>(term), static_cast<double>(m_dupHeldNs) / 1e9, static_cast<double>(budgetNs) / 1e9);
             }
@@ -1175,9 +1176,10 @@ private:
         if (heldNs >= budgetNs)
         {
             stop(EXIT_CONFIG, "F8_DUPLICATE_IDENTITY",
-                "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44) for %.1f s connected (>= the %.0f s bound: 2 x the "
+                "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) for %.1f s connected (>= the %.0f s bound: 2 x the "
                 "core session timeout plus an election): another live process holds identity %lld (a duplicate "
                 "BRIDGE_INSTANCE_ID)",
+                static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
                 static_cast<double>(heldNs) / 1e9, static_cast<double>(budgetNs) / 1e9,
                 static_cast<long long>(m_settings.identity));
             return;
@@ -1185,9 +1187,10 @@ private:
         if (m_dupNextNs < 0)
         {
             m_dupNextNs = m_nowNs + m_dupBackoffNs;
-            log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44): identity %lld is held by "
+            log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u): identity %lld is held by "
                 "another live session (the previous process before its core session timeout?); retry %llu in %lld ms, "
-                "%.1f s of the %.1f s connected budget left", static_cast<long long>(m_settings.identity),
+                "%.1f s of the %.1f s connected budget left", static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
+                static_cast<long long>(m_settings.identity),
                 static_cast<unsigned long long>(m_counters.duplicateIdentityRetries + 1),
                 static_cast<long long>(m_dupBackoffNs / 1'000'000), static_cast<double>(budgetNs - heldNs) / 1e9,
                 static_cast<double>(budgetNs) / 1e9);

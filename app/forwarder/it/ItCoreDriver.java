@@ -166,7 +166,7 @@ public final class ItCoreDriver {
 
         /**
          * Waits for an AdminAck naming refTemplateId and correlationId; returns its result code and its reason (
-         * C6: a refused OPEN names why, e.g. 40 FEED_HALTED, 41 ME_LANE_INACTIVE, 45 HALT_HOLDER_PENDING).
+         * C6: a refused OPEN names why, e.g. FEED_HALTED, ME_LANE_INACTIVE, HALT_HOLDER_PENDING).
          */
         Ack awaitAck(final int refTemplateId, final long correlationId) {
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
@@ -520,8 +520,7 @@ public final class ItCoreDriver {
     }
 
     /**
-     * An AdminAck reason by name. The domain vocabulary first (it carries the AdminAck-only codes,
-     * 44 DUPLICATE_IDENTITY and, from the core jar on, 45 HALT_HOLDER_PENDING), then the money-schema enum,
+     * An AdminAck reason by name. The domain vocabulary first (the core's own names), then the money-schema enum,
      * else UNKNOWN_<raw>.
      */
     static String adminReasonName(final int raw) {

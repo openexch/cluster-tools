@@ -1041,27 +1041,26 @@ TEST_CASE("HaltMachineTest.coreBehindReplacesAHaltOfTheBridge")
     CHECK(d.feedHaltOffers() == 1);
 }
 
-TEST_CASE("HaltMachineTest.feedHaltRefusedCoreBehindHoldsInsteadOfExiting")
+TEST_CASE("HaltMachineTest.feedHaltOnACoreBehindFeedIsAcknowledgedAndTheReportHolds")
 {
-    // the core became CORE_BEHIND after this bridge's last report: its FeedHalt is REJECTED with that reason
-    Direct d;
-    bindAt(d, 10);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 12) == SinkAction::ABORT);
-    REQUIRE(d.pumpOne()); // the confirming report: HALTING, FeedHalt GAP offered
-    REQUIRE(d.core.egress.size() == 1);
-    d.core.egress.front().ack.resultRaw = ADMIN_REJECTED;
-    d.core.egress.front().ack.reason = REASON_CORE_BEHIND;
-    d.core.latch = CORE_BEHIND_RAW;
-    d.pump();
-    CHECK(d.domain->view().halt == BridgeHalt::CORE_BEHIND);
-    if (Fatal::NONE != d.domain->fatal() || 1 != d.feedHaltOffers())
+    // the core became CORE_BEHIND after this bridge's last report: its FeedHalt is judged as ever, the next report holds
+    for (const std::uint8_t result : { ADMIN_ACCEPTED, ADMIN_DUPLICATE })
     {
-        FAIL_CHECK("a FeedHalt refused with CORE_BEHIND was offered again or ended the process");
+        CAPTURE(static_cast<int>(result));
+        Direct d;
+        bindAt(d, 10);
+        REQUIRE(d.rec(TEMPLATE_TRADE, 12) == SinkAction::ABORT);
+        REQUIRE(d.pumpOne()); // the confirming report: HALTING, FeedHalt GAP offered
+        REQUIRE(d.core.egress.size() == 1);
+        d.core.egress.front().ack.resultRaw = result;
+        d.core.latch = CORE_BEHIND_RAW;
+        d.pump();
+        CHECK(d.domain->fatal() == Fatal::NONE);
+        runFor(d, 60'000ms);
+        checkHeld(d, 10);
+        CHECK(d.feedHaltOffers() == 1);
+        CHECK(BridgeMetrics::get(d.metrics.feedHaltRejected) == 0);
     }
-    CHECK(BridgeMetrics::get(d.metrics.feedHaltRejected) == 1);
-    runFor(d, 60'000ms);
-    checkHeld(d, 10);
-    CHECK(d.feedHaltOffers() == 1);
 }
 
 // ------------------------------------------------------------------ a foreign journal head

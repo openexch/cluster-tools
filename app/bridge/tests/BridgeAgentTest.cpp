@@ -364,7 +364,7 @@ TEST_CASE("BridgeAgentTest.registrarRejectedExits78")
 TEST_CASE("BridgeAgentTest.duplicateIdentityRetriesUntilTheOldSessionTimesOut")
 {
     // A restart right after a kill -9 meets the dead session of its identity, still registered at the core
-    // until the core session timeout: REJECTED DUPLICATE_IDENTITY (44) is retried, the bridge registers once it is gone
+    // until the core session timeout: REJECTED DUPLICATE_IDENTITY is retried, the bridge registers once it is gone
     AppRig r(1);
     r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
     r.duplicateUntilNs = r.t.now + 25 * SECOND; // the dead session times out 25 s later (an election restarted its clock)
@@ -399,7 +399,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityPastTheBoundExits78")
 
 TEST_CASE("BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage")
 {
-    // The 60 s bound counts CONNECTED time only. 5 s of REJECTED 44, then the core closes the session and
+    // The 60 s bound counts CONNECTED time only. 5 s of refusals, then the core closes the session and
     // answers no connect for 70 s (a core restart); the restarted core still holds the dead session for 10 s more (its
     // session-timeout clock restarted). The registrar keeps its REJECTED across the outage: the new session must retry
     // at once, not judge the stale refusal against 75 s of wall clock.
@@ -433,7 +433,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage")
 
 TEST_CASE("BridgeAgentTest.duplicateIdentityAfterAnOutageStillExits78")
 {
-    // The other side: a genuine duplicate is not hidden by an outage. 30 s of REJECTED 44, 70 s without a
+    // The other side: a genuine duplicate is not hidden by an outage. 30 s of refusals, 70 s without a
     // session, then the identity is still held: exit 78 after 30 s more CONNECTED time, not before, and only after a
     // REJECTED ack of the new session
     AppRig r(1);
@@ -467,7 +467,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityAfterAnOutageStillExits78")
 TEST_CASE("BridgeAgentTest.inferredRefusalDuringDuplicateIdentityExits75")
 {
     // Inside a DUPLICATE_IDENTITY episode the core goes silent and closes three sessions with the retry
-    // pending: the refusal is now INFERRED (F8B, 75), not the earlier ack's 44 (which would retry, then exit 78)
+    // pending: the refusal is now INFERRED (F8B, 75), not the earlier ack's reason (which would retry, then exit 78)
     AppRig r(1);
     r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
     r.duplicateUntilNs = r.t.now + 3600 * SECOND;

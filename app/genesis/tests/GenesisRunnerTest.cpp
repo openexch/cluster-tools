@@ -762,8 +762,9 @@ TEST_CASE("open_gate: a refused OPEN keeps the core's reason")
 TEST_CASE("open_gate: an OPEN refused by the start check is named and is never read as OPEN")
 {
     gn::seams::resetForTest();
-    const std::pair<std::uint8_t, const char *> cases[] = { { 44, "START_CHECK" }, { 45, "CORE_BEHIND" }, { 46, "MATCH_BEHIND" },
-        { 47, "unknown 47" } };
+    using Reason = fk::money::CoreRejectReason;
+    const std::pair<std::uint8_t, const char *> cases[] = { { Reason::START_CHECK, "START_CHECK" },
+        { Reason::CORE_BEHIND, "CORE_BEHIND" }, { Reason::MATCH_BEHIND, "MATCH_BEHIND" }, { 200, "unknown 200" } };
     for (const auto &[reason, name] : cases)
     {
         CAPTURE(name);
