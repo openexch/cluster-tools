@@ -24,7 +24,7 @@ struct HaltRecord
 {
     bool active = false;
     BridgeHalt halt = BridgeHalt::NONE;
-    std::int64_t e = 0;          // the halted e (CORE_REFUSED: the refused seq C_storm + 1)
+    std::int64_t e = 0;          // the halted e (CORE_REFUSED: the refused seq C_storm + 1; CORE_BEHIND: the core's cursor + 1)
     std::int64_t seen = 0;       // GAP: min seen; EPOCH_MISMATCH: the foreign record's seq
     std::int64_t foreignEpoch = 0;
     std::int64_t syncEpoch = 0;  // the halted sync's epoch (the resumption rule compares the new report's)
@@ -41,7 +41,11 @@ struct HaltRecord
     bool foreignHead = false;
     int foreignSchema = -1; // the schemaId of the refused head frame (-1: not readable)
 
-    bool sendsFeedHalt() const noexcept { return active && BridgeHalt::CORE_REFUSED != halt; }
+    // CORE_REFUSED and CORE_BEHIND are the core's own latches: a bridge neither repeats nor clears them
+    bool sendsFeedHalt() const noexcept
+    {
+        return active && BridgeHalt::CORE_REFUSED != halt && BridgeHalt::CORE_BEHIND != halt;
+    }
 };
 
 // The 9.2 table: the FeedHalt for a halt reason at `e`.

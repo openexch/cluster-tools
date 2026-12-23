@@ -159,7 +159,49 @@ public final class GoldenMoney {
                 .atUs(1_700_000_000_777_000L)
                 .logPosition(0x4142434445464748L);
         admission.gateReasons().clear().bridgeHalt(true).meCapacity(true);
+        admission.haltedBy(com.openexchange.core.infrastructure.generated.HaltedBy.NONE);
         print("JAVA_ADMISSION_STATE_V7", buf, header.encodedLength() + admission.encodedLength());
+
+        // the three reasons of a start check, on a market an operator halted
+        final var halted = new com.openexchange.core.infrastructure.generated.AdmissionStateEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .marketId(3)
+                .gateState(com.openexchange.core.infrastructure.generated.GateState.SUSPENDED)
+                .gateReason(com.openexchange.core.infrastructure.generated.GateReason.START_CHECK)
+                .circuitBreaker(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
+                .atUs(1_700_000_000_777_001L)
+                .logPosition(0x5152535455565758L);
+        halted.gateReasons().clear().startCheck(true).coreBehind(true).matchBehind(true);
+        halted.haltedBy(com.openexchange.core.infrastructure.generated.HaltedBy.OPERATOR);
+        print("JAVA_ADMISSION_STATE_START_CHECK", buf, header.encodedLength() + halted.encodedLength());
+
+        final var applied = new com.openexchange.core.infrastructure.generated.ConfigAppliedEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .kind(com.openexchange.core.infrastructure.generated.ConfigKind.REFERENCE).marketId(3).configVersion(7L)
+                .logPosition(0x6162636465666768L);
+        print("JAVA_CONFIG_APPLIED_REFERENCE", buf, header.encodedLength() + applied.encodedLength());
+
+        final var priceAck = new com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x7172737475767778L).accepted(2).refused(1).firstRefusedMarketId(9)
+                .firstReason(com.openexchange.core.infrastructure.generated.ReferencePriceRefusal.get((short) 1));
+        print("JAVA_REFERENCE_PRICE_ACK", buf, header.encodedLength() + priceAck.encodedLength());
+
+        for (final int checks : new int[] { 0, 2 }) {
+            final var state = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
+                    .wrapAndApplyHeader(buf, 0, header)
+                    .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
+            state.openParts().clear();
+            state.olderParts().clear();
+            state.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
+                    .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.NONE)
+                    .behindSeq(0L).behindOrderId(0L).behindSinceUs(0L);
+            final var rows = state.checksCount(checks);
+            for (int i = 0; i < checks; i++) {
+                rows.next().term(11L + i).checkTimeUs(1_700_000_000_000_000L + i);
+            }
+            print("JAVA_START_CHECK_STATE_" + checks, buf, header.encodedLength() + state.encodedLength());
+        }
 
         final com.openexchange.core.infrastructure.generated.CoreRejectReason[] reasons = {
             com.openexchange.core.infrastructure.generated.CoreRejectReason.INVALID,
@@ -215,6 +257,8 @@ public final class GoldenMoney {
                 .feedHalted(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
                 .haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.SOURCE_SCHEMA);
         print("JAVA_FEED_POSITION_REPORT_V7", buf, header.encodedLength() + report.encodedLength());
+        report.haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.CORE_BEHIND);
+        print("JAVA_FEED_POSITION_REPORT_CORE_BEHIND", buf, header.encodedLength() + report.encodedLength());
 
         final var rejected = new com.openexchange.core.infrastructure.generated.SettleRejectedEncoder()
                 .wrapAndApplyHeader(buf, 0, header)

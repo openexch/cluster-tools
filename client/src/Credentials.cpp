@@ -48,7 +48,8 @@ int hexValue(char c)
 
 constexpr SessionClass ALL_CLASSES[] = {
     SessionClass::GATEWAY, SessionClass::FORWARDER, SessionClass::BRIDGE,
-    SessionClass::ADMIN, SessionClass::TOOL, SessionClass::TREASURY };
+    SessionClass::ADMIN, SessionClass::TOOL, SessionClass::TREASURY,
+    SessionClass::PRICE, SessionClass::PROJECTOR };
 
 }
 
@@ -63,6 +64,8 @@ const char *nameOf(SessionClass sessionClass) noexcept
         case SessionClass::ADMIN: return "ADMIN";
         case SessionClass::TOOL: return "TOOL";
         case SessionClass::TREASURY: return "TREASURY";
+        case SessionClass::PRICE: return "PRICE";
+        case SessionClass::PROJECTOR: return "PROJECTOR";
     }
     return "?";
 }
@@ -137,7 +140,7 @@ CredentialsResult parseCoreCredentials(std::string_view spec)
     if (SessionClass::UNSET == sessionClass)
     {
         result.error = "credential field 2 (session class) is not a known class; expected one of "
-            "GATEWAY, FORWARDER, BRIDGE, ADMIN, TOOL, TREASURY (any case) or their codes 1..6";
+            "GATEWAY, FORWARDER, BRIDGE, ADMIN, TOOL, TREASURY, PRICE, PROJECTOR (any case) or their codes 1..6, 8, 9";
         return result;
     }
 

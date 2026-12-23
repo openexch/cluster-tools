@@ -151,7 +151,8 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 70, Kind::NOT_RECEIVED, INGRESS },
         { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS }, { 73, Kind::NOT_RECEIVED, INGRESS },
         { 74, Kind::NOT_RECEIVED, INGRESS }, { 75, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
-        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS },
+        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS }, { 81, Kind::NOT_RECEIVED, INGRESS },
+        { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS }, { 84, Kind::NOT_RECEIVED, INGRESS },
         // ORIGIN replies to requests the forwarder never sends
         { 14, Kind::NOT_RECEIVED, "WithdrawReject: ORIGIN reply to a Withdraw" },
         { 15, Kind::NOT_RECEIVED, "DepositAck: ORIGIN reply to a Deposit" },
@@ -188,6 +189,9 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { fc::T_SETTLE_FAULT, Kind::IGNORED, "" },
         { fc::T_CONFIG_APPLIED, Kind::IGNORED, "" },
         { fc::T_ORDER_FAULT, Kind::IGNORED, "" },
+        { fc::T_START_CHECK_STATE, Kind::IGNORED, "" },
+        // never sent to a forwarder, ignored all the same
+        { fc::T_REFERENCE_PRICE_ACK, Kind::IGNORED, "" },
     };
     requireCovered(problemsOf("ct-forwarder core egress", schema, rows, setOf(fc::IGNORED_CORE_TEMPLATES)));
 }
@@ -200,6 +204,8 @@ TEST_CASE("SchemaCoverageTest.everyMeTemplateIsPlacedByTheForwarder")
         { 8, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_DURABLE_ORDER_COMMAND, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_RELEASE_COMMAND_IDS, Kind::NOT_RECEIVED, INGRESS },
+        { 11, Kind::NOT_RECEIVED, INGRESS },
+        { 29, Kind::NOT_RECEIVED, "JournalHead: ORIGIN reply to RequestJournalHead, which the forwarder does not send" },
         { fc::T_CLUSTER_HEARTBEAT, Kind::READ, "" },
         { fc::T_BOOK_SNAPSHOT, Kind::READ, "" },
         { fc::T_BOOK_DELTA, Kind::READ, "" },
@@ -227,7 +233,8 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheBridge")
         { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 70, Kind::NOT_RECEIVED, INGRESS },
         { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS }, { 73, Kind::NOT_RECEIVED, INGRESS },
         { 74, Kind::NOT_RECEIVED, INGRESS }, { 75, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
-        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS },
+        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS }, { 81, Kind::NOT_RECEIVED, INGRESS },
+        { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS }, { 84, Kind::NOT_RECEIVED, INGRESS },
         // ORIGIN replies to requests the bridge never sends
         { 14, Kind::NOT_RECEIVED, "WithdrawReject: ORIGIN reply to a Withdraw" },
         { 15, Kind::NOT_RECEIVED, "DepositAck: ORIGIN reply to a Deposit" },
@@ -263,6 +270,9 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheBridge")
         { 21, Kind::IGNORED, "" },
         { 24, Kind::IGNORED, "" },
         { 109, Kind::IGNORED, "" },
+        // never sent to a bridge (a price receiver's reply; CONTROL), ignored all the same
+        { 119, Kind::IGNORED, "" },
+        { 120, Kind::IGNORED, "" },
     };
     requireCovered(problemsOf("ct-bridge core egress", schema, rows, setOf(bc::IGNORED_EGRESS_TEMPLATES)));
 }

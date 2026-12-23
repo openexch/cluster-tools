@@ -200,10 +200,10 @@ bridge_storage_starved_seconds_total 0
 # HELP bridge_halted 1 while a halt is recorded (also a kept halt while DOWN)
 # TYPE bridge_halted gauge
 bridge_halted 0
-# HELP bridge_halt_reason BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED)
+# HELP bridge_halt_reason BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND)
 # TYPE bridge_halt_reason gauge
 bridge_halt_reason 0
-# HELP bridge_core_halt_reason The core's haltReason in the last report
+# HELP bridge_core_halt_reason The core's haltReason in the last report (6 CORE_BEHIND: only the core sets and clears it)
 # TYPE bridge_core_halt_reason gauge
 bridge_core_halt_reason 0
 # HELP bridge_core_cursor The core's lastAppliedJournalSeq in the last report
@@ -315,6 +315,7 @@ bridge_halt_recovered_total{reason="GAP"} 1
 bridge_halt_recovered_total{reason="EPOCH_MISMATCH"} 0
 bridge_halt_recovered_total{reason="SOURCE_SCHEMA"} 0
 bridge_halt_recovered_total{reason="CORE_REFUSED"} 0
+bridge_halt_recovered_total{reason="CORE_BEHIND"} 0
 # HELP bridge_source_failovers_total Failovers to another source
 # TYPE bridge_source_failovers_total counter
 bridge_source_failovers_total 0

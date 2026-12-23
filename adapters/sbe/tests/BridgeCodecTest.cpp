@@ -17,8 +17,10 @@
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 #include "golden/feed_frames.inc"
 #include "golden/golden_frames.inc"
@@ -282,6 +284,15 @@ TEST_CASE("BridgeEgressCodecTest.decodesTheCoreEgressAndEncodesTheControlFramesL
     CHECK(e.report.lastAppliedJournalSeq == 0x4142434445464748LL);
     CHECK(e.report.feedHaltedRaw == 1);
     CHECK(e.report.haltReasonRaw == 3);
+    REQUIRE(BridgeCodec::decodeEgress(JAVA_FEED_POSITION_REPORT_CORE_BEHIND.data(),
+        JAVA_FEED_POSITION_REPORT_CORE_BEHIND.size(), e) == EgressKind::REPORT);
+    CHECK(e.report.feedHaltedRaw == 1);
+    CHECK(e.report.haltReasonRaw == 6);
+    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2,
+             &JAVA_ADMISSION_STATE_START_CHECK })
+    {
+        CHECK(BridgeCodec::decodeEgress(f->data(), f->size(), e) == EgressKind::IGNORED);
+    }
 
     REQUIRE(BridgeCodec::decodeEgress(JAVA_SETTLE_REJECTED.data(), JAVA_SETTLE_REJECTED.size(), e) ==
         EgressKind::SETTLE_REJECTED);
@@ -424,6 +435,8 @@ TEST_CASE("BridgeEgressCodecTest.knownIgnoredTemplatesAreExactOrMalformed")
         { 21, money::SettleFault::sbeBlockLength(), 0, false },
         { 24, money::SettlementAppliedBatch::sbeBlockLength(), money::SettlementAppliedBatch::Settlements::sbeBlockLength(), true },
         { 109, money::AdmissionState::sbeBlockLength(), 0, false },
+        { 119, money::ReferencePriceAck::sbeBlockLength(), 0, false },
+        { 120, money::StartCheckState::sbeBlockLength(), money::StartCheckState::Checks::sbeBlockLength(), true },
     };
     for (const auto &shape : shapes)
     {

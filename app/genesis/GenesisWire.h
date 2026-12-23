@@ -24,9 +24,12 @@ inline constexpr std::uint8_t ADMIN_DUPLICATE = 1;
 inline constexpr std::uint8_t ADMIN_REJECTED = 2;
 inline constexpr std::uint8_t ADMIN_ADOPTED = 3;
 inline constexpr std::uint8_t ADMIN_STALE = 4;
-const char *adminResultName(std::uint8_t result) noexcept;
-// CoreRejectReason names the AdminAck.reason uses (e.g. 40 FEED_HALTED, 41 ME_LANE_INACTIVE)
-const char *coreReasonName(std::uint8_t reason) noexcept;
+std::string adminResultName(std::uint8_t result);
+// CoreRejectReason names the AdminAck.reason uses (e.g. 41 ME_LANE_INACTIVE, 44 START_CHECK, 45 CORE_BEHIND). Both name a
+// code this build does not know "unknown N".
+std::string coreReasonName(std::uint8_t reason);
+// RejectReason, the reason of a DepositReject; "unknown N" as above.
+std::string depositReasonName(std::uint8_t reason);
 
 // Template ids the runner names (money schema).
 inline constexpr std::uint16_t T_CORE_CONFIG = 70;
@@ -56,7 +59,7 @@ Bytes requestHoldSnapshot(std::int64_t correlationId);
 Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId);
 
 // ---- encode (ME) ----
-// The EngineConfig of the plan (match template 8, wire v13), or an empty vector with `error`.
+// The EngineConfig of the plan (match template 8, wire v14), or an empty vector with `error`.
 Bytes engineConfig(const GenesisPlan &plan, std::string &error);
 
 // ---- decode ----

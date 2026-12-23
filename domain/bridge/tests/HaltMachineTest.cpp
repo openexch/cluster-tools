@@ -927,6 +927,143 @@ TEST_CASE("HaltMachineTest.prematureGapClearReLatches")
     CHECK(d.domain->view().state == State::HALTED);
 }
 
+// ------------------------------------------------------------------ the core lost a part of its log
+
+namespace {
+
+constexpr std::uint8_t CORE_BEHIND_RAW = static_cast<std::uint8_t>(HaltReason::CORE_BEHIND);
+
+// halted on CORE_BEHIND, named, alive: no fatal (the process does not exit) and no source command
+void checkHeld(Direct &d, std::int64_t cursor)
+{
+    const BridgeView v = d.domain->view();
+    CHECK(v.state == State::HALTED);
+    CHECK(v.halt == BridgeHalt::CORE_BEHIND);
+    CHECK(v.coreMirror == HaltReason::CORE_BEHIND);
+    CHECK(v.fatal == Fatal::NONE);
+    CHECK(v.last == cursor);
+    CHECK_FALSE(d.domain->halt().sendsFeedHalt());
+    CHECK(BridgeMetrics::value(d.metrics.halted) == 1);
+    CHECK(BridgeMetrics::value(d.metrics.haltReason) == 5);
+    CHECK(BridgeMetrics::value(d.metrics.coreHaltReason) == 6);
+    CHECK(d.domain->fragmentLimit() == 0); // nothing is read
+    CHECK(d.domain->takeSourceCommand().kind == SourceCommandKind::NONE);
+}
+
+}
+
+TEST_CASE("HaltMachineTest.coreBehindIsNeverSent")
+{
+    CHECK(wireReasonOf(BridgeHalt::CORE_BEHIND) == HaltReason::NONE);
+    CHECK(feedHaltFor(BridgeHalt::CORE_BEHIND, 11, 12, EPOCH, 0).reason == HaltReason::NONE);
+    FeedHaltFields f = feedHaltFor(BridgeHalt::GAP, 11, 12, EPOCH, 0);
+    REQUIRE(feedHaltFieldsValid(f));
+    f.reason = HaltReason::CORE_BEHIND;
+    CHECK_FALSE(feedHaltFieldsValid(f));
+}
+
+TEST_CASE("HaltMachineTest.coreBehindHoldsAStreamingBridge")
+{
+    Direct d;
+    bindAt(d, 10);
+    REQUIRE(d.rec(TEMPLATE_TERMINAL, 11) == SinkAction::CONTINUE);
+    REQUIRE(d.core.cursor == 11);
+    d.core.latch = CORE_BEHIND_RAW;
+    runFor(d, 11'000ms); // the next periodic report
+    if (d.domain->view().halt != BridgeHalt::CORE_BEHIND)
+    {
+        FAIL_CHECK("a feed halted with CORE_BEHIND did not halt the bridge");
+    }
+    checkHeld(d, 11);
+    const std::size_t offered = d.core.offered.size();
+    const std::uint64_t syncs = BridgeMetrics::get(d.metrics.epochs);
+    const int queries = d.core.queries;
+    CHECK(d.rec(TEMPLATE_TERMINAL, 12) == SinkAction::ABORT);
+    runFor(d, 120'000ms); // past every re-scan, re-offer and retry cadence
+    checkHeld(d, 11);
+    CHECK(d.core.offered.size() - offered == static_cast<std::size_t>(d.core.queries - queries)); // queries only
+    CHECK(d.core.queries - queries >= 20);                                                       // and it keeps asking
+    CHECK(d.core.queries - queries <= 25);
+    CHECK(d.feedHaltOffers() == 0);
+    CHECK(d.core.behindRefusals == 0);
+    CHECK(BridgeMetrics::get(d.metrics.epochs) == syncs);
+    CHECK(BridgeMetrics::get(d.metrics.reportInvalid) == 0);
+    CHECK(BridgeMetrics::get(d.metrics.coreRefused) == 0);
+
+    // the core reports another state: the bridge follows from the core's cursor, below where it streamed before
+    d.core.latch = 0;
+    d.core.cursor = 9;
+    runFor(d, 6'000ms);
+    CHECK(d.domain->view().state == State::STREAMING);
+    CHECK(d.domain->view().halt == BridgeHalt::NONE);
+    CHECK(d.domain->view().last == 9);
+    CHECK(d.metrics.recovered(BridgeHalt::CORE_BEHIND) == 1);
+}
+
+TEST_CASE("HaltMachineTest.coreBehindAtTheFirstReportAndAcrossReconnects")
+{
+    Direct d;
+    d.core.bound = EPOCH;
+    d.core.cursor = 10;
+    d.core.latch = CORE_BEHIND_RAW;
+    d.start();
+    checkHeld(d, 10);
+    for (int i = 0; i < 5; ++i)
+    {
+        d.domain->onSessionDown(d.now);
+        CHECK(d.domain->view().halt == BridgeHalt::CORE_BEHIND); // kept while DOWN
+        d.domain->onSessionUp(d.now);
+        d.pump();
+        checkHeld(d, 10);
+        d.domain->onFence(FenceTrigger::NEW_LEADER, d.now);
+        d.pump(); // before the new term's registration: nothing changes
+        d.domain->onSessionUp(d.now);
+        d.pump();
+        checkHeld(d, 10);
+    }
+    CHECK(d.feedHaltOffers() == 0);
+    CHECK(d.core.behindRefusals == 0);
+}
+
+TEST_CASE("HaltMachineTest.coreBehindReplacesAHaltOfTheBridge")
+{
+    Direct d;
+    gapHalt(d);
+    REQUIRE(d.feedHaltOffers() == 1);
+    d.core.latch = CORE_BEHIND_RAW;
+    runFor(d, 6'000ms);
+    checkHeld(d, 10);
+    d.domain->onSessionDown(d.now);
+    d.domain->onSessionUp(d.now); // a kept GAP halt would be offered again here
+    d.pump();
+    runFor(d, 60'000ms);
+    checkHeld(d, 10);
+    CHECK(d.feedHaltOffers() == 1);
+}
+
+TEST_CASE("HaltMachineTest.feedHaltRefusedCoreBehindHoldsInsteadOfExiting")
+{
+    // the core became CORE_BEHIND after this bridge's last report: its FeedHalt is REJECTED with that reason
+    Direct d;
+    bindAt(d, 10);
+    REQUIRE(d.rec(TEMPLATE_TRADE, 12) == SinkAction::ABORT);
+    REQUIRE(d.pumpOne()); // the confirming report: HALTING, FeedHalt GAP offered
+    REQUIRE(d.core.egress.size() == 1);
+    d.core.egress.front().ack.resultRaw = ADMIN_REJECTED;
+    d.core.egress.front().ack.reason = REASON_CORE_BEHIND;
+    d.core.latch = CORE_BEHIND_RAW;
+    d.pump();
+    CHECK(d.domain->view().halt == BridgeHalt::CORE_BEHIND);
+    if (Fatal::NONE != d.domain->fatal() || 1 != d.feedHaltOffers())
+    {
+        FAIL_CHECK("a FeedHalt refused with CORE_BEHIND was offered again or ended the process");
+    }
+    CHECK(BridgeMetrics::get(d.metrics.feedHaltRejected) == 1);
+    runFor(d, 60'000ms);
+    checkHeld(d, 10);
+    CHECK(d.feedHaltOffers() == 1);
+}
+
 // ------------------------------------------------------------------ a foreign journal head
 
 namespace {

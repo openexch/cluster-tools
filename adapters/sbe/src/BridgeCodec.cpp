@@ -32,6 +32,8 @@
 #include "com_openexchange_core_infrastructure_generated/SettleRejected.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 namespace cluster_tools { namespace sbe_adapter { namespace bridge_codec {
 
@@ -476,7 +478,7 @@ std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *o
 
 namespace {
 
-// IGNORED_EGRESS_TEMPLATES, same order: the exact shapes of money schema v12
+// IGNORED_EGRESS_TEMPLATES, same order: the exact shapes of money schema v14
 constexpr ExactLayout IGNORED_EGRESS[] = {
     { 12, money::BalanceUpdate::sbeBlockLength(), 0, { 0, 0 } },
     { 22, money::BalanceUpdateBatch::sbeBlockLength(), 1, { money::BalanceUpdateBatch::Updates::sbeBlockLength(), 0 } },
@@ -484,14 +486,18 @@ constexpr ExactLayout IGNORED_EGRESS[] = {
     { 24, money::SettlementAppliedBatch::sbeBlockLength(), 1,
         { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 } },
     { 109, money::AdmissionState::sbeBlockLength(), 0, { 0, 0 } },
+    { 119, money::ReferencePriceAck::sbeBlockLength(), 0, { 0, 0 } },
+    { 120, money::StartCheckState::sbeBlockLength(), 1, { money::StartCheckState::Checks::sbeBlockLength(), 0 } },
 };
 static_assert(sizeof(IGNORED_EGRESS) / sizeof(IGNORED_EGRESS[0]) ==
     sizeof(IGNORED_EGRESS_TEMPLATES) / sizeof(IGNORED_EGRESS_TEMPLATES[0]));
 static_assert(money::BalanceUpdate::sbeTemplateId() == 12 && money::BalanceUpdateBatch::sbeTemplateId() == 22 &&
     money::SettleFault::sbeTemplateId() == 21 && money::SettlementAppliedBatch::sbeTemplateId() == 24 &&
-    money::AdmissionState::sbeTemplateId() == 109);
+    money::AdmissionState::sbeTemplateId() == 109 && money::ReferencePriceAck::sbeTemplateId() == 119 &&
+    money::StartCheckState::sbeTemplateId() == 120);
 static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4 &&
-    money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
+    money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4 &&
+    money::StartCheckState::Checks::sbeHeaderSize() == 4);
 
 const ExactLayout *ignoredLayout(std::uint16_t templateId) noexcept
 {

@@ -1,5 +1,5 @@
 // ForwarderAgent<ClusterClient<FakeTransport>, ClusterClient<FakeTransport>> with a
-// manual clock. Every frame the agent sees is a real money-schema v12 / order-schema v13 encoding; every frame
+// manual clock. Every frame the agent sees is a real money-schema v14 / order-schema v14 encoding; every frame
 // it offers is decoded back.
 #include "doctest/doctest.h"
 
@@ -461,6 +461,14 @@ TEST_CASE("ForwarderAgentTest.admissionChangeResyncsAndOriginNeverResyncs")
     r.core_(admission(0, 1, 1u << 0)); // equal: nothing
     r.cycles(3);
     CHECK(r.agent.resync().counters().resyncs[3] == 1);
+    // a start check opens, then turns into CORE_BEHIND: a changed gate each time, never read as OPEN
+    r.core_(admission(0, 1, (1u << 0) | (1u << 9)));
+    r.cycles(3);
+    CHECK(r.agent.resync().counters().resyncs[3] == 2);
+    r.core_(admission(0, 1, (1u << 0) | (1u << 10) | (1u << 11)));
+    r.cycles(3);
+    CHECK(r.agent.resync().counters().resyncs[3] == 3);
+    CHECK_FALSE(r.agent.stopReason().set());
 }
 
 TEST_CASE("ForwarderAgentTest.releaseRunGroupedAt48")
@@ -1237,6 +1245,28 @@ TEST_CASE("ForwarderAgentTest.coreTemplatesAreKnownIgnoredOrHalt")
     CHECK_FALSE(r.agent.stopReason().set());
     CHECK(r.agent.counters().coreControlFrames == control + 1);
     CHECK(r.agent.counters().coreKnownIgnored == ignored + 1);
+    // the core's start check broadcast (with and without open checks) and a price receiver's reply: counted, nothing else
+    const fd::Mode mode = r.agent.resync().mode();
+    const std::uint64_t resyncs = r.agent.resync().counters().resyncs[3];
+    Bytes state = header(money::StartCheckState::sbeBlockLength(), 120, 2, money::MessageHeader::sbeSchemaVersion());
+    state.resize(8 + money::StartCheckState::sbeBlockLength(), 0);
+    const std::uint16_t entry = money::StartCheckState::Checks::sbeBlockLength();
+    for (const std::uint16_t v : { entry, std::uint16_t{ 2 } })
+    {
+        state.push_back(static_cast<std::uint8_t>(v & 0xFF));
+        state.push_back(static_cast<std::uint8_t>(v >> 8));
+    }
+    state.resize(state.size() + 2 * entry, 0);
+    Bytes priceAck = header(money::ReferencePriceAck::sbeBlockLength(), 119, 2, money::MessageHeader::sbeSchemaVersion());
+    priceAck.resize(8 + money::ReferencePriceAck::sbeBlockLength(), 0);
+    const std::uint64_t taken = r.agent.counters().coreKnownIgnored + r.agent.counters().coreControlFrames;
+    r.core_(state);
+    r.core_(priceAck);
+    r.cycles(3);
+    CHECK_FALSE(r.agent.stopReason().set());
+    CHECK(r.agent.counters().coreKnownIgnored + r.agent.counters().coreControlFrames == taken + 2);
+    CHECK(r.agent.resync().mode() == mode);
+    CHECK(r.agent.resync().counters().resyncs[3] == resyncs);
     // the same 12 with one trailing byte halts; a template nobody lists halts
     {
         Rig t;

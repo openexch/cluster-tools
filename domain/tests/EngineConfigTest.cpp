@@ -44,7 +44,7 @@ EngineConfig validArray()
     config.behaviorVersion = 2;
     config.commandLedgerCapacity = 100000;
     config.genesisId = 0x0102030405060708LL;
-    config.maxWireVersion = 13;
+    config.maxWireVersion = 14;
     config.markets = { btc(), eth() };
     return config;
 }
@@ -60,7 +60,7 @@ EngineConfig validDirect()
     config.behaviorVersion = 2;
     config.commandLedgerCapacity = 1;
     config.genesisId = 1; // the lower bound of [1, 2^63-1]
-    config.maxWireVersion = 13;
+    config.maxWireVersion = 14;
     config.markets = { btc() };
     return config;
 }
@@ -141,15 +141,15 @@ TEST_CASE("genesisId must be at least 1 and at most 2^63-1 (tool-side since 2026
     CHECK(invalidReason(config).find("genesisId=-9223372036854775808 must be in [1, 2^63-1]") == 0);
 }
 
-TEST_CASE("maxWireVersion must be exactly 13 (tool-side)")
+TEST_CASE("maxWireVersion must be exactly 14 (tool-side)")
 {
     EngineConfig config = validArray();
-    config.maxWireVersion = 13;
+    config.maxWireVersion = 14;
     CHECK(invalidReason(config) == "");
-    for (const std::int64_t v : { 0LL, 11LL, 12LL, 14LL, 65534LL })
+    for (const std::int64_t v : { 0LL, 12LL, 13LL, 15LL, 65534LL })
     {
         config.maxWireVersion = v;
-        CHECK(invalidReason(config).find("maxWireVersion=" + std::to_string(v) + " must be 13") == 0);
+        CHECK(invalidReason(config).find("maxWireVersion=" + std::to_string(v) + " must be 14") == 0);
     }
 }
 

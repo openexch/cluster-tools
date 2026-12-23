@@ -420,9 +420,9 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
 
     // ---- the domain
     p.gauge("bridge_halted", "1 while a halt is recorded (also a kept halt while DOWN)", BridgeMetrics::value(m.halted));
-    p.gauge("bridge_halt_reason", "BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED)",
+    p.gauge("bridge_halt_reason", "BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND)",
         BridgeMetrics::value(m.haltReason));
-    p.gauge("bridge_core_halt_reason", "The core's haltReason in the last report", BridgeMetrics::value(m.coreHaltReason));
+    p.gauge("bridge_core_halt_reason", "The core's haltReason in the last report (6 CORE_BEHIND: only the core sets and clears it)", BridgeMetrics::value(m.coreHaltReason));
     p.gauge("bridge_core_cursor", "The core's lastAppliedJournalSeq in the last report", BridgeMetrics::value(m.coreCursor));
     p.gauge("bridge_last_offered_seq", "The last journal seq offered OK", BridgeMetrics::value(m.lastOfferedSeq));
     p.gauge("bridge_me_epoch", "The sync's meEpoch", BridgeMetrics::value(m.meEpoch));

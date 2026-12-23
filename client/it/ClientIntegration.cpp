@@ -329,9 +329,9 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             nameOf(ok.registrar->state()) + ")");
         runUntil({ &ok }, [&] { return ok.admissionStates > 0; }, 5'000);
         check(ok.admissionStates > 0, "ORIGIN AdmissionState after registration");
-        check(ok.admissionVersion == 12 && ok.admissionBlock == 27 &&
+        check(ok.admissionVersion == 14 && ok.admissionBlock == 28 &&
                 ok.admissionBlock == money::AdmissionState::sbeBlockLength(),
-            "AdmissionState arrives at money v12, block 27 (got v" + std::to_string(ok.admissionVersion) +
+            "AdmissionState arrives at money v14, block 28 (got v" + std::to_string(ok.admissionVersion) +
             " block " + std::to_string(ok.admissionBlock) + ")");
         printCounters("auth", ok.client);
         std::printf("  redirects on connect: %llu (leader %d)\n",
@@ -418,8 +418,8 @@ int scenarioTwoClusters(const std::string &dir, const std::string &aeIngress, co
         engine.client.lastDetail() + ")");
     check(engine.meHeartbeats > 0, "ME egress flows on the same aeron client: " + std::to_string(engine.meFrames) +
         " ME frames, " + std::to_string(engine.meHeartbeats) + " ClusterHeartbeat");
-    check(engine.heartbeatVersion == 13 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
-        "ClusterHeartbeat arrives at order-schema v13, block 17, and decodes meEpoch (got v" +
+    check(engine.heartbeatVersion == 14 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
+        "ClusterHeartbeat arrives at order-schema v14, block 17, and decodes meEpoch (got v" +
         std::to_string(engine.heartbeatVersion) + " block " + std::to_string(engine.heartbeatBlock) + ")");
     // Both alive for 12 s: past the session timeout on both clusters.
     runUntil({ &core, &engine }, [&] { return false; }, 12'000);

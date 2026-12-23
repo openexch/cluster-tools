@@ -1,5 +1,7 @@
 #include "genesis/GenesisWire.h"
 
+#include "cluster_tools/domain/CoreNames.h"
+
 #include <cstring>
 #include <exception>
 
@@ -46,7 +48,6 @@ static_assert(money::CoreLimitsSet::sbeTemplateId() == T_CORE_LIMITS_SET);
 static_assert(money::Deposit::sbeTemplateId() == T_DEPOSIT);
 static_assert(money::SetMoneyJournal::sbeTemplateId() == T_SET_MONEY_JOURNAL);
 static_assert(money::MessageHeader::sbeSchemaId() == 2);
-static_assert(money::MessageHeader::sbeSchemaVersion() >= 10); // CoreConfig.maxWireVersion (v10), CoreConfigReport.genesisId (v9)
 // The ME genesis records the order wire this tool is generated from as its ceiling.
 static_assert(me::MessageHeader::sbeSchemaVersion() == ME_MAX_WIRE_VERSION);
 // The ceiling the genesis records is the wire this tool speaks: a later schema bump decides the ceiling again.
@@ -56,7 +57,7 @@ static_assert(me::MessageHeader::sbeSchemaId() == 1);
 static_assert(money::GateState::OPEN == GATE_OPEN && money::GateState::SUSPENDED == GATE_SUSPENDED);
 static_assert(money::MessageHeader::encodedLength() == me::MessageHeader::encodedLength());
 
-const char *adminResultName(std::uint8_t result) noexcept
+std::string adminResultName(std::uint8_t result)
 {
     switch (result)
     {
@@ -65,29 +66,31 @@ const char *adminResultName(std::uint8_t result) noexcept
         case ADMIN_REJECTED: return "REJECTED";
         case ADMIN_ADOPTED: return "ADOPTED";
         case ADMIN_STALE: return "STALE";
-        default: return "UNKNOWN";
+        default: return domain::core_names::unknownCode(result);
     }
 }
 
-const char *coreReasonName(std::uint8_t reason) noexcept
+std::string coreReasonName(std::uint8_t reason)
 {
-    switch (reason)
-    {
-        case 0: return "NONE";
-        case 15: return "INVALID";
-        case 18: return "GATE_CLOSED";
-        case 20: return "UNAUTHORIZED_CLASS";
-        case 40: return "FEED_HALTED";
-        case 41: return "ME_LANE_INACTIVE";
-        default: break;
-    }
     try
     {
         return money::CoreRejectReason::c_str(money::CoreRejectReason::get(reason));
     }
     catch (const std::exception &)
     {
-        return "UNKNOWN";
+        return domain::core_names::unknownCode(reason);
+    }
+}
+
+std::string depositReasonName(std::uint8_t reason)
+{
+    try
+    {
+        return money::RejectReason::c_str(money::RejectReason::get(reason));
+    }
+    catch (const std::exception &)
+    {
+        return domain::core_names::unknownCode(reason);
     }
 }
 
@@ -293,6 +296,13 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
         {
             return f; // OTHER: another schema on this session
         }
+        if (h.version() != money::MessageHeader::sbeSchemaVersion())
+        {
+            f.kind = CoreFrame::Kind::MALFORMED;
+            f.problem = "money schema version " + std::to_string(h.version()) + ", this build reads " +
+                std::to_string(money::MessageHeader::sbeSchemaVersion()) + " only";
+            return f;
+        }
         switch (h.templateId())
         {
             case money::AdminAck::sbeTemplateId():
@@ -340,7 +350,7 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                 f.report.journalEnabled = money::BoolFlag::TRUE == m.journalEnabledRaw();
                 f.report.feedMeEpoch = m.meEpoch();
                 f.report.lastAppliedJournalSeq = m.lastAppliedJournalSeq();
-                f.report.feedHalted = money::BoolFlag::TRUE == m.feedHaltedRaw();
+                f.report.feedHalted = money::BoolFlag::FALSE != m.feedHaltedRaw() || money::FeedHaltReason::NONE != m.haltReasonRaw();
                 f.report.haltReason = m.haltReasonRaw();
                 break;
             }
@@ -470,6 +480,11 @@ MeFrame decodeMe(const std::uint8_t *data, std::size_t length)
         me::MessageHeader h(const_cast<char *>(reinterpret_cast<const char *>(data)), length);
         if (h.schemaId() != me::MessageHeader::sbeSchemaId() || h.templateId() != me::ClusterHeartbeat::sbeTemplateId())
         {
+            return f;
+        }
+        if (h.version() != me::MessageHeader::sbeSchemaVersion())
+        {
+            f.kind = MeFrame::Kind::MALFORMED;
             return f;
         }
         me::ClusterHeartbeat m;

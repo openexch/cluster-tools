@@ -14,7 +14,7 @@ namespace cluster_tools { namespace domain { namespace bridge {
 
 using archive::TimePoint;
 
-// The wire FeedHaltReason (money v7) of a FeedHalt the bridge sends and of a report's haltReason.
+// The wire FeedHaltReason of a FeedHalt the bridge sends and of a report's haltReason.
 enum class HaltReason : std::uint8_t
 {
     NONE = 0,
@@ -22,7 +22,8 @@ enum class HaltReason : std::uint8_t
     EPOCH_MISMATCH = 2,
     SOURCE_SCHEMA = 3,
     SOURCE_UNBOUND = 4,
-    SETTLE_REFUSED = 5
+    SETTLE_REFUSED = 5,
+    CORE_BEHIND = 6 // the core lost a part of its own log: only ever reported, never sent, never cleared by a bridge
 };
 const char *haltReasonName(HaltReason reason) noexcept;
 
@@ -80,6 +81,8 @@ struct AdminAck
 inline constexpr std::uint8_t ADMIN_ACCEPTED = 0;
 inline constexpr std::uint8_t ADMIN_DUPLICATE = 1;
 inline constexpr std::uint8_t ADMIN_REJECTED = 2;
+// CoreRejectReason CORE_BEHIND: the reason of a REJECTED AdminAck while the core knows it is behind its own past.
+inline constexpr std::uint8_t REASON_CORE_BEHIND = 45;
 
 enum class FenceTrigger : std::uint8_t
 {
@@ -152,7 +155,8 @@ enum class BridgeHalt : std::uint8_t
     GAP,
     EPOCH_MISMATCH,
     SOURCE_SCHEMA,
-    CORE_REFUSED
+    CORE_REFUSED,
+    CORE_BEHIND // the core reports haltReason CORE_BEHIND: the bridge waits until the core reports another state
 };
 const char *bridgeHaltName(BridgeHalt halt) noexcept;
 

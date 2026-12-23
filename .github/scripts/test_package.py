@@ -104,8 +104,7 @@ def code_requires():
             one(archive, r"copy\[0\] = ([0-9]+);"),
             one(archive, r"bytes\[8\] != ([0-9]+)"),
         ]),
-        # genesis writes behaviour 4 (compiled tables) or 5 (the recorded catalog)
-        "core-behaviour": [one(plan, r"CORE_GENESIS_BEHAVIOR = ([0-9]+);"), one(plan, r"CATALOG_BEHAVIOR = ([0-9]+);")],
+        "core-behaviour": exact("core-behaviour", [one(plan, r"CORE_BEHAVIOR = ([0-9]+);")]),
         "match-behaviour": exact("match-behaviour", [
             one(plan, r"ME_GENESIS_BEHAVIOR = ([0-9]+);"),
             one(engine, r"BEHAVIOR_VERSION = ([0-9]+);"),
@@ -130,7 +129,7 @@ class PackageTest(unittest.TestCase):
         else:
             self.assertEqual(0, run.returncode, run.stderr)
 
-    def manifest(self, error=None, money=("12", MONEY_SHA256)):
+    def manifest(self, error=None, money=("14", MONEY_SHA256)):
         money_args = ["--money-version", money[0], "--money-sha256", money[1]] if money else []
         self.package("manifest", "--pkg", "pkg", "--source", str(self.source), "--repo", "cluster-tools",
                      "--sha", SHA, "--short-sha", SHA[:8], "--ref", "refs/heads/main", "--channel", "edge",
@@ -319,12 +318,13 @@ class PackageTest(unittest.TestCase):
 
     def test_money_schema_pin_is_checked_against_money_wire(self):
         self.staged()
-        self.manifest(money=("13", MONEY_SHA256), error="money schema version 13, outside money-wire 12..12")
-        self.manifest(money=("12", "f" * 63), error="--money-sha256 must be 64 hex")
+        self.manifest(money=("13", MONEY_SHA256), error="money schema version 13, outside money-wire 14..14")
+        self.manifest(money=("15", MONEY_SHA256), error="money schema version 15, outside money-wire 14..14")
+        self.manifest(money=("14", "f" * 63), error="--money-sha256 must be 64 hex")
         self.manifest(money=None, error="--money-sha256 must be 64 hex")
 
     def test_a_money_pin_without_money_wire_is_refused(self):
-        self.requires_file({"order-wire": [13, 13]})
+        self.requires_file({"order-wire": [14, 14]})
         self.staged()
         self.manifest(error="neither provides nor requires money-wire")
 

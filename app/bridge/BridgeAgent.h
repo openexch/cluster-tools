@@ -1413,7 +1413,13 @@ private:
             {
                 log(runtime::LogLevel::WARN, "halt %s e %lld seen %lld epoch %lld: FeedHalt %s",
                     domain::bridge::bridgeHaltName(h.halt), static_cast<long long>(h.e), static_cast<long long>(h.seen),
-                    static_cast<long long>(h.syncEpoch), h.sendsFeedHalt() ? "pending" : "none (CORE_REFUSED)");
+                    static_cast<long long>(h.syncEpoch), h.sendsFeedHalt() ? "pending" : "none");
+                if (domain::bridge::BridgeHalt::CORE_BEHIND == h.halt)
+                {
+                    log(runtime::LogLevel::ERROR, "the core feed is halted CORE_BEHIND (6): the core lost a part of its log "
+                        "that its match engine or its money database still has. No entry is offered; this bridge cannot "
+                        "clear it and a restart does not help: recover the core");
+                }
             }
             if (h.active && h.acked && !(m_loggedHaltAcked && h.correlationId == m_loggedHaltCorrelation) &&
                 h.sendsFeedHalt())

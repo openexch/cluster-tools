@@ -383,10 +383,11 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
         if ("core" == member.cluster)
         {
             core = true;
-            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CATALOG_BEHAVIOR) ||
-                !includesVersion(capability(member.health, "layouts="), 10))
+            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CORE_BEHAVIOR) ||
+                !includesVersion(capability(member.health, "layouts="), CORE_SNAPSHOT_LAYOUT))
             {
-                return who + " must support behaviour 5, wire 12 and snapshot layout 10";
+                return who + " must support behaviour " + std::to_string(CORE_BEHAVIOR) + ", wire " +
+                    std::to_string(CORE_MAX_WIRE_VERSION) + " and snapshot layout " + std::to_string(CORE_SNAPSHOT_LAYOUT);
             }
             if (riskToken(member).empty())
             {
@@ -398,7 +399,8 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
             me = true;
             if (!supportsWire(wire, ME_MAX_WIRE_VERSION) || !includesVersion(behaviors, ME_GENESIS_BEHAVIOR))
             {
-                return who + " must support behaviour 2 and wire 13";
+                return who + " must support behaviour " + std::to_string(ME_GENESIS_BEHAVIOR) + " and wire " +
+                    std::to_string(ME_MAX_WIRE_VERSION);
             }
             if (member.meConfigHash != expected)
             {

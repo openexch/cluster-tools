@@ -10,7 +10,7 @@
     "maxOrdersPerLevel": 0,
     "behaviorVersion": 2,
     "commandLedgerCapacity": 100000,
-    "maxWireVersion": 13,
+    "maxWireVersion": 14,
     "markets": [
       {
         "marketId": 1,

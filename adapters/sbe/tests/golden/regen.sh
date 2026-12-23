@@ -1,6 +1,6 @@
 #!/bin/bash
 # Regenerates golden_frames.inc from the engines' own Java encoders. Run after a wire schema
-# bump (money v12, order v13) with a core jar that carries the money schema dependencies.lock pins (any core main commit
+# bump (money v14, order v14) with a core jar that carries the money schema dependencies.lock pins (any core main commit
 # whose money-schema.xml has money_schema_blob) and a match jar built from match_schema_ref (-DbuildSha=<that commit>):
 #   adapters/sbe/tests/golden/regen.sh <core-cluster.jar> <match-cluster.jar> [<core-feed-harness.jar> [<e1-dir>]]
 #

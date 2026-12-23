@@ -86,7 +86,7 @@ struct RunnerOptions
     bool limitsStep = true;
     bool buildCheck = true;
     // The build of every member of both clusters (MemberHealth.h readMemberBuilds in the binary). Read by every phase
-    // verb except legacy verify_funded. Catalog plans also check capabilities on verify and open_gate.
+    // verb, verify and open_gate, with the capabilities each member reports.
     std::function<std::vector<MemberBuild>()> memberBuilds;
     // Called after every command offered (ct_genesis_tc: exit after n). Never set in production.
     std::function<void()> afterSend;

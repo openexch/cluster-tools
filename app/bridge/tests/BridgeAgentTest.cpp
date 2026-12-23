@@ -662,6 +662,44 @@ TEST_CASE("BridgeAgentTest.keptHaltReadsHaltedAcrossTheSessionLoss")
     CHECK(BridgeHalt::GAP == r.agent->domain().view().halt);
 }
 
+TEST_CASE("BridgeAgentTest.coreBehindStaysHaltedWithoutARestartAndResumesWhenTheCoreClearsIt")
+{
+    AppRig r(1);
+    SimRecording &rec = r.journal(0, 1, 40);
+    r.bringUp();
+    REQUIRE(r.runUntil([&] { return r.core.cursor == 40; }, 120 * SECOND));
+    r.core.latch = 6;
+    appendJournal(r.archive(0), rec, 41, 60);
+    REQUIRE(r.runUntil([&] { return BridgeHalt::CORE_BEHIND == r.agent->domain().view().halt; }, 120 * SECOND));
+    const auto sent = [&](std::uint16_t templateId) {
+        std::size_t n = 0;
+        for (const AppFrame &f : r.frames)
+        {
+            n += templateId == f.templateId ? 1 : 0;
+        }
+        return n;
+    };
+    const std::size_t halts = sent(66);
+    const std::uint64_t ups = r.agent->counters().sessionUps;
+    bool held = true;
+    r.runUntil([&] {
+        held = held && !r.agent->stopReason().set() && BridgeHalt::CORE_BEHIND == r.agent->domain().view().halt;
+        return false;
+    }, 600 * SECOND);
+    CHECK(held);
+    CHECK(r.core.cursor == 40);
+    CHECK(sent(66) == halts); // it never sends a FeedHalt for it
+    CHECK(r.agent->counters().sessionUps == ups);
+    app::BridgeSnapshot s;
+    r.agent->fillSnapshot(s);
+    CHECK(app::healthHalted(s));
+    CHECK_FALSE(r.agent->ready());
+
+    r.core.latch = 0;
+    CHECK(r.runUntil([&] { return r.core.cursor == 60; }, 120 * SECOND));
+    CHECK(BridgeHalt::NONE == r.agent->domain().view().halt);
+}
+
 TEST_CASE("BridgeAgentTest.offerStatusMapping")
 {
     using cl::OfferStatus;

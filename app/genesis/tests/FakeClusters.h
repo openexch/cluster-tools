@@ -5,7 +5,7 @@
 // epoch, journal flag, config ladder, gate, risk rows, limits record, balances) and the answers it waits for
 // (AdminAck, DepositAck, the reports and snapshot ends), encoded with the same generated codecs the engines' wire
 // uses. The rules are the ones the tool depends on, from the money schema's descriptions and core's
-// CoreConfigStateMachine: on a virgin ledger behaviour 4 (or 5 with catalog support) with a genesisId >= 1 is ADOPTED (anything else
+// CoreConfigStateMachine: on a virgin ledger behaviour 5 with a genesisId >= 1 is ADOPTED (anything else
 // REJECTED INVALID); after it an equal config is a DUPLICATE, a configVersion at or below the recorded one STALE, the
 // same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
 // ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
@@ -77,8 +77,7 @@ struct Clusters
     std::uint32_t configVersion = 0;
     std::uint32_t behaviorVersion = 0;
     std::int64_t genesisId = 0;
-    std::uint16_t maxWireVersion = 0; // recorded CoreConfig wire ceiling (money v10), 0 while none is recorded
-    bool supportsCatalog = false;
+    std::uint16_t maxWireVersion = 0; // recorded CoreConfig wire ceiling, 0 while none is recorded
     std::vector<CoreMarket> markets;
     std::vector<CoreAsset> assets;
     bool mismatchLot = false; // simulate a divergent read after ADOPT
@@ -104,6 +103,8 @@ struct Clusters
     int openTries = 0;
     std::int64_t feedMeEpoch = 0;
     std::int64_t journalSeq = 0;
+    std::uint8_t haltReason = 0; // FeedHaltReason of the feed latch, 0 = not halted
+    std::uint8_t refuseOpen = 0; // > 0: every OPEN is REJECTED with this CoreRejectReason
     // ---- what was sent, in order (template ids, per cluster) and the kill budget
     std::vector<std::uint16_t> coreCommands;
     std::vector<std::uint16_t> meCommands;
@@ -312,7 +313,7 @@ private:
                 }
                 std::uint8_t result = 4; // STALE
                 const bool virgin = 0 == m_c.configVersion;
-                const bool supported = 4 == m.behaviorVersion() || (m_c.supportsCatalog && 5 == m.behaviorVersion());
+                const bool supported = CORE_BEHAVIOR == m.behaviorVersion();
                 if (virgin && (!supported || m.genesisId() < 1))
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, 0)); // REJECTED INVALID
@@ -371,6 +372,11 @@ private:
                 if (0 == m_c.feedMeEpoch || 0 == m_c.configVersion)
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 41, 0)); // REJECTED ME_LANE_INACTIVE
+                    return;
+                }
+                if (0 != m_c.refuseOpen)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, m_c.refuseOpen, 0));
                     return;
                 }
                 if (m_c.beforeGate)
@@ -482,8 +488,8 @@ private:
                     .journalEnabled(m_c.journal ? money::BoolFlag::TRUE : money::BoolFlag::FALSE)
                     .meEpoch(m_c.feedMeEpoch)
                     .lastAppliedJournalSeq(m_c.journalSeq)
-                    .feedHalted(money::BoolFlag::FALSE)
-                    .haltReason(money::FeedHaltReason::NONE);
+                    .feedHalted(0 == m_c.haltReason ? money::BoolFlag::FALSE : money::BoolFlag::TRUE)
+                    .haltReason(money::FeedHaltReason::get(m_c.haltReason));
                 b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
                 m_inbox.push_back(b);
                 return;

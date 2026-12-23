@@ -54,14 +54,22 @@ TEST_CASE("MetricsTest.everySeriesHasItsFixedLabels")
     {
         CHECK(std::strcmp(deferReasonLabel(static_cast<DeferReason>(i)), "?") != 0);
     }
-    for (unsigned i = 0; i <= 5; ++i)
+    for (unsigned i = 0; i <= 6; ++i)
     {
         CHECK(std::strcmp(haltReasonName(static_cast<HaltReason>(i)), "?") != 0);
     }
+    CHECK(std::strcmp(haltReasonName(HaltReason::CORE_BEHIND), "CORE_BEHIND") == 0);
+    CHECK(std::strcmp(haltReasonName(static_cast<HaltReason>(7)), "?") == 0);
+    for (unsigned i = 0; i < BRIDGE_HALT_LABELS; ++i)
+    {
+        CHECK(std::strcmp(bridgeHaltName(static_cast<BridgeHalt>(i)), "?") != 0);
+    }
+    CHECK(std::strcmp(bridgeHaltName(BridgeHalt::CORE_BEHIND), "CORE_BEHIND") == 0);
     BridgeMetrics m;
     CHECK(m.forwarded.size() == 6);
     CHECK(m.skipped.size() == 5);
-    CHECK(m.feedHaltsSent.size() == 6);
+    CHECK(m.feedHaltsSent.size() == 6); // no slot for CORE_BEHIND: a bridge never sends it
+    CHECK(m.haltRecovered.size() == 6);
     CHECK(m.fences.size() == 9);
     CHECK(m.settleRejected.size() == 10);
     CHECK(m.sourceVerdicts.size() == MAX_SOURCES);

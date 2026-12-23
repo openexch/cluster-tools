@@ -5,7 +5,7 @@
 // ItMeDriver.java.
 //
 //   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity> <users>
-//       ADMIN CoreConfig 1 at behaviour 4 (the genesis ADOPT, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
+//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
 //       MeEngineConfig 68 (journalSeq 1, meEpoch = genesisId: the only feed record the T1 run needs, see below);
 //       ADMIN OPEN GLOBAL (retried until the bind is in the log); TOOL deposits (USD) for users 1..N.
 //       With a 6th argument "via-bridge" the BRIDGE session and its 68 are skipped: the ME's own FRESH record
@@ -211,16 +211,16 @@ public final class ItCoreDriver {
     private static void genesis(final String aeronDir, final String ingress, final long genesisId, final int ledgerCapacity,
                                 final int users, final boolean viaBridge) throws Exception {
         try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
-            { // the genesis record: behaviour 4 ADOPTed directly on the virgin ledger
+            { // the genesis record: behaviour 5 ADOPTed directly on the virgin ledger
                 final long v = 1;
                 final long corr = 0x7000 + v;
                 final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                        .correlationId(corr).configVersion(v).behaviorVersion(4).genesisId(genesisId)
-                        .maxWireVersion(12); // money v12: the wire ceiling of this build
+                        .correlationId(corr).configVersion(v).behaviorVersion(5).genesisId(genesisId)
+                        .maxWireVersion(14); // money v14: the wire ceiling of this build
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                            .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                            .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(1);
                 }
                 final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
                 for (final Asset d : Asset.values()) {

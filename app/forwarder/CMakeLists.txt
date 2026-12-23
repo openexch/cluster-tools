@@ -27,7 +27,7 @@ set(CT_FORWARDER_PURE_SOURCES ForwarderConfig.cpp MetricsRender.cpp AppSeams.cpp
 add_library(ct_forwarder_pure STATIC ${CT_FORWARDER_PURE_SOURCES})
 target_include_directories(ct_forwarder_pure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/domain/forwarder/include")
-target_link_libraries(ct_forwarder_pure PUBLIC ct_app_common ct_client_core Threads::Threads)
+target_link_libraries(ct_forwarder_pure PUBLIC ct_app_common ct_client_core ct_domain Threads::Threads)
 target_compile_options(ct_forwarder_pure PRIVATE -Wall -Wextra)
 
 # the seamed flavour: the test targets and the nc / tc builds only
@@ -35,7 +35,7 @@ add_library(ct_forwarder_pure_seamed STATIC ${CT_FORWARDER_PURE_SOURCES})
 target_include_directories(ct_forwarder_pure_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/domain/forwarder/include")
 target_compile_definitions(ct_forwarder_pure_seamed PUBLIC CT_TEST_SEAMS=1)
-target_link_libraries(ct_forwarder_pure_seamed PUBLIC ct_app_common ct_client_core Threads::Threads)
+target_link_libraries(ct_forwarder_pure_seamed PUBLIC ct_app_common ct_client_core ct_domain Threads::Threads)
 target_compile_options(ct_forwarder_pure_seamed PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)

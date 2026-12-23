@@ -6,7 +6,7 @@
 #include <vector>
 
 // EngineConfig — the engine-creation config a `send-config` command puts on the wire
-// (match order-schema v13, template 8), as a pure domain value with deterministic
+// (match order-schema v14, template 8), as a pure domain value with deterministic
 // validation. This header knows nothing about JSON, SBE, or Aeron: parsing a config
 // file into this type is an input adapter's job, encoding it onto the wire is the SBE
 // adapter's job, and THIS is where the rules live.
@@ -36,7 +36,7 @@
 //   genesisId               in [1, 2^63-1] (the operator's random nonce; meEpoch := genesisId, and 0
 //                           is "never set" on the int64 wire field; the tool requires the
 //                           key and never generates one)
-//   maxWireVersion          exactly 13 (the recorded ingress ceiling: the genesis wire floor and this build)
+//   maxWireVersion          exactly 14 (the recorded ingress ceiling: the genesis wire floor and this build)
 //
 // One further rule, the engine's own (match EngineConfigState.java:175):
 //

@@ -20,6 +20,8 @@
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
@@ -107,7 +109,7 @@ static_assert(me::OpenOrdersSnapshot::sbeTemplateId() == T_OPEN_ORDERS_SNAPSHOT)
 static_assert(money::MarketTick::sbeTemplateId() == T_MARKET_TICK);
 static_assert(me::BookSnapshot::sbeBlockLength() == domain::forwarder::SNAPSHOT_BLOCK_LENGTH);
 static_assert(me::BookDelta::sbeBlockLength() == domain::forwarder::DELTA_BLOCK_LENGTH);
-// order schema v13: the book roots end with clusterTimeUs (BookSnapshot 36 -> 44, BookDelta 44 -> 52)
+// since order schema v13 the book roots end with clusterTimeUs (BookSnapshot 36 -> 44, BookDelta 44 -> 52)
 static_assert(me::BookSnapshot::sbeBlockLength() == 44);
 static_assert(me::BookDelta::sbeBlockLength() == 52);
 static_assert(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
@@ -189,7 +191,7 @@ void readEntry(const std::uint8_t *b, Dispatch &d) noexcept
     d.expectedOldRemaining = read<std::int64_t>(b + 81);
 }
 
-// The exact shapes (money schema v12, order schema v13), from the generated codecs.
+// The exact shapes (money schema v14, order schema v14), from the generated codecs.
 constexpr ExactLayout DISPATCH_LAYOUT{ T_ME_DISPATCH, money::MeDispatch::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout DISPATCH_BATCH_LAYOUT{ T_ME_DISPATCH_BATCH, money::MeDispatchBatch::sbeBlockLength(), 1,
     { money::MeDispatchBatch::Dispatches::sbeBlockLength(), 0 } };
@@ -211,6 +213,8 @@ constexpr ExactLayout IGNORED_CORE[] = {
     { T_CONFIG_APPLIED, money::ConfigApplied::sbeBlockLength(), 0, { 0, 0 } },
     { T_ORDER_FAULT, money::OrderFault::sbeBlockLength(), 0, { 0, 0 } },
     { T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } },
+    { T_REFERENCE_PRICE_ACK, money::ReferencePriceAck::sbeBlockLength(), 0, { 0, 0 } },
+    { T_START_CHECK_STATE, money::StartCheckState::sbeBlockLength(), 1, { money::StartCheckState::Checks::sbeBlockLength(), 0 } },
 };
 // IGNORED_ME_TEMPLATES, same order
 constexpr ExactLayout IGNORED_ME[] = {
@@ -222,6 +226,7 @@ constexpr ExactLayout IGNORED_ME[] = {
 static_assert(sizeof(IGNORED_CORE) / sizeof(IGNORED_CORE[0]) == sizeof(IGNORED_CORE_TEMPLATES) / sizeof(IGNORED_CORE_TEMPLATES[0]));
 static_assert(sizeof(IGNORED_ME) / sizeof(IGNORED_ME[0]) == sizeof(IGNORED_ME_TEMPLATES) / sizeof(IGNORED_ME_TEMPLATES[0]));
 static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4);
+static_assert(money::StartCheckState::Checks::sbeHeaderSize() == 4);
 static_assert(money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
 static_assert(me::TradesBatch::Trades::sbeHeaderSize() == 4);
 static_assert(me::OrderStatusBatch::Orders::sbeHeaderSize() == 4);
@@ -377,7 +382,8 @@ bool decodeAdmission(const std::uint8_t *frame, std::size_t length, const Header
     static_assert(money::AdmissionState::marketIdEncodingOffset() == 0);
     static_assert(money::AdmissionState::gateStateEncodingOffset() == 4);
     static_assert(money::AdmissionState::gateReasonsEncodingOffset() == 23);
-    static_assert(money::AdmissionState::sbeBlockLength() == 27);
+    static_assert(money::AdmissionState::sbeBlockLength() == 28);
+    static_assert(money::AdmissionState::haltedByEncodingOffset() == 27);
     if (T_ADMISSION_STATE != header.templateId || !exact(frame, length, header, ADMISSION_LAYOUT))
     {
         return false;
@@ -386,6 +392,7 @@ bool decodeAdmission(const std::uint8_t *frame, std::size_t length, const Header
     out.marketId = read<std::int32_t>(b);
     out.gateState = b[4];
     out.gateReasons = read<std::uint32_t>(b + 23);
+    out.haltedBy = b[27];
     return true;
 }
 

@@ -13,6 +13,7 @@
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/domain/CoreNames.h"
 #include "cluster_tools/domain/forwarder/AdmissionWatcher.h"
 #include "cluster_tools/domain/forwarder/BookLadder.h"
 #include "cluster_tools/domain/forwarder/Counters.h"
@@ -917,7 +918,8 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a known-ignored template whose shape is not the schema's");
             return;
         }
-        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId)
+        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId ||
+            codec::T_START_CHECK_STATE == h.templateId)
         {
             m_counters.coreControlFrames++; // CH_CONTROL, not a trigger
             return;
@@ -1000,8 +1002,9 @@ private:
         }
         if (trigger)
         {
-            log(LogLevel::INFO, "GLOBAL admission changed (state %u, reasons 0x%x): T3 RESYNC(0)",
-                static_cast<unsigned>(a.gateState), static_cast<unsigned>(a.gateReasons));
+            log(LogLevel::INFO, "GLOBAL admission changed (state %s, reasons 0x%x: %s, halted by %s): T3 RESYNC(0)",
+                domain::core_names::gateState(a.gateState).c_str(), static_cast<unsigned>(a.gateReasons),
+                domain::core_names::gateReasons(a.gateReasons).c_str(), domain::core_names::haltedBy(a.haltedBy).c_str());
             m_resync.resyncFromZero(domain::forwarder::Trigger::T3, m_now);
         }
     }

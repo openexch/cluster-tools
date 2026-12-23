@@ -236,6 +236,7 @@ struct StubCore : CorePort
     std::deque<OfferOutcome> script; // the outcome of the next calls (OK when empty)
     std::function<OfferOutcome(const FakeFrame &)> outcomeFor; // overrides the script when set
     std::set<std::int64_t> refuseSeqs;  // decode-poison these seqs whatever the copy (a core-only range rule)
+    int behindRefusals = 0;  // feed entries that reached a core halted with CORE_BEHIND
     int rejectFeedHalts = 0; // answer the next n valid FeedHalts REJECTED
     std::function<void(StubCore &)> beforeReport; // e.g. another lane applies entries before this query is answered
 
@@ -366,6 +367,10 @@ struct StubCore : CorePort
     // class; otherwise the new latch is suppressed
     void setLatch(std::uint8_t reason, std::int64_t expected, std::int64_t seen, std::int64_t clearAt, std::int64_t skip = 0)
     {
+        if (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
+        {
+            return; // the core's own halt: nothing on the feed replaces it
+        }
         if (0 != latch)
         {
             const int next = exitClass(reason), current = exitClass(latch);
@@ -401,6 +406,11 @@ struct StubCore : CorePort
     bool admit(const FakeRecord &r, std::uint16_t moneyTemplate)
     {
         const std::int64_t s = r.seq, m = r.epoch;
+        if (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
+        {
+            ++behindRefusals;
+            return false;
+        }
         if (s < 1 || m <= 0)
         {
             setLatch(3, cursor + 1, s, cursor + 1);
@@ -529,7 +539,12 @@ struct StubCore : CorePort
                 case HaltReason::SETTLE_REFUSED: invalid = false; break;
                 default: invalid = true; break;
             }
-            if (invalid || rejectFeedHalts > 0)
+            if (!invalid && static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
+            {
+                e.ack.resultRaw = ADMIN_REJECTED;
+                e.ack.reason = REASON_CORE_BEHIND;
+            }
+            else if (invalid || rejectFeedHalts > 0)
             {
                 if (!invalid)
                 {

@@ -198,6 +198,7 @@ private:
     void enterHalting(BridgeHalt halt, std::int64_t seen, std::int64_t foreignEpoch) noexcept;
     void driveHalting() noexcept;
     void enterCoreRefused(std::int64_t refusedSeq) noexcept;
+    void holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexcept;
     void keepHalt() noexcept;
     void startRescan() noexcept;
     void startStormRetry() noexcept;

@@ -251,7 +251,7 @@ if(WITH_BRIDGE)
     endif()
 endif()
 
-# Refuter: a v12 order schema whose DurableOrderCommand (template 9) has no
+# Refuter: an order schema whose DurableOrderCommand (template 9) has no
 # timeInForce is not the schema the lock names, whatever its root version says.
 file(READ "${MATCH_SCHEMA}" CT_MATCH_XML)
 string(REGEX MATCH "<sbe:message[ \t\r\n]+name=\"[A-Za-z0-9_]+\"[ \t\r\n]+id=\"9\"" CT_T9_OPEN "${CT_MATCH_XML}")

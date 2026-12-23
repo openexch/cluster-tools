@@ -40,9 +40,9 @@ using domain::forwarder::PendingRequest;
 using domain::forwarder::ReleaseEntry;
 
 inline constexpr std::uint16_t MONEY_SCHEMA_ID = 2;
-inline constexpr std::uint16_t MONEY_VERSION = 12;
+inline constexpr std::uint16_t MONEY_VERSION = 14;
 inline constexpr std::uint16_t MATCH_SCHEMA_ID = 1;
-inline constexpr std::uint16_t MATCH_VERSION = 13;
+inline constexpr std::uint16_t MATCH_VERSION = 14;
 
 inline constexpr std::uint16_t T_BALANCE_UPDATE = 12;            // known-ignored (a broadcast before the mask applies)
 inline constexpr std::uint16_t T_SETTLEMENT_APPLIED = 13;        // known-ignored (idem)
@@ -60,6 +60,8 @@ inline constexpr std::uint16_t T_ADMISSION_STATE = 109;
 inline constexpr std::uint16_t T_ADMIN_ACK = 110;
 inline constexpr std::uint16_t T_CONFIG_APPLIED = 112;
 inline constexpr std::uint16_t T_ORDER_FAULT = 113;
+inline constexpr std::uint16_t T_REFERENCE_PRICE_ACK = 119;      // known-ignored
+inline constexpr std::uint16_t T_START_CHECK_STATE = 120;        // known-ignored
 
 inline constexpr std::uint16_t T_DURABLE_ORDER_COMMAND = 9;
 inline constexpr std::uint16_t T_RELEASE_COMMAND_IDS = 10;
@@ -74,8 +76,10 @@ inline constexpr std::uint16_t T_TRADE_EXECUTION_BATCH = 26;
 // The core egress templates the forwarder receives and does not act on. 12 / 22 / 13 / 24 / 21: the BALANCES and
 // SETTLEMENTS broadcasts reach every session until its RegisterSession sets the channel mask (the core's default mask
 // holds ACKS, BALANCES, SETTLEMENTS and SNAPSHOTS); 112 ConfigApplied and 113 OrderFault: CONTROL broadcasts; 110
-// AdminAck: an ack the registrar did not take (not one for our RegisterSession).
-inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 112, 113, 110 };
+// AdminAck: an ack the registrar did not take (not one for our RegisterSession); 120 StartCheckState: a CONTROL
+// broadcast, and the core's reply to our RegisterSession; 119 ReferencePriceAck goes to a price receiver only, and is
+// listed so that one frame of it cannot stop the process.
+inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 112, 113, 110, 119, 120 };
 // The ME egress templates the forwarder receives and does not act on: 23 TradesBatch, 24 OrderStatusBatch, 27
 // OpenOrdersSnapshot (the book egress shares the session with them).
 inline constexpr std::uint16_t IGNORED_ME_TEMPLATES[] = { 23, 24, 27 };
@@ -104,7 +108,7 @@ struct Header
 // False if the frame is shorter than a message header.
 bool readHeader(const std::uint8_t *frame, std::size_t length, Header &header) noexcept;
 
-// Known-and-ignored: true when the template is in the list (core: money schema v12; ME: order schema v13).
+// Known-and-ignored: true when the template is in the list (core: money schema v14; ME: order schema v14).
 bool isIgnoredCoreTemplate(std::uint16_t templateId) noexcept;
 bool isIgnoredMeTemplate(std::uint16_t templateId) noexcept;
 // True when the frame is an ignored template with exactly the schema's shape (the caller checked schema and version).
@@ -137,6 +141,7 @@ struct Admission
     std::int32_t marketId = 0;
     std::uint8_t gateState = 0;     // raw
     std::uint32_t gateReasons = 0;  // raw bit set
+    std::uint8_t haltedBy = 0;      // raw HaltedBy: who halted this market
 };
 bool decodeAdmission(const std::uint8_t *frame, std::size_t length, const Header &header, Admission &out) noexcept;
 
@@ -157,9 +162,9 @@ std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity
 // ---- ME frames
 // 21: false if not a heartbeat or not exactly the schema's block (version already checked = 13).
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept;
-// 9 (v13, block 80): returns the frame length (88), 0 if out is too small.
+// 9 (block 80): returns the frame length (88), 0 if out is too small.
 std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &command) noexcept;
-// 10 (v13): root releaseSeq, group of n entries; 0 if out is too small or n == 0.
+// 10: root releaseSeq, group of n entries; 0 if out is too small or n == 0.
 std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std::int64_t releaseSeq,
     const ReleaseEntry *entries, std::uint32_t n) noexcept;
 

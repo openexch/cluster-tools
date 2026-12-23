@@ -937,6 +937,7 @@ std::string runScenario(std::uint64_t seed)
                 case BridgeHalt::SOURCE_SCHEMA: ++g_stats.recoveredSchema; break;
                 case BridgeHalt::EPOCH_MISMATCH: ++g_stats.recoveredEpoch; break;
                 case BridgeHalt::CORE_REFUSED: ++g_stats.recoveredRefused; break;
+                case BridgeHalt::CORE_BEHIND: break; // never raised by these scenarios: only the core sets it
                 case BridgeHalt::NONE: break;
             }
             pendingKind = BridgeHalt::NONE;

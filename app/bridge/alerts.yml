@@ -7,7 +7,7 @@ groups:
         expr: bridge_halted == 1
         labels: { severity: page }
         annotations:
-          summary: "ct-bridge halted (bridge_halt_reason {{ $value }}): runbook 9.5 lines 1-4"
+          summary: "ct-bridge halted (bridge_halt_reason {{ $value }}): runbook 9.5 lines 1-5"
       - alert: BridgeFeedHaltRejected
         # a bridge bug that left the gate open until the fallback
         expr: increase(bridge_feed_halt_rejected_total[5m]) > 0
@@ -19,6 +19,12 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "CORE_REFUSED: check every source at bridge_core_cursor + 1, then restart the bridge (never a 76 skip)"
+      - alert: BridgeCoreBehind
+        # set and cleared by the core only: the bridge sends nothing and waits
+        expr: bridge_halt_reason == 5 or bridge_core_halt_reason == 6
+        labels: { severity: page }
+        annotations:
+          summary: "CORE_BEHIND: the core lost a part of its log; recover the core, a bridge restart does not help"
       - alert: BridgeCursorFlat
         expr: changes(bridge_core_cursor[2m]) == 0 and bridge_source_backlog_bytes > 0
         labels: { severity: page }

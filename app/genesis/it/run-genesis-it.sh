@@ -9,7 +9,7 @@
 #
 # Topologies (default all, in this order):
 #   full-external   every phase in order with `status` after each (the last complete phase named, the previous verb
-#                   refused), `verify` DONE (behaviour 4, request cap 2048, gate OPEN, the record), a second me_genesis
+#                   refused), `verify` DONE (behaviour 5, request cap 2048, gate OPEN, the record), a second me_genesis
 #                   refused `cluster is not empty: genesis refused`, and the RED of the emptiness check (ct_genesis_tc EMPTINESS_CHECK off must run: `genesis ran on a cluster with history`)
 #   killed-fund     phases to configure_risk, then ct_genesis_tc killed after the third deposit: status shows fund
 #                   PARTIAL and NOT_A_PREFIX, fund refused `genesis state is not a prefix of the plan: ...` naming wipe and
@@ -255,7 +255,7 @@ full_genesis() { # label -> result lines
     g "$TOOL" verify
     if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
     g "$TOOL" status
-    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 4 genesisId $GENESIS_ID, gate OPEN" ||
+    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 5 genesisId $GENESIS_ID, gate OPEN" ||
         ! has "activation record: present, genesis $GENESIS_ID"; then
         result "$label" fail "status after activate: $(grep -E 'state:|limits:|config:|activation' <<< "$OUT" | tr '\n' ';')"; return 1
     fi
@@ -331,7 +331,7 @@ run_topology() {
         fi
         local refused=0
         for v in core_genesis configure_risk fund verify_funded activate; do g "$TOOL" "$v"; [ $RC -eq 3 ] && refused=$((refused + 1)); done
-        [ $refused -eq 5 ] && result killed-core ok "core_genesis PARTIAL (CoreConfig 1 at behaviour 4, the gate SUSPENDED), NOT_A_PREFIX, 5 of 5 later verbs refused" \
+        [ $refused -eq 5 ] && result killed-core ok "core_genesis PARTIAL (CoreConfig 1 at behaviour 5, the gate SUSPENDED), NOT_A_PREFIX, 5 of 5 later verbs refused" \
             || result killed-core fail "$refused of 5 verbs refused" ;;
     limits-red)
         MODE=external

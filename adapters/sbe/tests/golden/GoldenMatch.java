@@ -77,8 +77,8 @@ public final class GoldenMatch {
         }
         print("JAVA_ORDER_STATUS_BATCH", buf, header.encodedLength() + statuses.encodedLength());
 
-        // EngineConfig v13 (root block 35): what cluster-tools' EngineConfigCodec must reproduce byte for byte
-        // (EngineConfigCodecTest): the genesis record, behaviour 2 at wire ceiling 13. Markets in ascending marketId,
+        // EngineConfig v14 (root block 35): what cluster-tools' EngineConfigCodec must reproduce byte for byte
+        // (EngineConfigCodecTest): the genesis record, behaviour 2 at wire ceiling 14. Markets in ascending marketId,
         // as normalized().
         final var config = new com.match.infrastructure.generated.EngineConfigEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
@@ -90,13 +90,13 @@ public final class GoldenMatch {
                 .behaviorVersion(2L)
                 .commandLedgerCapacity(100_000L)
                 .genesisId(0x0102030405060708L)
-                .maxWireVersion(13);
+                .maxWireVersion(14);
         final var markets = config.marketsCount(2);
         markets.next().marketId(1).minPrice(5_000_000_000_000L).maxPrice(15_000_000_000_000L).tickSize(100_000_000L)
                 .symbol("BTC-USD");
         markets.next().marketId(2).minPrice(100_000_000_000L).maxPrice(1_000_000_000_000L).tickSize(50_000_000L)
                 .symbol("ETH-USD");
-        print("JAVA_ENGINE_CONFIG_V13", buf, header.encodedLength() + config.encodedLength());
+        print("JAVA_ENGINE_CONFIG_V14", buf, header.encodedLength() + config.encodedLength());
     }
 
     // ---- what the forwarder must put on the ME wire ----
@@ -164,7 +164,7 @@ public final class GoldenMatch {
             throw new IllegalStateException("carrier is not reader-valid");
         }
         final int cause = com.match.domain.commands.DurableOrderIntent.behaviourTwoCause(c[0], c[1], c[3], (int) c[9],
-                (int) c[10], (int) c[12], c[13]);
+                (int) c[10], (int) c[12], c[13], c[5]);
         if (cause != com.match.domain.commands.DurableOrderIntent.B2_INVALID_TIF) {
             throw new IllegalStateException("carrier behaviourTwoCause " + cause + ", want 4");
         }

@@ -31,7 +31,7 @@ inline constexpr std::uint8_t BOOK_UPDATE_UPDATE = 1;
 inline constexpr std::uint8_t BOOK_UPDATE_DELETE = 2;
 inline constexpr std::uint8_t BOOK_UPDATE_MAX = 2;   // a raw updateType above this is malformed
 
-// The exact stated sizes of order schema v13 (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated
+// The exact stated sizes of order schema v14 (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated
 // codecs): a frame stating any other root or entry block is malformed, larger ones included (no extension skipping).
 // Order schema v13 ends both book roots with clusterTimeUs (int64): 36 -> 44 and 44 -> 52.
 inline constexpr std::uint16_t SNAPSHOT_BLOCK_LENGTH = 44;

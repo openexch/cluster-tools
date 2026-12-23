@@ -50,7 +50,7 @@ std::vector<Dispatch> decodeBatch(const Bytes &frame)
     std::vector<Dispatch> out;
     const codec::Header h = headerOf(frame);
     REQUIRE(h.schemaId == 2);
-    REQUIRE(h.version == 12);
+    REQUIRE(h.version == 14);
     REQUIRE(codec::decodeDispatchBatch(frame.data(), frame.size(), h,
         [](void *context, const Dispatch &d) { static_cast<std::vector<Dispatch> *>(context)->push_back(d); }, &out));
     return out;
@@ -198,6 +198,13 @@ TEST_CASE("ForwarderCodecTest.pendingEndAdmissionAndRejectsDecode")
     CHECK(a.marketId == 0);
     CHECK(a.gateState == 1);
     CHECK(a.gateReasons == ((1u << 2) | (1u << 4)));
+    CHECK(a.haltedBy == 0);
+    const Bytes startCheck = JAVA_ADMISSION_STATE_START_CHECK;
+    REQUIRE(codec::decodeAdmission(startCheck.data(), startCheck.size(), headerOf(startCheck), a));
+    CHECK(a.marketId == 3);
+    CHECK(a.gateState == 1);
+    CHECK(a.gateReasons == ((1u << 9) | (1u << 10) | (1u << 11)));
+    CHECK(a.haltedBy == 1);
 
     codec::OrderRejectView r;
     const Bytes invalid = JAVA_ORDER_REJECT_65_INVALID;
@@ -303,7 +310,7 @@ TEST_CASE("ForwarderCodecTest.heartbeatEpochDecodes")
     const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
     const codec::Header h = headerOf(hb);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 13);
+    CHECK(h.version == 14);
     std::int64_t epoch = 0;
     REQUIRE(codec::decodeHeartbeatEpoch(hb.data(), hb.size(), h, epoch));
     CHECK(epoch == 0x0A1B2C3D4E5F6071LL);
@@ -377,18 +384,18 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
         std::uint16_t groupBlock;
     };
     const Shape shapes[] = {
-        { 12, 2, 12, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
-        { 22, 2, 12, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
-        { 13, 2, 12, money::SettlementApplied::sbeBlockLength(), 0, 0 },
-        { 24, 2, 12, money::SettlementAppliedBatch::sbeBlockLength(), 1,
+        { 12, 2, 14, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
+        { 22, 2, 14, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
+        { 13, 2, 14, money::SettlementApplied::sbeBlockLength(), 0, 0 },
+        { 24, 2, 14, money::SettlementAppliedBatch::sbeBlockLength(), 1,
             money::SettlementAppliedBatch::Settlements::sbeBlockLength() },
-        { 21, 2, 12, money::SettleFault::sbeBlockLength(), 0, 0 },
-        { 112, 2, 12, money::ConfigApplied::sbeBlockLength(), 0, 0 },
-        { 113, 2, 12, money::OrderFault::sbeBlockLength(), 0, 0 },
-        { 110, 2, 12, money::AdminAck::sbeBlockLength(), 0, 0 },
-        { 23, 1, 13, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
-        { 24, 1, 13, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
-        { 27, 1, 13, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
+        { 21, 2, 14, money::SettleFault::sbeBlockLength(), 0, 0 },
+        { 112, 2, 14, money::ConfigApplied::sbeBlockLength(), 0, 0 },
+        { 113, 2, 14, money::OrderFault::sbeBlockLength(), 0, 0 },
+        { 110, 2, 14, money::AdminAck::sbeBlockLength(), 0, 0 },
+        { 23, 1, 14, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
+        { 24, 1, 14, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
+        { 27, 1, 14, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
     };
     for (const Shape &shape : shapes)
     {
@@ -592,7 +599,7 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
     const codec::Header h = headerOf(g);
     CHECK(h.templateId == 22);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 13);
+    CHECK(h.version == 14);
     CHECK(h.blockLength == 44);
     BookFrame f;
     REQUIRE(codec::decodeBookSnapshot(g.data(), g.size(), h, f));
@@ -1014,4 +1021,21 @@ TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
     CHECK(f.nChanges == 0);
     CHECK(snapshotOf(rootBlockPlusOne(JAVA_BOOK_SNAPSHOT_20x20)) == Malformed::HEADER_BLOCK);
     CHECK(tradeOf(rootBlockPlusOne(JAVA_TRADE_EXECUTION_BATCH_3)) == Malformed::HEADER_BLOCK);
+}
+
+TEST_CASE("ForwarderCodecTest.startCheckFramesAreIgnoredAtTheirExactShape")
+{
+    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2,
+             &JAVA_CONFIG_APPLIED_REFERENCE })
+    {
+        CAPTURE(static_cast<int>((*f)[2]));
+        CHECK(codec::isIgnoredCoreTemplate(static_cast<std::uint16_t>((*f)[2] | ((*f)[3] << 8))));
+        CHECK(codec::ignoredCoreFrameExact(f->data(), f->size()));
+        const Bytes wider = rootBlockPlusOne(*f);
+        CHECK_FALSE(codec::ignoredCoreFrameExact(wider.data(), wider.size()));
+        Bytes trailing = *f;
+        trailing.push_back(0);
+        CHECK_FALSE(codec::ignoredCoreFrameExact(trailing.data(), trailing.size()));
+        CHECK_FALSE(codec::ignoredCoreFrameExact(f->data(), f->size() - 1));
+    }
 }
