@@ -3,8 +3,8 @@
 #
 #   cluster_tools::runtime                  (every configuration, pure POSIX) Supervisor (main's sigtimedwait loop,
 #                                           duty watchdog, stop path, exit seam, NonBlockingLogWriter), HttpServer,
-#                                           LogRing, StatusBoardT, IdleStrategy, DriverTimeout, DirProbe,
-#                                           StorageStarvation; header-only parts plus one static library.
+#                                           LogRing, JournalLine, StatusBoardT, IdleStrategy, DriverTimeout,
+#                                           DirProbe, StorageStarvation; header-only parts plus one static library.
 #   cluster_tools::runtime_aeron            (WITH_AERON) ConductorWatch, the client-conductor heartbeat check.
 #   cluster_tools::runtime_embedded_driver  (WITH_AERON and CT_BUILD_MEDIA_DRIVER) the embedded media driver: an
 #                                           interface target whose source (EmbeddedDriver.cpp) each final target
@@ -18,7 +18,7 @@
 #
 # Headers install under include/cluster_tools/runtime/; the namespace is cluster_tools::runtime.
 
-add_library(ct_runtime STATIC src/HttpServer.cpp src/Supervisor.cpp)
+add_library(ct_runtime STATIC src/HttpServer.cpp src/JournalLine.cpp src/Supervisor.cpp)
 add_library(cluster_tools::runtime ALIAS ct_runtime)
 set_target_properties(ct_runtime PROPERTIES EXPORT_NAME runtime)
 target_include_directories(ct_runtime PUBLIC
@@ -35,6 +35,13 @@ if(BUILD_TESTING)
     target_compile_definitions(ct_runtime_idle_tests PRIVATE CT_MEDIA_DRIVER_DIR="${PROJECT_SOURCE_DIR}/deploy/media-driver")
     target_compile_options(ct_runtime_idle_tests PRIVATE -Wall -Wextra)
     add_test(NAME runtime.idle_mode COMMAND ct_runtime_idle_tests)
+
+    # The shape of a log line under the systemd journal and everywhere else
+    add_executable(ct_runtime_journal_line_tests tests/JournalLineTest.cpp)
+    target_link_libraries(ct_runtime_journal_line_tests PRIVATE ct_runtime)
+    target_include_directories(ct_runtime_journal_line_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    target_compile_options(ct_runtime_journal_line_tests PRIVATE -Wall -Wextra)
+    add_test(NAME runtime.journal_line COMMAND ct_runtime_journal_line_tests)
 endif()
 
 # The embedded driver's one source file: the build tree's ct-forwarder and ct-bridge compile it into their final targets

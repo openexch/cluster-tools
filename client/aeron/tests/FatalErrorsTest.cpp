@@ -3,6 +3,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -167,4 +172,28 @@ TEST_CASE("connectAeron refuses to run without a monitor it can own")
 {
     AeronClientOptions options;
     CHECK_THROWS_AS(connectAeron(options, nullptr), std::invalid_argument);
+}
+
+TEST_CASE("under the journal a non-fatal client error is one warning entry")
+{
+    std::FILE *journal = std::tmpfile();
+    REQUIRE(nullptr != journal);
+    struct stat st{};
+    REQUIRE(0 == ::fstat(::fileno(journal), &st));
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    REQUIRE(STDERR_FILENO == ::dup2(::fileno(journal), STDERR_FILENO));
+    ::setenv("JOURNAL_STREAM", (std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino)).c_str(), 1);
+    AeronFatalMonitor monitor([](const std::string &) {});
+    monitor.onError(std::runtime_error("unknown host\n[resolve, x.c:1] core-9"));
+    ::unsetenv("JOURNAL_STREAM");
+    monitor.onError(std::runtime_error("unknown host"));
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::string text(4096, '\0');
+    const ssize_t n = ::pread(::fileno(journal), text.data(), text.size(), 0);
+    text.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
+    std::fclose(journal);
+    CHECK(text == "<4>aeron client error (non-fatal): unknown host; [resolve, x.c:1] core-9\n"
+        "aeron client error (non-fatal): unknown host\n");
 }

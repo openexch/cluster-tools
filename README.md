@@ -145,7 +145,7 @@ target_link_libraries(my-process PRIVATE cluster_tools::runtime_embedded_driver 
 | Component | Configuration | Content |
 |---|---|---|
 | `client_core` | every | endpoints, credentials, backoff, client settings, protocol vocabulary |
-| `runtime` | every | Supervisor, HttpServer, LogRing, StatusBoardT, IdleStrategy, DriverTimeout, DirProbe, StorageStarvation |
+| `runtime` | every | Supervisor, HttpServer, LogRing, JournalLine, StatusBoardT, IdleStrategy, DriverTimeout, DirProbe, StorageStarvation |
 | `client` | `WITH_AERON` | the `ClusterClient` state machine and `CoreSessionRegistrar` (header-only) |
 | `client_aeron` | `WITH_AERON` | the Aeron transport and the fatal-error policy |
 | `runtime_aeron` | `WITH_AERON` | ConductorWatch |

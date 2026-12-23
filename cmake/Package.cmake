@@ -10,8 +10,8 @@
 # Components (each a target cluster_tools::<name>; a requested component the build did not make fails find_package
 # and names it):
 #   every configuration   client_core    endpoints, credentials, backoff, client settings, protocol vocabulary
-#                         runtime        Supervisor, HttpServer, LogRing, StatusBoardT, IdleStrategy, DriverTimeout,
-#                                        DirProbe, StorageStarvation
+#                         runtime        Supervisor, HttpServer, LogRing, JournalLine, StatusBoardT, IdleStrategy,
+#                                        DriverTimeout, DirProbe, StorageStarvation
 #   WITH_AERON            client         the ClusterClient state machine and the core session registrar (header-only)
 #                         client_aeron   the Aeron transport and the fatal-error policy
 #                         runtime_aeron  ConductorWatch
