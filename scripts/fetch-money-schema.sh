@@ -30,7 +30,7 @@ SCHEMA_PATH=$(lock money_schema_path)
 MAIN=refs/remotes/origin/main
 git -C "$REPO" rev-parse --verify --quiet "$MAIN^{commit}" >/dev/null \
     || { echo "FATAL: $REPO has no $MAIN (clone core with main's history)" >&2; exit 1; }
-FIRST=$(git -C "$REPO" log --reverse --format=%H --find-object="$BLOB" "$MAIN" -- "$SCHEMA_PATH" | head -n1)
+FIRST=$(git -C "$REPO" log --reverse --format=%H --find-object="$BLOB" "$MAIN" -- "$SCHEMA_PATH" | sed -n 1p)
 if [ -z "$FIRST" ]; then
     echo "FATAL: money_schema_blob $BLOB was never $SCHEMA_PATH on core main ($REPO $MAIN)" >&2
     exit 1
