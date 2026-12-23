@@ -36,6 +36,9 @@
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::wrapFrame;
+
 using namespace cluster_tools::client;
 using cluster_tools::client::aeron_transport::AeronClientOptions;
 using cluster_tools::client::aeron_transport::AeronFatalMonitor;
@@ -449,7 +452,7 @@ int scenarioLeaderKill(const std::string &dir, const std::string &ingress, const
     // are in flight when the leader dies.
     std::uint8_t query[64];
     money::QueryFeedPosition q;
-    q.wrapAndApplyHeader(reinterpret_cast<char *>(query), 0, sizeof(query)).correlationId(1);
+    wrapFrame(q, reinterpret_cast<char *>(query), sizeof(query), MONEY_WIRE_LOWEST).correlationId(1);
     const std::size_t queryLength = money::MessageHeader::encodedLength() + q.encodedLength();
     std::int64_t nextQuery = 0;
     auto offerQueries = [&]

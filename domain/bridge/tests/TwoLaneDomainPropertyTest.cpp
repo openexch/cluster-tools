@@ -64,6 +64,8 @@
 #include <set>
 #include <sstream>
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_test;
 
 namespace {
@@ -598,6 +600,7 @@ struct Lane final : CorePort
 
     Lane(Run &r, int s, int inc, std::int64_t id, const std::vector<int> &ns, int lg);
 
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *frame, std::size_t length) noexcept override;
 
     std::uint64_t forwarded() const

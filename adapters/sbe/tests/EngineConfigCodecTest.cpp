@@ -15,6 +15,8 @@
 
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::ORDER_WIRE_LOWEST;
+
 namespace me = com::match::infrastructure::generated;
 namespace domain = cluster_tools::domain;
 namespace sbe_adapter = cluster_tools::sbe_adapter;
@@ -53,14 +55,14 @@ TEST_CASE("encodeEngineConfig reproduces the Java EngineConfig v14 golden byte f
 {
     const domain::EngineConfig config = goldenConfig();
     REQUIRE(domain::invalidReason(config).empty());
-    const auto frame = sbe_adapter::encodeEngineConfig(domain::normalized(config));
+    const auto frame = sbe_adapter::encodeEngineConfig(domain::normalized(config), ORDER_WIRE_LOWEST);
     REQUIRE(frame.ok());
     CHECK(frame.value() == JAVA_ENGINE_CONFIG_V14);
 }
 
 TEST_CASE("the encoded frame decodes through the generated codec at v14 with the four v12 root fields")
 {
-    const auto frame = sbe_adapter::encodeEngineConfig(goldenConfig());
+    const auto frame = sbe_adapter::encodeEngineConfig(goldenConfig(), ORDER_WIRE_LOWEST);
     REQUIRE(frame.ok());
     std::vector<std::uint8_t> bytes = frame.value();
     char *p = reinterpret_cast<char *>(bytes.data());
@@ -74,4 +76,14 @@ TEST_CASE("the encoded frame decodes through the generated codec at v14 with the
     CHECK(decoded.genesisId() == 0x0102030405060708LL);
     CHECK(decoded.maxWireVersion() == 14u);
     CHECK(decoded.markets().count() == 2);
+}
+
+TEST_CASE("encodeEngineConfig stamps the version it is given and changes nothing else")
+{
+    const auto frame = sbe_adapter::encodeEngineConfig(domain::normalized(goldenConfig()), domain::OrderWire{ 0x0F10 });
+    REQUIRE(frame.ok());
+    std::vector<std::uint8_t> golden = JAVA_ENGINE_CONFIG_V14;
+    golden[6] = 0x10;
+    golden[7] = 0x0F;
+    CHECK(frame.value() == golden);
 }

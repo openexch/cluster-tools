@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "cluster_tools/client/Protocol.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/bridge/Ports.h"
 #include "cluster_tools/domain/bridge/Types.h"
 
@@ -50,10 +51,13 @@ template<typename CoreClient>
 class CorePortAdapter final : public domain::bridge::CorePort
 {
 public:
-    CorePortAdapter(CoreClient &client, AppCounters &counters, OfferObserver *observer) :
-        m_client(client), m_counters(counters), m_observer(observer)
+    CorePortAdapter(CoreClient &client, const domain::LinkWire<domain::MoneyWire> &wire, AppCounters &counters,
+        OfferObserver *observer) :
+        m_client(client), m_wire(wire), m_counters(counters), m_observer(observer)
     {
     }
+
+    domain::MoneyWire wire() const noexcept override { return m_wire.forConnection(m_client.sessionEpoch()); }
 
     domain::bridge::OfferOutcome tryOffer(const std::uint8_t *frame, std::size_t length) noexcept override
     {
@@ -84,6 +88,7 @@ public:
 
 private:
     CoreClient &m_client;
+    const domain::LinkWire<domain::MoneyWire> &m_wire;
     AppCounters &m_counters;
     OfferObserver *m_observer;
     std::uint64_t m_offers = 0;

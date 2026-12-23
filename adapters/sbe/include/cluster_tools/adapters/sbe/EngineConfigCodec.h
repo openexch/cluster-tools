@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cluster_tools/domain/EngineConfig.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/ports/Result.h"
 
 // EngineConfigCodec — encodes the domain EngineConfig as match order-schema bytes
@@ -34,7 +35,7 @@ struct EngineConfigWireInfo
 
 EngineConfigWireInfo engineConfigWireInfo() noexcept;
 
-ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config);
+ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config, domain::OrderWire version);
 
 }}
 

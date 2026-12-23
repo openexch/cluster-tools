@@ -21,6 +21,11 @@ using wire::CoreFrame;
 
 namespace {
 
+// Every verb starts a new session and sends before it receives, and a genesis finds nothing recorded: the generation's
+// lowest versions, which an engine accepts in every state.
+constexpr domain::MoneyWire MONEY_WIRE = domain::MONEY_WIRE_LOWEST;
+constexpr domain::OrderWire ORDER_WIRE = domain::ORDER_WIRE_LOWEST;
+
 // The core's genesis limits record (CoreLimitsSet description: version 0, 900000 ms, 256, 65536). Only the
 // LIMITS_STEP negative control judges against it.
 constexpr Limits GENESIS_LIMITS_RECORD{ 0, 900'000, 256, 65'536 };
@@ -385,7 +390,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core = CoreObserved{};
     CoreFrame end;
     std::int64_t corr = nextCorrelation();
-    if (!coreRequest(wire::queryFeedPosition(corr), corr, CoreFrame::Kind::FEED_POSITION, nullptr, end, error))
+    if (!coreRequest(wire::queryFeedPosition(corr, MONEY_WIRE), corr, CoreFrame::Kind::FEED_POSITION, nullptr, end, error))
     {
         error = "QueryFeedPosition: " + error;
         return false;
@@ -398,7 +403,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.haltReason = end.report.haltReason;
 
     corr = nextCorrelation();
-    if (!coreRequest(wire::requestCoreConfig(corr), corr, CoreFrame::Kind::CORE_CONFIG_REPORT, nullptr, end, error))
+    if (!coreRequest(wire::requestCoreConfig(corr, MONEY_WIRE), corr, CoreFrame::Kind::CORE_CONFIG_REPORT, nullptr, end, error))
     {
         error = "RequestCoreConfig: " + error;
         return false;
@@ -419,7 +424,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.maxWireVersion = r.maxWireVersion;
 
     corr = nextCorrelation();
-    if (!coreRequest(wire::requestBalanceSnapshot(corr), corr, CoreFrame::Kind::BALANCE_END,
+    if (!coreRequest(wire::requestBalanceSnapshot(corr, MONEY_WIRE), corr, CoreFrame::Kind::BALANCE_END,
             [&](const CoreFrame &f) {
                 if (CoreFrame::Kind::BALANCE_ROWS == f.kind)
                 {
@@ -440,7 +445,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     }
 
     corr = nextCorrelation();
-    if (!coreRequest(wire::requestHoldSnapshot(corr), corr, CoreFrame::Kind::HOLD_END, nullptr, end, error))
+    if (!coreRequest(wire::requestHoldSnapshot(corr, MONEY_WIRE), corr, CoreFrame::Kind::HOLD_END, nullptr, end, error))
     {
         error = "RequestHoldSnapshot: " + error;
         return false;
@@ -448,7 +453,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.holds = static_cast<std::size_t>(end.count < 0 ? 0 : end.count);
 
     corr = nextCorrelation();
-    if (!coreRequest(wire::requestOrderSnapshot(corr, 0), corr, CoreFrame::Kind::ORDER_END, nullptr, end, error))
+    if (!coreRequest(wire::requestOrderSnapshot(corr, 0, MONEY_WIRE), corr, CoreFrame::Kind::ORDER_END, nullptr, end, error))
     {
         error = "RequestOrderSnapshot: " + error;
         return false;
@@ -604,7 +609,7 @@ int GenesisRunner::runPhase(Phase phase)
 int GenesisRunner::phaseMeGenesis()
 {
     std::string error;
-    const wire::Bytes frame = wire::engineConfig(m_plan, error);
+    const wire::Bytes frame = wire::engineConfig(m_plan, ORDER_WIRE, error);
     if (frame.empty())
     {
         return fail(Phase::ME_GENESIS, "the EngineConfig does not encode: " + error);
@@ -633,7 +638,7 @@ int GenesisRunner::phaseArmMoneyJournal()
 {
     std::string error;
     Link *admin = coreAdmin(error);
-    if (nullptr == admin || !send(*admin, wire::setMoneyJournal(nextCorrelation(), true), error))
+    if (nullptr == admin || !send(*admin, wire::setMoneyJournal(nextCorrelation(), true, MONEY_WIRE), error))
     {
         return fail(Phase::ARM_MONEY_JOURNAL, "SetMoneyJournal: " + error);
     }
@@ -643,7 +648,7 @@ int GenesisRunner::phaseArmMoneyJournal()
     {
         CoreFrame end;
         const std::int64_t corr = nextCorrelation();
-        if (!coreRequest(wire::queryFeedPosition(corr), corr, CoreFrame::Kind::FEED_POSITION, nullptr, end, error))
+        if (!coreRequest(wire::queryFeedPosition(corr, MONEY_WIRE), corr, CoreFrame::Kind::FEED_POSITION, nullptr, end, error))
         {
             return fail(Phase::ARM_MONEY_JOURNAL, "QueryFeedPosition: " + error);
         }
@@ -672,7 +677,7 @@ int GenesisRunner::phaseCoreGenesis()
         const std::string what = "CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
             str(CORE_BEHAVIOR);
         if (!adminCommand(what.c_str(), wire::T_CORE_CONFIG,
-                wire::coreConfig(corr, CORE_GENESIS_CONFIG_VERSION, CORE_BEHAVIOR, m_plan), corr, ack, error))
+                wire::coreConfig(corr, CORE_GENESIS_CONFIG_VERSION, CORE_BEHAVIOR, m_plan, MONEY_WIRE), corr, ack, error))
         {
             return fail(Phase::CORE_GENESIS, error);
         }
@@ -720,7 +725,7 @@ int GenesisRunner::phaseCoreGenesis()
     {
         tries++;
         const std::int64_t corr = nextCorrelation();
-        if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0), corr, last,
+        if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0, MONEY_WIRE), corr, last,
                 error))
         {
             return fail(Phase::CORE_GENESIS, error);
@@ -752,7 +757,8 @@ int GenesisRunner::phaseConfigureRisk()
         CoreFrame ack;
         const std::int64_t corr = nextCorrelation();
         const std::string what = "RiskConfigSet market " + str(row.marketId);
-        if (!adminCommand(what.c_str(), wire::T_RISK_CONFIG_SET, wire::riskConfigSet(corr, m_plan.riskConfigVersion, row),
+        if (!adminCommand(what.c_str(), wire::T_RISK_CONFIG_SET,
+                wire::riskConfigSet(corr, m_plan.riskConfigVersion, row, MONEY_WIRE),
                 corr, ack, error))
         {
             return fail(Phase::CONFIGURE_RISK, error);
@@ -767,7 +773,7 @@ int GenesisRunner::phaseConfigureRisk()
     {
         CoreFrame ack;
         const std::int64_t corr = nextCorrelation();
-        if (!adminCommand("CoreLimitsSet", wire::T_CORE_LIMITS_SET, wire::coreLimitsSet(corr, m_plan.limits), corr, ack,
+        if (!adminCommand("CoreLimitsSet", wire::T_CORE_LIMITS_SET, wire::coreLimitsSet(corr, m_plan.limits, MONEY_WIRE), corr, ack,
                 error))
         {
             return fail(Phase::CONFIGURE_RISK, error);
@@ -810,7 +816,7 @@ int GenesisRunner::phaseFund(const Observed &observed)
         const std::int64_t corr = nextCorrelation();
         std::string why;
         tool->pumpUntil([](const std::uint8_t *, std::size_t) { return false; }, 0, why);
-        if (!send(*tool, wire::deposit(corr, row), error))
+        if (!send(*tool, wire::deposit(corr, row, MONEY_WIRE), error))
         {
             return fail(Phase::FUND, "deposit " + str(static_cast<std::int64_t>(n)) + ": " + error);
         }
@@ -1078,7 +1084,7 @@ int GenesisRunner::openGate()
     }
     CoreFrame ack;
     const std::int64_t corr = nextCorrelation();
-    if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0), corr, ack,
+    if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0, MONEY_WIRE), corr, ack,
             error))
     {
         m_out << "open_gate: before " << was << ", after not read\n";

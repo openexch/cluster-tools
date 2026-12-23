@@ -218,7 +218,13 @@ id and checked to their exact shape too; one off its shape also stops with F11:
 
 The version check is exact as well: a frame of the money schema (core) or the order schema (ME) at any other
 version stops the process (exit 78: F9_MONEY_VERSION / F9_ME_VERSION in ct-forwarder, F10_WRONG_CORE_VERSION in
-ct-bridge). There is no mixed-version window: a money-schema or order-schema version bump is a coordinated
+ct-bridge); a version above the one the binary was built with is refused the same way and never answered in.
+
+What the binaries send names, in its header, the version the engine itself writes: the version of the last frame
+received on that connection, 14 until the first one arrives and again after a reconnect. The core link and the ME
+link are separate. `RegisterSession` and everything `ct-genesis` sends always name 14.
+
+There is no mixed-version window: a money-schema or order-schema version bump is a coordinated
 roll. Install ct-forwarder and ct-bridge built at the new pin first; they refuse the engines' old-version frames
 and stay stopped (78, no restart) while the engines roll; start them again once the engines run the new version.
 Rolling an engine first stops the old ct binaries the same way, with the new frames already flowing. The pinned schemas are also checked in CI (`adapters.sbe_schema_coverage`): every template in them is either

@@ -15,6 +15,13 @@ if(BUILD_TESTING)
     target_compile_options(ct_domain_engine_config_tests PRIVATE -Wall -Wextra)
     add_test(NAME domain.engine_config COMMAND ct_domain_engine_config_tests)
 
+    add_executable(ct_domain_engine_wire_tests tests/EngineWireTest.cpp)
+    target_link_libraries(ct_domain_engine_wire_tests PRIVATE ct_domain)
+    target_include_directories(ct_domain_engine_wire_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    target_compile_features(ct_domain_engine_wire_tests PRIVATE cxx_std_20)
+    target_compile_options(ct_domain_engine_wire_tests PRIVATE -Wall -Wextra)
+    add_test(NAME domain.engine_wire COMMAND ct_domain_engine_wire_tests)
+
     # Negative control: the same tests over a seamed copy of the library (CT_TEST_DISABLE_GENESIS_ID_POSITIVE reverts
     # the genesisId rule to "== 0 only"); never linked into a tool
     add_library(ct_domain_seamed STATIC src/EngineConfig.cpp)

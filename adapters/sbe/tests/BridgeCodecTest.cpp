@@ -25,6 +25,8 @@
 #include "golden/feed_frames.inc"
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_codec_test;
 using cluster_tools::sbe_adapter::bridge_codec::BridgeCodec;
 using cluster_tools::sbe_adapter::bridge_codec::EgressEvent;
@@ -247,7 +249,7 @@ TEST_CASE("RawEnumsAreWrittenVerbatim")
             Bytes r = randomRecord(rng, f.t, 1);
             r[f.in] = static_cast<std::uint8_t>(v);
             std::uint8_t out[512];
-            const std::size_t n = codec.encodeRecord(r.data(), r.size(), out, sizeof(out));
+            const std::size_t n = codec.encodeRecord(r.data(), r.size(), out, sizeof(out), MONEY_WIRE_LOWEST);
             REQUIRE(n > f.out);
             wrong += out[f.out] == static_cast<std::uint8_t>(v) ? 0 : 1;
         }
@@ -264,7 +266,7 @@ TEST_CASE("RawEnumsAreWrittenVerbatim")
             t.record[8 + 84] = static_cast<std::uint8_t>(v);
         }
         std::uint8_t out[512];
-        const std::size_t n = codec.encodeTradeBatch(trades, 2, out, sizeof(out));
+        const std::size_t n = codec.encodeTradeBatch(trades, 2, out, sizeof(out), MONEY_WIRE_LOWEST);
         REQUIRE(n == 12 + 2 * 109);
         CHECK(out[12 + 68] == static_cast<std::uint8_t>(v));
         CHECK(out[12 + 109 + 68] == static_cast<std::uint8_t>(v));
@@ -313,9 +315,9 @@ TEST_CASE("BridgeEgressCodecTest.decodesTheCoreEgressAndEncodesTheControlFramesL
     BridgeCodec codec;
     std::uint8_t out[128];
     std::size_t n = codec.encodeFeedHalt(0x0102030405060708LL, bridge::HaltReason::GAP, 0x1112131415161718LL,
-        0x2122232425262728LL, 0x3132333435363738LL, 0x4142434445464748LL, out, sizeof(out));
+        0x2122232425262728LL, 0x3132333435363738LL, 0x4142434445464748LL, out, sizeof(out), MONEY_WIRE_LOWEST);
     CHECK(Bytes(out, out + n) == JAVA_FEED_HALT);
-    n = codec.encodeQuery(0x5152535455565758LL, out, sizeof(out));
+    n = codec.encodeQuery(0x5152535455565758LL, out, sizeof(out), MONEY_WIRE_LOWEST);
     CHECK(Bytes(out, out + n) == JAVA_QUERY_FEED_POSITION);
 
     // a v6 report (the version byte and the v6 block length of 25) and a short block are MALFORMED
@@ -477,14 +479,14 @@ TEST_CASE("BridgeCodecTest.aRecordOffItsTemplateShapeIsNotEncoded")
     std::mt19937_64 rng(3);
     Bytes r = randomRecord(rng, 1);
     std::uint8_t out[8192];
-    CHECK(codec.encodeRecord(r.data(), r.size() - 1, out, sizeof(out)) == 0);
-    CHECK(codec.encodeRecord(r.data(), r.size(), out, 100) == 0);
+    CHECK(codec.encodeRecord(r.data(), r.size() - 1, out, sizeof(out), MONEY_WIRE_LOWEST) == 0);
+    CHECK(codec.encodeRecord(r.data(), r.size(), out, 100, MONEY_WIRE_LOWEST) == 0);
     Bytes rel = randomRecord(rng, 4, 49);
-    CHECK(codec.encodeRecord(rel.data(), rel.size(), out, sizeof(out)) == 0); // 49 > 48 entries
+    CHECK(codec.encodeRecord(rel.data(), rel.size(), out, sizeof(out), MONEY_WIRE_LOWEST) == 0); // 49 > 48 entries
     put16(r, 4, 3);
-    CHECK(codec.encodeRecord(r.data(), r.size(), out, sizeof(out)) == 0);
+    CHECK(codec.encodeRecord(r.data(), r.size(), out, sizeof(out), MONEY_WIRE_LOWEST) == 0);
     StagedTrade one[1];
-    CHECK(codec.encodeTradeBatch(one, 1, out, sizeof(out)) == 0);
+    CHECK(codec.encodeTradeBatch(one, 1, out, sizeof(out), MONEY_WIRE_LOWEST) == 0);
 }
 
 // The two egress frames the app reads (OrderReject 101, SettlementApplied 13) against the Java encoders'
@@ -534,7 +536,7 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     const std::int64_t meTimeUs = d.clusterTimeUs();
     BridgeCodec codec;
     std::uint8_t out[8192];
-    const std::size_t n61 = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out));
+    const std::size_t n61 = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out), MONEY_WIRE_LOWEST);
     REQUIRE(n61 > 0);
     Visited v;
     CHECK(1 == BridgeCodec::visitTrades(out, n61, &onTrade, &v));
@@ -548,22 +550,22 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
         std::memcpy(staged[i].record, trade.data(), bridge::TRADE_RECORD_LENGTH);
         staged[i].seq = static_cast<std::int64_t>(i);
     }
-    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), out, sizeof(out));
+    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), out, sizeof(out), MONEY_WIRE_LOWEST);
     REQUIRE(n62 > 0);
     Visited b;
     CHECK(64 == BridgeCodec::visitTrades(out, n62, &onTrade, &b));
     CHECK(b.trades.back().second == meTimeUs);
     // any other frame: nothing visited
-    const std::size_t nq = codec.encodeQuery(1, out, sizeof(out));
+    const std::size_t nq = codec.encodeQuery(1, out, sizeof(out), MONEY_WIRE_LOWEST);
     CHECK(0 == BridgeCodec::visitTrades(out, nq, &onTrade, &b));
     // exact: a trailing byte on either frame, or a 62 entry block one byte larger, visits nothing
     CHECK(0 == BridgeCodec::visitTrades(out, 0, &onTrade, &b));
-    const std::size_t n61b = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out));
+    const std::size_t n61b = codec.encodeRecord(trade.data(), trade.size(), out, sizeof(out), MONEY_WIRE_LOWEST);
     Bytes one(out, out + n61b);
     one.push_back(0);
     Visited none;
     CHECK(0 == BridgeCodec::visitTrades(one.data(), one.size(), &onTrade, &none));
-    const std::size_t n62b = codec.encodeTradeBatch(staged.data(), 2, out, sizeof(out));
+    const std::size_t n62b = codec.encodeTradeBatch(staged.data(), 2, out, sizeof(out), MONEY_WIRE_LOWEST);
     Bytes batch(out, out + n62b);
     Bytes batchTrailing = batch;
     batchTrailing.push_back(0);
@@ -578,4 +580,38 @@ TEST_CASE("BridgeAppCodecTest.tradeGetterReadsTheGeneratedOffsets")
     CHECK(0 == BridgeCodec::visitTrades(widerEntries.data(), widerEntries.size(), &onTrade, &none));
     CHECK(none.trades.empty());
     CHECK(2 == BridgeCodec::visitTrades(batch.data(), batch.size(), &onTrade, &none));
+}
+
+TEST_CASE("BridgeCodecTest.everyEncoderStampsTheVersionItIsGiven")
+{
+    constexpr std::uint16_t OTHER = 0x0F10;
+    const cluster_tools::domain::MoneyWire lowest = MONEY_WIRE_LOWEST;
+    const cluster_tools::domain::MoneyWire other{ OTHER };
+    std::mt19937_64 rng(11);
+    BridgeCodec codec;
+    std::uint8_t a[512], b[512];
+    const auto check = [&](std::size_t n, std::size_t m) {
+        REQUIRE(n > 8);
+        REQUIRE(n == m);
+        CHECK(static_cast<int>(a[6] | (a[7] << 8)) == lowest.value);
+        CHECK(static_cast<int>(b[6] | (b[7] << 8)) == OTHER);
+        CHECK(Bytes(a, a + 6) == Bytes(b, b + 6));
+        CHECK(Bytes(a + 8, a + n) == Bytes(b + 8, b + n));
+    };
+    for (std::uint16_t t = 1; t <= 5; ++t)
+    {
+        CAPTURE(t);
+        const Bytes r = randomRecord(rng, t, 1);
+        check(codec.encodeRecord(r.data(), r.size(), a, sizeof(a), lowest), codec.encodeRecord(r.data(), r.size(), b, sizeof(b), other));
+    }
+    StagedTrade trades[2];
+    for (auto &t : trades)
+    {
+        const Bytes r = randomRecord(rng, 1);
+        std::memcpy(t.record, r.data(), r.size());
+    }
+    check(codec.encodeTradeBatch(trades, 2, a, sizeof(a), lowest), codec.encodeTradeBatch(trades, 2, b, sizeof(b), other));
+    check(codec.encodeFeedHalt(1, bridge::HaltReason::GAP, 2, 3, 4, 5, a, sizeof(a), lowest),
+        codec.encodeFeedHalt(1, bridge::HaltReason::GAP, 2, 3, 4, 5, b, sizeof(b), other));
+    check(codec.encodeQuery(1, a, sizeof(a), lowest), codec.encodeQuery(1, b, sizeof(b), other));
 }

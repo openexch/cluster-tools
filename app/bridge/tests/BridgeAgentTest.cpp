@@ -12,6 +12,8 @@
 
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_app_test;
 
 namespace {
@@ -333,6 +335,41 @@ TEST_CASE("BridgeAgentTest.wrongMoneyVersionExits78")
         CHECK(r.agent->stopReason().exitCode == 78);
         CHECK(std::string(r.agent->stopReason().code) == "F10_WRONG_CORE_VERSION");
     }
+}
+
+TEST_CASE("BridgeAgentTest.stampsTheVersionTheCoreWrites")
+{
+    const std::uint16_t lowest = MONEY_WIRE_LOWEST.value;
+    const auto version = [](const AppFrame &f) { return static_cast<std::uint16_t>(f.payload[6] | (f.payload[7] << 8)); };
+    AppRig r(1, [&](app::AgentSettings &s) {
+        s.newestMoneyWire = cluster_tools::domain::MoneyWire{ static_cast<std::uint16_t>(lowest + 1) };
+    });
+    SimRecording &recording = r.journal(0, 1, 5);
+    r.bringUp();
+    r.runFor(100 * MS);
+    for (const AppFrame &f : r.frames)
+    {
+        CHECK(version(f) == lowest);
+    }
+    // a frame of the next version: what is offered before the core's next frame names it too. The codec reads only this
+    // build's version, so the frame is one the agent counts, not one it halts on.
+    const std::size_t before = r.frames.size();
+    r.holdEgress = true;
+    Bytes next = settlementAppliedFrame(1);
+    next[6]++;
+    r.inject(next, r.term);
+    appendJournal(r.archive(0), recording, 6, 9);
+    REQUIRE(r.runUntil([&] { return r.frames.size() > before; }));
+    CHECK(version(r.frames.back()) == lowest + 1);
+    CHECK_FALSE(r.agent->stopReason().set());
+    // a new session registers with the lowest version
+    r.closeSession();
+    r.holdEgress = false;
+    const std::size_t registrations = r.registerCorrelations.size();
+    REQUIRE(r.runUntil([&] { return r.registerCorrelations.size() > registrations; }, 30 * SECOND));
+    const auto last = std::find_if(r.frames.rbegin(), r.frames.rend(), [](const AppFrame &f) { return f.registerSession; });
+    REQUIRE(last != r.frames.rend());
+    CHECK(version(*last) == lowest);
 }
 
 TEST_CASE("BridgeAgentTest.invalidQueryRejectExits70")

@@ -435,7 +435,8 @@ bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, const Head
     return true;
 }
 
-std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity, const PendingRequest &request) noexcept
+std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity, const PendingRequest &request,
+    domain::MoneyWire version) noexcept
 {
     if (nullptr == out || capacity < REQUEST_PENDING_FRAME_LENGTH)
     {
@@ -444,7 +445,7 @@ std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity
     try
     {
         money::RequestPendingDispatch e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
             .correlationId(request.correlationId)
             .fromDispatchSeq(request.fromDispatchSeq)
             .maxEntries(request.maxEntries);
@@ -479,7 +480,8 @@ bool decodeStartCheckState(const std::uint8_t *frame, std::size_t length, const 
 }
 
 std::size_t encodeStartCheckReport(std::uint8_t *out, std::size_t capacity, std::int64_t correlationId,
-    const domain::forwarder::CheckName &check, std::int64_t journalHead) noexcept
+    const domain::forwarder::CheckName &check, std::int64_t journalHead,
+    domain::MoneyWire version) noexcept
 {
     if (nullptr == out || capacity < START_CHECK_REPORT_FRAME_LENGTH)
     {
@@ -488,7 +490,7 @@ std::size_t encodeStartCheckReport(std::uint8_t *out, std::size_t capacity, std:
     try
     {
         money::StartCheckReport e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
             .correlationId(correlationId)
             .part(money::StartCheckPart::MATCH);
         e.checksCount(1).next().term(check.term).checkTimeUs(check.timeUs).value(journalHead);
@@ -500,7 +502,8 @@ std::size_t encodeStartCheckReport(std::uint8_t *out, std::size_t capacity, std:
     }
 }
 
-std::size_t encodeRequestJournalHead(std::uint8_t *out, std::size_t capacity, const domain::forwarder::CheckName &check) noexcept
+std::size_t encodeRequestJournalHead(std::uint8_t *out, std::size_t capacity, const domain::forwarder::CheckName &check,
+    domain::OrderWire version) noexcept
 {
     if (nullptr == out || capacity < REQUEST_JOURNAL_HEAD_FRAME_LENGTH)
     {
@@ -509,7 +512,7 @@ std::size_t encodeRequestJournalHead(std::uint8_t *out, std::size_t capacity, co
     try
     {
         me::RequestJournalHead e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity).checkTerm(check.term).checkTimeUs(check.timeUs);
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version).checkTerm(check.term).checkTimeUs(check.timeUs);
         return MESSAGE_HEADER_LENGTH + e.encodedLength();
     }
     catch (const std::exception &)
@@ -542,7 +545,8 @@ bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const H
     return true;
 }
 
-std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &c) noexcept
+std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &c,
+    domain::OrderWire version) noexcept
 {
     if (nullptr == out || capacity < DURABLE_COMMAND_FRAME_LENGTH)
     {
@@ -551,7 +555,7 @@ std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const 
     try
     {
         me::DurableOrderCommand e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
             .commandIdHigh(c.commandIdHigh)
             .commandIdLow(c.commandIdLow)
             .userId(c.userId)
@@ -575,7 +579,8 @@ std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const 
 }
 
 std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std::int64_t releaseSeq,
-    const ReleaseEntry *entries, std::uint32_t n) noexcept
+    const ReleaseEntry *entries, std::uint32_t n,
+    domain::OrderWire version) noexcept
 {
     if (nullptr == out || nullptr == entries || 0 == n || n > 0xFFFF || capacity < releaseFrameLength(n))
     {
@@ -584,7 +589,7 @@ std::size_t encodeReleaseCommandIds(std::uint8_t *out, std::size_t capacity, std
     try
     {
         me::ReleaseCommandIds e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity).releaseSeq(releaseSeq);
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version).releaseSeq(releaseSeq);
         auto &group = e.releasesCount(static_cast<std::uint16_t>(n));
         for (std::uint32_t i = 0; i < n; i++)
         {
@@ -807,7 +812,8 @@ bool decodeTradeBatch(const std::uint8_t *frame, std::size_t length, const Heade
     return true;
 }
 
-std::size_t encodeMarketTick(std::uint8_t *out, std::size_t capacity, const MarketTick &t) noexcept
+std::size_t encodeMarketTick(std::uint8_t *out, std::size_t capacity, const MarketTick &t,
+    domain::MoneyWire version) noexcept
 {
     if (nullptr == out || capacity < MARKET_TICK_FRAME_LENGTH)
     {
@@ -816,7 +822,7 @@ std::size_t encodeMarketTick(std::uint8_t *out, std::size_t capacity, const Mark
     try
     {
         money::MarketTick e;
-        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
             .marketId(t.marketId)
             .bookVersion(t.bookVersion)
             .bestBid(t.bestBid)

@@ -13,6 +13,7 @@
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/CoreNames.h"
 #include "cluster_tools/domain/forwarder/AdmissionWatcher.h"
 #include "cluster_tools/domain/forwarder/BookLadder.h"
@@ -94,6 +95,9 @@ struct AgentSettings
     const char *build = "unknown"; // source_sha, /health.build
     std::int64_t reconnectBackoffInitialNs = 1'000'000'000LL;
     std::int64_t reconnectBackoffMaxNs = 30'000'000'000LL;
+    // The newest schema versions this build reads and encodes; a test names others.
+    domain::MoneyWire newestMoneyWire{ sbe_adapter::forwarder_codec::MONEY_VERSION };
+    domain::OrderWire newestOrderWire{ sbe_adapter::forwarder_codec::MATCH_VERSION };
 };
 
 template<typename CoreClient, typename MeClient>
@@ -113,6 +117,8 @@ public:
         m_me(me),
         m_settings(settings),
         m_log(log),
+        m_coreWire(domain::MONEY_WIRE_LOWEST, settings.newestMoneyWire),
+        m_meWire(domain::ORDER_WIRE_LOWEST, settings.newestOrderWire),
         m_resync(m_ring),
         m_stitcher(settings.marketCount),
         m_tickSink(*this),
@@ -837,11 +843,11 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "not the money schema");
             return;
         }
-        if (codec::MONEY_VERSION != h.version)
+        if (!m_coreWire.onFrame(m_core.sessionEpoch(), h.version)) // a known one stamps what is offered on this connection
         {
             stop(EXIT_CONFIG, "F9_MONEY_VERSION", "core frame template %u has money-schema version %u, this binary speaks %u",
                 static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version),
-                static_cast<unsigned>(codec::MONEY_VERSION));
+                static_cast<unsigned>(m_coreWire.newest().value));
             return;
         }
         m_resync.onCoreFrame(m_now); // T9: every core frame of this term restarts the 108 timer
@@ -1102,11 +1108,11 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "not the order schema");
             return;
         }
-        if (codec::MATCH_VERSION != h.version)
+        if (!m_meWire.onFrame(m_me.sessionEpoch(), h.version))
         {
             stop(EXIT_CONFIG, "F9_ME_VERSION", "ME frame template %u has order-schema version %u, this binary speaks %u",
                 static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version),
-                static_cast<unsigned>(codec::MATCH_VERSION));
+                static_cast<unsigned>(m_meWire.newest().value));
             return;
         }
         if (codec::T_CLUSTER_HEARTBEAT == h.templateId)
@@ -1233,6 +1239,10 @@ private:
         }
     }
 
+    // What a frame offered on each link now is stamped with: the two links never share it.
+    domain::MoneyWire coreWire() const noexcept { return m_coreWire.forConnection(m_core.sessionEpoch()); }
+    domain::OrderWire meWire() const noexcept { return m_meWire.forConnection(m_me.sessionEpoch()); }
+
     // One question to the ME and one report to the core at most per iteration; a refused offer is tried again at the
     // next one. An ordinary leader change opens and ends a check within milliseconds, so only a long one is logged.
     int stepStartCheck()
@@ -1251,7 +1261,7 @@ private:
         int work = 0;
         if (MeLink::BOUND == m_meLink && m_startCheck.askDue(m_now))
         {
-            const std::size_t length = codec::encodeRequestJournalHead(m_askFrame, sizeof(m_askFrame), m_startCheck.check());
+            const std::size_t length = codec::encodeRequestJournalHead(m_askFrame, sizeof(m_askFrame), m_startCheck.check(), meWire());
             if (0 == length)
             {
                 stop(EXIT_SOFTWARE, "F2_ENCODE_11", "RequestJournalHead did not encode");
@@ -1267,7 +1277,7 @@ private:
         if (CoreLink::REGISTERED == m_coreLink && m_startCheck.reportDue(m_now))
         {
             const std::size_t length = codec::encodeStartCheckReport(m_reportFrame, sizeof(m_reportFrame),
-                m_startCheckCorrelation + 1, m_startCheck.check(), m_startCheck.head());
+                m_startCheckCorrelation + 1, m_startCheck.check(), m_startCheck.head(), coreWire());
             if (0 == length)
             {
                 stop(EXIT_SOFTWARE, "F2_ENCODE_83", "StartCheckReport did not encode");
@@ -1366,7 +1376,7 @@ private:
         tick.lastTradePrice = c.tradePrice;
         tick.lastTradeId = c.tradeId;
         tick.meEpoch = m_binder.epoch();
-        const std::size_t length = codec::encodeMarketTick(m_tickFrame, sizeof(m_tickFrame), tick);
+        const std::size_t length = codec::encodeMarketTick(m_tickFrame, sizeof(m_tickFrame), tick, coreWire());
         if (0 == length)
         {
             stop(EXIT_SOFTWARE, "F2_ENCODE_60", "MarketTick did not encode (market %d)", market);
@@ -1409,7 +1419,7 @@ private:
         {
             return 0;
         }
-        const std::size_t length = codec::encodeRequestPendingDispatch(m_requestFrame, sizeof(m_requestFrame), *request);
+        const std::size_t length = codec::encodeRequestPendingDispatch(m_requestFrame, sizeof(m_requestFrame), *request, coreWire());
         if (0 == length)
         {
             stop(EXIT_SOFTWARE, "F2_ENCODE_65", "RequestPendingDispatch did not encode");
@@ -1446,7 +1456,7 @@ private:
             std::size_t length = 0;
             if (FrameType::COMMAND == plan.type)
             {
-                length = codec::encodeDurableCommand(m_meFrame, sizeof(m_meFrame), m_ring.at(0).command);
+                length = codec::encodeDurableCommand(m_meFrame, sizeof(m_meFrame), m_ring.at(0).command, meWire());
             }
             else
             {
@@ -1455,7 +1465,7 @@ private:
                 {
                     m_releaseScratch[i] = m_ring.at(i).release;
                 }
-                length = codec::encodeReleaseCommandIds(m_meFrame, sizeof(m_meFrame), plan.firstSeq, m_releaseScratch, n);
+                length = codec::encodeReleaseCommandIds(m_meFrame, sizeof(m_meFrame), plan.firstSeq, m_releaseScratch, n, meWire());
             }
             if (0 == length)
             {
@@ -1540,6 +1550,8 @@ private:
     MeClient &m_me;
     AgentSettings m_settings;
     LogRing *m_log;
+    domain::LinkWire<domain::MoneyWire> m_coreWire; // what the core writes on its connection
+    domain::LinkWire<domain::OrderWire> m_meWire;   // what the ME writes on its connection
 
     domain::forwarder::SendRing m_ring;
     domain::forwarder::ResyncMachine m_resync;

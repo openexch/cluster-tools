@@ -28,7 +28,7 @@ EngineConfigWireInfo engineConfigWireInfo() noexcept
         mm::EngineConfig::sbeTemplateId() };
 }
 
-ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config)
+ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config, domain::OrderWire version)
 {
     using ResultType = ports::Result<std::vector<std::uint8_t>>;
 
@@ -52,7 +52,7 @@ ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::Engine
             config.markets.size() * mm::EngineConfig::Markets::sbeBlockLength());
 
         mm::EngineConfig encoder;
-        encoder.wrapAndApplyHeader(reinterpret_cast<char *>(frame.data()), 0, frame.size())
+        domain::wrapFrame(encoder, reinterpret_cast<char *>(frame.data()), frame.size(), version)
             .configVersion(static_cast<std::uint32_t>(config.configVersion))
             .impl(domain::EngineImpl::ARRAY == config.impl
                 ? mm::EngineImpl::ARRAY : mm::EngineImpl::DIRECT)

@@ -29,6 +29,9 @@
 
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::ORDER_WIRE_LOWEST;
+
 using namespace cluster_tools::domain::forwarder;
 namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
 namespace money = com::openexchange::core::infrastructure::generated;
@@ -90,7 +93,7 @@ Dispatch e2e(int i)
 Bytes encode(const DurableCommand &c)
 {
     Bytes out(codec::DURABLE_COMMAND_FRAME_LENGTH + 16, 0xEE);
-    const std::size_t n = codec::encodeDurableCommand(out.data(), out.size(), c);
+    const std::size_t n = codec::encodeDurableCommand(out.data(), out.size(), c, ORDER_WIRE_LOWEST);
     REQUIRE(n == codec::DURABLE_COMMAND_FRAME_LENGTH);
     out.resize(n);
     return out;
@@ -100,7 +103,7 @@ Bytes encode(std::int64_t releaseSeq, const std::vector<ReleaseEntry> &entries)
 {
     Bytes out(codec::RELEASE_FRAME_MAX_LENGTH + 64, 0xEE);
     const std::size_t n = codec::encodeReleaseCommandIds(out.data(), out.size(), releaseSeq, entries.data(),
-        static_cast<std::uint32_t>(entries.size()));
+        static_cast<std::uint32_t>(entries.size()), ORDER_WIRE_LOWEST);
     REQUIRE(n == codec::releaseFrameLength(static_cast<std::uint32_t>(entries.size())));
     out.resize(n);
     return out;
@@ -226,16 +229,16 @@ TEST_CASE("ForwarderCodecTest.requestPendingDispatchEncodesByteEqualToJava")
     probe.correlationId = 0x6502;
     probe.fromDispatchSeq = 777;
     probe.maxEntries = 0;
-    std::size_t n = codec::encodeRequestPendingDispatch(out.data(), out.size(), probe);
+    std::size_t n = codec::encodeRequestPendingDispatch(out.data(), out.size(), probe, MONEY_WIRE_LOWEST);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_REQUEST_PENDING_DISPATCH_PROBE);
     PendingRequest page;
     page.kind = RequestKind::PAGE;
     page.correlationId = 0x6503;
     page.fromDispatchSeq = 778;
     page.maxEntries = 4096;
-    n = codec::encodeRequestPendingDispatch(out.data(), out.size(), page);
+    n = codec::encodeRequestPendingDispatch(out.data(), out.size(), page, MONEY_WIRE_LOWEST);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_REQUEST_PENDING_DISPATCH_PAGE);
-    CHECK(codec::encodeRequestPendingDispatch(out.data(), 27, page) == 0); // too small: nothing, no throw
+    CHECK(codec::encodeRequestPendingDispatch(out.data(), 27, page, MONEY_WIRE_LOWEST) == 0); // too small: nothing, no throw
 }
 
 TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
@@ -248,7 +251,7 @@ TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
     REQUIRE(classify(bad).cls == DispatchClass::CARRIER);
     CHECK(encode(carrierCommand(bad)) == JAVA_DURABLE_ORDER_COMMAND_V12_CARRIER);
     Bytes small(87);
-    CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0))) == 0);
+    CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0)), ORDER_WIRE_LOWEST) == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.template10EncodesByteEqualToJava")
@@ -262,7 +265,7 @@ TEST_CASE("ForwarderCodecTest.template10EncodesByteEqualToJava")
     const Bytes frame = encode(9000, many);
     CHECK(frame == JAVA_RELEASE_COMMAND_IDS_V12_48);
     CHECK(frame.size() == 836);
-    CHECK(codec::encodeReleaseCommandIds(nullptr, 0, 1, many.data(), 1) == 0);
+    CHECK(codec::encodeReleaseCommandIds(nullptr, 0, 1, many.data(), 1, ORDER_WIRE_LOWEST) == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.endToEndJavaBatchToJavaMeFrames")
@@ -730,12 +733,12 @@ TEST_CASE("ForwarderCodecTest.marketTickEncodesByteEqualToJava")
     t.lastTradeId = 0x1112131415161718LL;
     t.meEpoch = 0x2122232425262728LL;
     Bytes out(codec::MARKET_TICK_FRAME_LENGTH + 16, 0xEE);
-    const std::size_t n = codec::encodeMarketTick(out.data(), out.size(), t);
+    const std::size_t n = codec::encodeMarketTick(out.data(), out.size(), t, MONEY_WIRE_LOWEST);
     REQUIRE(n == 60);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_MARKET_TICK_V7);
     Bytes small(59);
-    CHECK(codec::encodeMarketTick(small.data(), small.size(), t) == 0); // too small: nothing, no throw
-    CHECK(codec::encodeMarketTick(nullptr, 0, t) == 0);
+    CHECK(codec::encodeMarketTick(small.data(), small.size(), t, MONEY_WIRE_LOWEST) == 0); // too small: nothing, no throw
+    CHECK(codec::encodeMarketTick(nullptr, 0, t, MONEY_WIRE_LOWEST) == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.wrongTemplateIsRefused")
@@ -1076,13 +1079,13 @@ TEST_CASE("ForwarderCodecTest.journalHeadQuestionAnswerAndReportMatchJava")
 {
     const CheckName check{ 12, 1'700'000'000'000'001LL };
     Bytes ask(codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH);
-    REQUIRE(codec::encodeRequestJournalHead(ask.data(), ask.size(), check) == ask.size());
+    REQUIRE(codec::encodeRequestJournalHead(ask.data(), ask.size(), check, ORDER_WIRE_LOWEST) == ask.size());
     CHECK(ask == JAVA_REQUEST_JOURNAL_HEAD);
-    CHECK(codec::encodeRequestJournalHead(ask.data(), ask.size() - 1, check) == 0);
+    CHECK(codec::encodeRequestJournalHead(ask.data(), ask.size() - 1, check, ORDER_WIRE_LOWEST) == 0);
     Bytes report(codec::START_CHECK_REPORT_FRAME_LENGTH);
-    REQUIRE(codec::encodeStartCheckReport(report.data(), report.size(), 0x8301, check, 0x1112131415161718LL) == report.size());
+    REQUIRE(codec::encodeStartCheckReport(report.data(), report.size(), 0x8301, check, 0x1112131415161718LL, MONEY_WIRE_LOWEST) == report.size());
     CHECK(report == JAVA_START_CHECK_REPORT);
-    CHECK(codec::encodeStartCheckReport(report.data(), report.size() - 1, 1, check, 1) == 0);
+    CHECK(codec::encodeStartCheckReport(report.data(), report.size() - 1, 1, check, 1, MONEY_WIRE_LOWEST) == 0);
 
     const Bytes answer = JAVA_JOURNAL_HEAD;
     codec::JournalHeadView v;
@@ -1094,4 +1097,40 @@ TEST_CASE("ForwarderCodecTest.journalHeadQuestionAnswerAndReportMatchJava")
     CHECK_FALSE(codec::decodeJournalHead(answer.data(), answer.size() - 1, headerOf(answer), v));
     const Bytes heartbeat = JAVA_CLUSTER_HEARTBEAT;
     CHECK_FALSE(codec::decodeJournalHead(heartbeat.data(), heartbeat.size(), headerOf(heartbeat), v));
+}
+
+TEST_CASE("ForwarderCodecTest.everyEncoderStampsTheVersionItIsGiven")
+{
+    constexpr std::uint16_t OTHER = 0x0F10;
+    const cluster_tools::domain::MoneyWire money{ OTHER };
+    const cluster_tools::domain::OrderWire order{ OTHER };
+    Bytes out(codec::RELEASE_FRAME_MAX_LENGTH, 0xEE);
+    // the golden frame with only the version of its header changed
+    const auto check = [&](std::size_t n, Bytes golden) {
+        golden[6] = OTHER & 0xff;
+        golden[7] = OTHER >> 8;
+        CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == golden);
+    };
+    const DurableCommand create = verbatimCommand(e2e(0));
+    check(codec::encodeDurableCommand(out.data(), out.size(), create, order), JAVA_DURABLE_ORDER_COMMAND_V12_CREATE);
+    const ReleaseEntry release = releaseEntry(e2e(3));
+    check(codec::encodeReleaseCommandIds(out.data(), out.size(), 504, &release, 1, order), JAVA_RELEASE_COMMAND_IDS_V12_1);
+    const CheckName name{ 12, 1'700'000'000'000'001LL };
+    check(codec::encodeRequestJournalHead(out.data(), out.size(), name, order), JAVA_REQUEST_JOURNAL_HEAD);
+    check(codec::encodeStartCheckReport(out.data(), out.size(), 0x8301, name, 0x1112131415161718LL, money), JAVA_START_CHECK_REPORT);
+    PendingRequest page;
+    page.kind = RequestKind::PAGE;
+    page.correlationId = 0x6503;
+    page.fromDispatchSeq = 778;
+    page.maxEntries = 4096;
+    check(codec::encodeRequestPendingDispatch(out.data(), out.size(), page, money), JAVA_REQUEST_PENDING_DISPATCH_PAGE);
+    MarketTick t;
+    t.marketId = 3;
+    t.bookVersion = 0x0102030405060708LL;
+    t.bestBid = 1'499'000'001LL;
+    t.bestAsk = 1'500'000'002LL;
+    t.lastTradePrice = 1'499'500'003LL;
+    t.lastTradeId = 0x1112131415161718LL;
+    t.meEpoch = 0x2122232425262728LL;
+    check(codec::encodeMarketTick(out.data(), out.size(), t, money), JAVA_MARKET_TICK_V7);
 }

@@ -87,6 +87,9 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/archive/include/" DESTINATION "${CMAKE_
     FILES_MATCHING PATTERN "*.h")
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/domain/forwarder/include/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
     FILES_MATCHING PATTERN "*.h")
+# The one header of domain/include the installed headers include.
+install(FILES "${PROJECT_SOURCE_DIR}/domain/include/cluster_tools/domain/EngineWire.h"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/cluster_tools/domain")
 if(WITH_BRIDGE)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/archive/aeron/include/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
         FILES_MATCHING PATTERN "*.h")

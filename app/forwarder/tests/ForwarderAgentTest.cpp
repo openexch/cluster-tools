@@ -15,6 +15,9 @@
 
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::ORDER_WIRE_LOWEST;
+
 using namespace cluster_tools::app::forwarder;
 using namespace cluster_tools::app::forwarder::test;
 namespace fd = cluster_tools::domain::forwarder;
@@ -57,7 +60,7 @@ ReleaseFrame decodeRelease(const Bytes &payload)
 Bytes encoded(const fd::DurableCommand &c)
 {
     Bytes out(codec::DURABLE_COMMAND_FRAME_LENGTH);
-    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), c) == out.size());
+    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), c, ORDER_WIRE_LOWEST) == out.size());
     return out;
 }
 
@@ -1890,4 +1893,50 @@ TEST_CASE("ForwarderAgentTest.startCheckFramesOffTheirExactShapeHalt")
         CHECK(r.agent.stopReason().exitCode == EXIT_CONFIG);
         CHECK(std::string(r.agent.stopReason().code) == "F11_UNKNOWN_FRAME");
     }
+}
+
+TEST_CASE("ForwarderAgentTest.eachLinkStampsTheVersionItsEngineWrites")
+{
+    const auto version = [](const Offered &o) { return static_cast<int>(o.payload[6] | (o.payload[7] << 8)); };
+    const auto next = [](Bytes frame) {
+        frame[6]++;
+        return frame;
+    };
+    const int lowest = MONEY_WIRE_LOWEST.value;
+    AgentSettings settings = agentSettings();
+    settings.newestMoneyWire = cluster_tools::domain::MoneyWire{ static_cast<std::uint16_t>(lowest + 1) };
+    settings.newestOrderWire = cluster_tools::domain::OrderWire{ static_cast<std::uint16_t>(lowest + 1) };
+    Rig r(settings);
+    r.bringUp();
+    CHECK(version(r.coreOffers(80).back()) == lowest);
+
+    // the core writes the next version, the ME does not
+    r.core_(next(startCheckState({ CHECK_A })));
+    r.cycles(2);
+    REQUIRE(ofTemplate(r.meOffers(), 11).size() == 1);
+    CHECK(version(ofTemplate(r.meOffers(), 11).back()) == lowest);
+    r.me_(journalHead(CHECK_A, 40));
+    r.cycles(2);
+    REQUIRE(r.coreOffers(83).size() == 1);
+    CHECK(version(r.coreOffers(83).back()) == lowest + 1);
+
+    // the ME follows; the core falls back to the version of its last frame
+    r.me_(next(heartbeat(EPOCH)));
+    r.core_(startCheckState({ CHECK_A }));
+    r.runLive(1100 * MS);
+    r.me_(next(heartbeat(EPOCH)));
+    r.core_(batchFrame({ create(1, 1001) }));
+    r.cycles(3);
+    REQUIRE(ofTemplate(r.meOffers(), 9).size() == 1);
+    CHECK(version(ofTemplate(r.meOffers(), 9).back()) == lowest + 1);
+
+    // a new core session registers with the lowest version, whatever the last one spoke
+    r.core_(next(startCheckState({ CHECK_A })));
+    r.cycles(2);
+    const std::size_t registrations = r.coreOffers(80).size();
+    r.coreT.pushSessionEvent(0, r.coreSession, r.coreTerm, 0, cc::EventCode::CLOSED, "closed", CORE_IMAGE);
+    r.runFor(2500 * MS);
+    REQUIRE(r.coreOffers(80).size() > registrations);
+    CHECK(version(r.coreOffers(80).back()) == lowest);
+    CHECK_FALSE(r.agent.stopReason().set());
 }

@@ -53,6 +53,9 @@
 #include <sstream>
 #include <sys/wait.h>
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::wrapFrame;
+
 using namespace cluster_tools::archive;
 using namespace cluster_tools::domain::bridge;
 using cluster_tools::sbe_adapter::bridge_codec::BridgeCodec;
@@ -159,6 +162,7 @@ struct OracleCore : CorePort
 
     OracleCore(ct_oracle::ServeClient &s, std::int64_t sess, std::mt19937_64 &r) : serve(s), session(sess), rng(r) {}
 
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *f, std::size_t n) noexcept override
     {
         if (retry > 0 && std::uniform_real_distribution<double>(0, 1)(rng) < retry)
@@ -520,7 +524,7 @@ void sendGate(ct_oracle::ServeClient &serve, std::int64_t corr, std::int32_t mar
 {
     char buf[256] = {};
     money::OrderEntryGate g;
-    g.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(corr).marketId(market)
+    wrapFrame(g, buf, sizeof(buf), MONEY_WIRE_LOWEST).correlationId(corr).marketId(market)
         .state(open ? money::GateState::OPEN : money::GateState::SUSPENDED).reason(money::GateReason::ADMIN);
     const ct_oracle::Bytes f = moneyFrame(g);
     (void)serve.frame(ADMIN_SESSION, f.data(), f.size());
@@ -534,7 +538,7 @@ void sendTradeTicks(ct_oracle::ServeClient &serve, std::int64_t meEpoch, std::in
     {
         char buf[256] = {};
         money::MarketTick t;
-        t.wrapAndApplyHeader(buf, 0, sizeof(buf)).marketId(m).bookVersion(1'000'000).bestBid(0).bestAsk(0)
+        wrapFrame(t, buf, sizeof(buf), MONEY_WIRE_LOWEST).marketId(m).bookVersion(1'000'000).bestBid(0).bestAsk(0)
             .lastTradePrice(100'0000'0000LL).lastTradeId(1'000'000).meEpoch(meEpoch);
         const ct_oracle::Bytes f = moneyFrame(t);
         (void)serve.frame(FORWARDER_SESSION, f.data(), f.size());
@@ -545,7 +549,7 @@ void sendDeposit(ct_oracle::ServeClient &serve, std::int64_t amount)
 {
     char buf[256] = {};
     money::Deposit d;
-    d.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(0xDE1).userId(1).assetId(0).amount(amount).requestIdHigh(0xDE1)
+    wrapFrame(d, buf, sizeof(buf), MONEY_WIRE_LOWEST).correlationId(0xDE1).userId(1).assetId(0).amount(amount).requestIdHigh(0xDE1)
         .requestIdLow(1);
     const ct_oracle::Bytes f = moneyFrame(d);
     (void)serve.frame(TREASURY_SESSION, f.data(), f.size());

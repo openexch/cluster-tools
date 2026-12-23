@@ -16,7 +16,7 @@ std::size_t Stager::cap() const noexcept
 }
 
 ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, std::uint16_t templateId,
-    const OfferedRecord &meta, FrameOutput &out) noexcept
+    const OfferedRecord &meta, FrameOutput &out, MoneyWire version) noexcept
 {
     ForwardResult result;
     if (archive::TEMPLATE_TRADE == templateId)
@@ -29,7 +29,7 @@ ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, st
         if (m_size >= cap())
         {
             // before staging a trade when the cap is staged (a back-pressured cap flush): flush first
-            result.step = flush(out);
+            result.step = flush(out, version);
             if (StepResult::OK != result.step)
             {
                 return result;
@@ -50,19 +50,19 @@ ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, st
         ++m_size;
         if (m_size == cap())
         {
-            result.flush = flush(out); // after staging the 64th: at once (back-pressure keeps the 64)
+            result.flush = flush(out, version); // after staging the 64th: at once (back-pressure keeps the 64)
         }
         return result;
     }
     if (!empty() && !disabled(Rule::FLUSH_BEFORE_NON_TRADE_OFF))
     {
-        result.step = flush(out); // before any non-trade record (back-pressure: the record is redelivered)
+        result.step = flush(out, version); // before any non-trade record (back-pressure: the record is redelivered)
         if (StepResult::OK != result.step)
         {
             return result;
         }
     }
-    const std::size_t n = m_encoder.encodeRecord(record, length, m_out, sizeof(m_out));
+    const std::size_t n = m_encoder.encodeRecord(record, length, m_out, sizeof(m_out), version);
     if (0 == n)
     {
         result.step = StepResult::ENCODER_FAILED;
@@ -72,7 +72,7 @@ ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, st
     return result;
 }
 
-StepResult Stager::flush(FrameOutput &out) noexcept
+StepResult Stager::flush(FrameOutput &out, MoneyWire version) noexcept
 {
     if (0 == m_size)
     {
@@ -83,12 +83,12 @@ StepResult Stager::flush(FrameOutput &out) noexcept
     std::uint16_t moneyTemplate = 0;
     if (1 == m_size)
     {
-        n = m_encoder.encodeRecord(m_trades[0].record, TRADE_RECORD_LENGTH, m_out, sizeof(m_out));
+        n = m_encoder.encodeRecord(m_trades[0].record, TRADE_RECORD_LENGTH, m_out, sizeof(m_out), version);
         moneyTemplate = T_ME_JOURNAL_TRADE;
     }
     else
     {
-        n = m_encoder.encodeTradeBatch(m_trades, m_size, m_out, sizeof(m_out));
+        n = m_encoder.encodeTradeBatch(m_trades, m_size, m_out, sizeof(m_out), version);
         moneyTemplate = T_ME_JOURNAL_TRADE_BATCH;
     }
     if (0 == n)

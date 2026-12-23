@@ -20,6 +20,7 @@
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/bridge/BridgeDomain.h"
 #include "cluster_tools/domain/bridge/BridgeMetrics.h"
 #include "cluster_tools/domain/bridge/BridgeSettings.h"
@@ -158,6 +159,8 @@ struct AgentSettings
     // The epoch-us clock of O3 (default: the system clock) and the 1 ms park of the invoker (default: sleep 1 ms).
     std::function<std::int64_t()> epochUs;
     std::function<void()> park;
+    // The newest money schema version this build reads and encodes; a test names another.
+    domain::MoneyWire newestMoneyWire{ sbe_adapter::bridge_codec::MONEY_VERSION };
 };
 
 namespace detail {
@@ -239,7 +242,8 @@ public:
         m_settings(std::move(settings)),
         m_log(log),
         m_heartbeat(heartbeat),
-        m_port(client, m_counters, this),
+        m_coreWire(domain::MONEY_WIRE_LOWEST, m_settings.newestMoneyWire),
+        m_port(client, m_coreWire, m_counters, this),
         m_domainSettings(domainSettings(m_settings)),
         m_domain(m_domainSettings, memo, archiveMetrics, encoder, m_port, m_metrics),
         m_registrar(client, registrarSettings(m_settings)),
@@ -915,13 +919,13 @@ private:
             haltUnknownFrame(m, ordinal, "not the money schema");
             return;
         }
-        // row 1: this binary speaks exactly the money version it was generated from (codec::MONEY_VERSION), in every
-        // link state
-        if (codec::MONEY_VERSION != version)
+        // row 1: a money version this binary does not know (the generation's lowest to codec::MONEY_VERSION) ends it, in
+        // every link state; a known one is what the frames offered on this connection are stamped with
+        if (!m_coreWire.onFrame(m_client.sessionEpoch(), version))
         {
             stop(EXIT_CONFIG, "F10_WRONG_CORE_VERSION", "core frame template %u has money-schema version %u; this binary "
                 "speaks %u (a wrong core for this binary)", static_cast<unsigned>(templateId), static_cast<unsigned>(version),
-                static_cast<unsigned>(codec::MONEY_VERSION));
+                static_cast<unsigned>(m_coreWire.newest().value));
             return;
         }
         switch (templateId)
@@ -1484,6 +1488,7 @@ private:
     std::uint64_t m_seenReplayStorage = 0;
     std::uint64_t m_seenReplayOther = 0;
     domain::bridge::BridgeMetrics m_metrics;
+    domain::LinkWire<domain::MoneyWire> m_coreWire; // what the core writes on this connection; the port stamps it
     CorePortAdapter<CoreClient> m_port;
     domain::bridge::BridgeSettings m_domainSettings;
     domain::bridge::BridgeDomain m_domain;

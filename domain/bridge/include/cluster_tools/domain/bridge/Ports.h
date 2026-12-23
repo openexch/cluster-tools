@@ -5,6 +5,7 @@
 // adapters/sbe BridgeCodec with the generated codecs; a fake one in the pure tests) and the core port
 // ClusterClient::tryOffer with its OfferStatus mapped onto OfferOutcome).
 
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/bridge/Types.h"
 
 #include <cstddef>
@@ -12,6 +13,7 @@
 
 namespace cluster_tools { namespace domain { namespace bridge {
 
+// Every encode is told the money schema version its frame names in the header.
 class FrameEncoder
 {
 public:
@@ -19,20 +21,23 @@ public:
     // One admitted schema 4 record of template 1..5 -> 61 / 63 / 64 / 67 / 68. Returns the frame length, 0 when the
     // record's length does not match its template or the output does not fit (behind the gate: impossible).
     virtual std::size_t encodeRecord(const std::uint8_t *record, std::size_t length, std::uint8_t *out,
-        std::size_t capacity) noexcept = 0;
+        std::size_t capacity, MoneyWire version) noexcept = 0;
     // n >= 2 staged trade records -> one 62.
     virtual std::size_t encodeTradeBatch(const StagedTrade *trades, std::size_t n, std::uint8_t *out,
-        std::size_t capacity) noexcept = 0;
+        std::size_t capacity, MoneyWire version) noexcept = 0;
     virtual std::size_t encodeFeedHalt(std::int64_t correlationId, HaltReason reason, std::int64_t meEpochSeen,
         std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out,
-        std::size_t capacity) noexcept = 0;
-    virtual std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity) noexcept = 0;
+        std::size_t capacity, MoneyWire version) noexcept = 0;
+    virtual std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
+        MoneyWire version) noexcept = 0;
 };
 
 class CorePort
 {
 public:
     virtual ~CorePort() = default;
+    // The money schema version a frame offered now is stamped with (EngineWire.h LinkWire).
+    virtual MoneyWire wire() const noexcept = 0;
     virtual OfferOutcome tryOffer(const std::uint8_t *frame, std::size_t length) noexcept = 0;
 };
 

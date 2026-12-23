@@ -106,29 +106,29 @@ Bytes finish(Bytes &buffer, Message &m)
 }
 
 template<typename Message>
-Message wrapOut(Bytes &buffer, std::size_t capacity)
+Message wrapOut(Bytes &buffer, std::size_t capacity, domain::MoneyWire version)
 {
     buffer.assign(capacity, 0);
     Message m;
-    m.wrapAndApplyHeader(reinterpret_cast<char *>(buffer.data()), 0, buffer.size());
+    domain::wrapFrame(m, reinterpret_cast<char *>(buffer.data()), buffer.size(), version);
     return m;
 }
 
 }
 
-Bytes setMoneyJournal(std::int64_t correlationId, bool enabled)
+Bytes setMoneyJournal(std::int64_t correlationId, bool enabled, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::SetMoneyJournal>(b, 64);
+    auto m = wrapOut<money::SetMoneyJournal>(b, 64, version);
     m.correlationId(correlationId).enabled(enabled ? money::BoolFlag::TRUE : money::BoolFlag::FALSE);
     return finish(b, m);
 }
 
 Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
-    const GenesisPlan &plan)
+    const GenesisPlan &plan, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * plan.markets.size() + 32 * plan.assets.size());
+    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * plan.markets.size() + 32 * plan.assets.size(), version);
     m.correlationId(correlationId).configVersion(configVersion).behaviorVersion(behaviorVersion).genesisId(plan.genesisId)
         .maxWireVersion(CORE_MAX_WIRE_VERSION);
     auto &markets = m.marketsCount(static_cast<std::uint16_t>(plan.markets.size()));
@@ -152,18 +152,18 @@ Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::u
     return finish(b, m);
 }
 
-Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId)
+Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::OrderEntryGate>(b, 64);
+    auto m = wrapOut<money::OrderEntryGate>(b, 64, version);
     m.correlationId(correlationId).marketId(marketId).state(money::GateState::OPEN).reason(money::GateReason::ADMIN);
     return finish(b, m);
 }
 
-Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &r)
+Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &r, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RiskConfigSet>(b, 128);
+    auto m = wrapOut<money::RiskConfigSet>(b, 128, version);
     m.correlationId(correlationId)
         .configVersion(configVersion)
         .marketId(r.marketId)
@@ -180,10 +180,10 @@ Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, con
     return finish(b, m);
 }
 
-Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l)
+Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::CoreLimitsSet>(b, 64);
+    auto m = wrapOut<money::CoreLimitsSet>(b, 64, version);
     m.correlationId(correlationId)
         .configVersion(l.configVersion)
         .requestTtlMs(l.requestTtlMs)
@@ -192,10 +192,10 @@ Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l)
     return finish(b, m);
 }
 
-Bytes deposit(std::int64_t correlationId, const Funding &d)
+Bytes deposit(std::int64_t correlationId, const Funding &d, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::Deposit>(b, 64);
+    auto m = wrapOut<money::Deposit>(b, 64, version);
     m.correlationId(correlationId)
         .userId(d.userId)
         .assetId(d.assetId)
@@ -205,49 +205,49 @@ Bytes deposit(std::int64_t correlationId, const Funding &d)
     return finish(b, m);
 }
 
-Bytes queryFeedPosition(std::int64_t correlationId)
+Bytes queryFeedPosition(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::QueryFeedPosition>(b, 32);
+    auto m = wrapOut<money::QueryFeedPosition>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestCoreConfig(std::int64_t correlationId)
+Bytes requestCoreConfig(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestCoreConfig>(b, 32);
+    auto m = wrapOut<money::RequestCoreConfig>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestBalanceSnapshot(std::int64_t correlationId)
+Bytes requestBalanceSnapshot(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestBalanceSnapshot>(b, 32);
+    auto m = wrapOut<money::RequestBalanceSnapshot>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestHoldSnapshot(std::int64_t correlationId)
+Bytes requestHoldSnapshot(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestHoldSnapshot>(b, 32);
+    auto m = wrapOut<money::RequestHoldSnapshot>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId)
+Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestOrderSnapshot>(b, 64);
+    auto m = wrapOut<money::RequestOrderSnapshot>(b, 64, version);
     m.correlationId(correlationId).userId(0).fromOrderId(fromOrderId);
     return finish(b, m);
 }
 
-Bytes engineConfig(const GenesisPlan &plan, std::string &error)
+Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error)
 {
-    auto encoded = sbe_adapter::encodeEngineConfig(plan.me);
+    auto encoded = sbe_adapter::encodeEngineConfig(plan.me, version);
     if (!encoded.ok())
     {
         error = encoded.error();

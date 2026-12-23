@@ -82,7 +82,8 @@ add_library(cluster_tools::forwarder_codec ALIAS ct_forwarder_codec)
 set_target_properties(ct_forwarder_codec PROPERTIES EXPORT_NAME forwarder_codec)
 add_dependencies(ct_forwarder_codec ct_sbe_generate)
 target_include_directories(ct_forwarder_codec PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/domain/forwarder/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/domain/forwarder/include>"
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/domain/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_features(ct_forwarder_codec PUBLIC cxx_std_20)
 target_link_libraries(ct_forwarder_codec PRIVATE ct_sbe_codecs
     INTERFACE "$<INSTALL_INTERFACE:cluster_tools::forwarder_domain>")
@@ -108,7 +109,7 @@ add_library(ct_bridge_codec STATIC src/BridgeCodec.cpp)
 add_library(cluster_tools::bridge_codec ALIAS ct_bridge_codec)
 add_dependencies(ct_bridge_codec ct_sbe_generate)
 target_include_directories(ct_bridge_codec PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/domain/bridge/include" "${PROJECT_SOURCE_DIR}/archive/include")
+    "${PROJECT_SOURCE_DIR}/domain/bridge/include" "${PROJECT_SOURCE_DIR}/domain/include" "${PROJECT_SOURCE_DIR}/archive/include")
 target_link_libraries(ct_bridge_codec PRIVATE ct_journal_codec ct_sbe_codecs)
 target_compile_options(ct_bridge_codec PRIVATE -Wall -Wextra)
 

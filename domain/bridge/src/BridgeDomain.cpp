@@ -146,7 +146,7 @@ bool BridgeDomain::handleStep(StepResult r) noexcept
 
 StepResult BridgeDomain::flushStaging() noexcept
 {
-    return m_stager.flush(m_output);
+    return m_stager.flush(m_output, m_core.wire());
 }
 
 void BridgeDomain::dropStaging() noexcept
@@ -500,7 +500,7 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         if (disabled(Rule::TERMINAL_INCLUSIVE) && archive::TEMPLATE_TERMINAL == p.templateId && seq == m_last)
         {
             // RED shape: the Java bridge's inclusive terminal boundary re-offers the 63 at the cursor
-            const std::size_t n = m_encoder.encodeRecord(frame.bytes, frame.length, m_frame, sizeof(m_frame));
+            const std::size_t n = m_encoder.encodeRecord(frame.bytes, frame.length, m_frame, sizeof(m_frame), m_core.wire());
             if (n > 0)
             {
                 (void)m_core.tryOffer(m_frame, n);
@@ -555,7 +555,7 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         meta.endPosition = frame.endPosition;
         meta.source = static_cast<std::uint16_t>(frame.sourceIndex);
         meta.keyIndex = keyIndex;
-        const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output);
+        const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output, m_core.wire());
         if (!handleStep(r.step))
         {
             return SinkAction::ABORT; // back-pressure: nothing advanced, the frame is redelivered
@@ -1266,7 +1266,7 @@ void BridgeDomain::offerFeedHalt() noexcept
     }
     const FeedHaltFields &f = m_halt.wire;
     const std::size_t n = m_encoder.encodeFeedHalt(m_halt.correlationId, f.reason, f.meEpochSeen, f.expected, f.seen,
-        m_settings.identity, m_frame, sizeof(m_frame));
+        m_settings.identity, m_frame, sizeof(m_frame), m_core.wire());
     if (0 == n)
     {
         m_fatal = Fatal::ENCODER_OVERFLOW;
@@ -1628,7 +1628,7 @@ void BridgeDomain::wantQueryNow() noexcept
 
 void BridgeDomain::offerQueryFrame() noexcept
 {
-    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, m_frame, sizeof(m_frame));
+    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, m_frame, sizeof(m_frame), m_core.wire());
     if (0 == n)
     {
         m_fatal = Fatal::ENCODER_OVERFLOW;

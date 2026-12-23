@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "cluster_tools/domain/EngineWire.h"
+
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisState.h"
 
@@ -44,23 +46,24 @@ inline constexpr std::uint16_t T_SET_MONEY_JOURNAL = 32;
 // money schema 12 (a clean genesis leaves no frame of an earlier version to accept).
 using genesis::CORE_MAX_WIRE_VERSION;
 
+// `version`: what the header names. This tool sends before it receives, so its caller passes the generation's lowest.
 // ---- encode (core) ----
-Bytes setMoneyJournal(std::int64_t correlationId, bool enabled);
+Bytes setMoneyJournal(std::int64_t correlationId, bool enabled, domain::MoneyWire version);
 Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
-    const GenesisPlan &plan);
-Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId);
-Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &row);
-Bytes coreLimitsSet(std::int64_t correlationId, const Limits &limits);
-Bytes deposit(std::int64_t correlationId, const Funding &row);
-Bytes queryFeedPosition(std::int64_t correlationId);
-Bytes requestCoreConfig(std::int64_t correlationId);
-Bytes requestBalanceSnapshot(std::int64_t correlationId);
-Bytes requestHoldSnapshot(std::int64_t correlationId);
-Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId);
+    const GenesisPlan &plan, domain::MoneyWire version);
+Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId, domain::MoneyWire version);
+Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &row, domain::MoneyWire version);
+Bytes coreLimitsSet(std::int64_t correlationId, const Limits &limits, domain::MoneyWire version);
+Bytes deposit(std::int64_t correlationId, const Funding &row, domain::MoneyWire version);
+Bytes queryFeedPosition(std::int64_t correlationId, domain::MoneyWire version);
+Bytes requestCoreConfig(std::int64_t correlationId, domain::MoneyWire version);
+Bytes requestBalanceSnapshot(std::int64_t correlationId, domain::MoneyWire version);
+Bytes requestHoldSnapshot(std::int64_t correlationId, domain::MoneyWire version);
+Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId, domain::MoneyWire version);
 
 // ---- encode (ME) ----
 // The EngineConfig of the plan (match template 8, wire v14), or an empty vector with `error`.
-Bytes engineConfig(const GenesisPlan &plan, std::string &error);
+Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error);
 
 // ---- decode ----
 struct CoreFrame

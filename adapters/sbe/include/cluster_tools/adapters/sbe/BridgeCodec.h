@@ -83,13 +83,14 @@ class BridgeCodec final : public domain::bridge::FrameEncoder
 {
 public:
     std::size_t encodeRecord(const std::uint8_t *record, std::size_t length, std::uint8_t *out,
-        std::size_t capacity) noexcept override;
+        std::size_t capacity, domain::MoneyWire version) noexcept override;
     std::size_t encodeTradeBatch(const StagedTrade *trades, std::size_t n, std::uint8_t *out,
-        std::size_t capacity) noexcept override;
+        std::size_t capacity, domain::MoneyWire version) noexcept override;
     std::size_t encodeFeedHalt(std::int64_t correlationId, HaltReason reason, std::int64_t meEpochSeen,
         std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out,
-        std::size_t capacity) noexcept override;
-    std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity) noexcept override;
+        std::size_t capacity, domain::MoneyWire version) noexcept override;
+    std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
+        domain::MoneyWire version) noexcept override;
 
     // Raw bytes for every enum (an unknown haltReason or reject reason is mapped by the domain, never thrown).
     static EgressKind decodeEgress(const std::uint8_t *frame, std::size_t length, EgressEvent &out) noexcept;

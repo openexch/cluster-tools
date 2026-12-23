@@ -23,6 +23,8 @@
 #include "genesis/GenesisSeams.h"
 #include "genesis/GenesisWire.h"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 namespace gn = cluster_tools::app::genesis;
 namespace fk = cluster_tools::app::genesis::fake;
 
@@ -451,7 +453,7 @@ TEST_CASE("the genesis CoreConfig is money v14: configVersion 1 at behaviour 5 w
     gn::seams::resetForTest();
     const gn::GenesisPlan p = plan();
     const gn::wire::Bytes b =
-        gn::wire::coreConfig(0x7001, gn::CORE_GENESIS_CONFIG_VERSION, gn::CORE_BEHAVIOR, p);
+        gn::wire::coreConfig(0x7001, gn::CORE_GENESIS_CONFIG_VERSION, gn::CORE_BEHAVIOR, p, MONEY_WIRE_LOWEST);
     REQUIRE(b.size() >= fk::money::MessageHeader::encodedLength());
     char *buf = const_cast<char *>(reinterpret_cast<const char *>(b.data()));
     fk::money::MessageHeader h(buf, b.size());
@@ -472,6 +474,18 @@ TEST_CASE("the genesis CoreConfig is money v14: configVersion 1 at behaviour 5 w
     CHECK(p.markets.size() == m.markets().count());
 }
 
+TEST_CASE("a command to the core names the version its caller gives")
+{
+    const gn::GenesisPlan p = plan();
+    const gn::wire::Bytes lowest = gn::wire::coreConfig(1, 1, 5, p, MONEY_WIRE_LOWEST);
+    gn::wire::Bytes other = gn::wire::coreConfig(1, 1, 5, p, cluster_tools::domain::MoneyWire{ 0x0F10 });
+    CHECK(0x10 == other[6]);
+    CHECK(0x0F == other[7]);
+    other[6] = lowest[6];
+    other[7] = lowest[7];
+    CHECK(lowest == other);
+}
+
 TEST_CASE("the fake core ADOPTs behaviour 5 only, and refuses a deposit before the genesis")
 {
     gn::seams::resetForTest();
@@ -482,7 +496,7 @@ TEST_CASE("the fake core ADOPTs behaviour 5 only, and refuses a deposit before t
         Harness h;
         fk::FakeLink link(h.clusters, fk::Principal::CORE_ADMIN);
         std::string error;
-        REQUIRE(link.send(gn::wire::coreConfig(0x7002, 1, behaviour, p), 0, error));
+        REQUIRE(link.send(gn::wire::coreConfig(0x7002, 1, behaviour, p, MONEY_WIRE_LOWEST), 0, error));
         const gn::wire::CoreFrame ack = gn::wire::decodeCore(link.inbox().front().data(), link.inbox().front().size());
         CHECK(gn::wire::ADMIN_REJECTED == ack.result);
         CHECK(0 == h.clusters.configVersion);
@@ -490,7 +504,7 @@ TEST_CASE("the fake core ADOPTs behaviour 5 only, and refuses a deposit before t
     Harness h;
     fk::FakeLink tool(h.clusters, fk::Principal::CORE_TOOL);
     std::string error;
-    REQUIRE(tool.send(gn::wire::deposit(0x7003, p.funding.front()), 0, error));
+    REQUIRE(tool.send(gn::wire::deposit(0x7003, p.funding.front(), MONEY_WIRE_LOWEST), 0, error));
     const gn::wire::CoreFrame reply = gn::wire::decodeCore(tool.inbox().front().data(), tool.inbox().front().size());
     CHECK(gn::wire::CoreFrame::Kind::ORDER_REJECT == reply.kind);
     CHECK(18 == reply.reason); // GATE_CLOSED
@@ -562,7 +576,7 @@ TEST_CASE("the fake core refuses a CoreConfig whose wire ceiling is outside [12,
     {
         CAPTURE(ceiling);
         Harness h;
-        gn::wire::Bytes b = gn::wire::coreConfig(0x7001, 1, 1, p);
+        gn::wire::Bytes b = gn::wire::coreConfig(0x7001, 1, 1, p, MONEY_WIRE_LOWEST);
         fk::money::CoreConfig m;
         m.wrapForEncode(reinterpret_cast<char *>(b.data()), fk::money::MessageHeader::encodedLength(), b.size());
         m.maxWireVersion(ceiling);

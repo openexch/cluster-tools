@@ -300,7 +300,7 @@ std::size_t BridgeCodec::frameLengthFor(const std::uint8_t *record, std::size_t 
 }
 
 std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t length, std::uint8_t *out,
-    std::size_t capacity) noexcept
+    std::size_t capacity, domain::MoneyWire version) noexcept
 {
     const std::size_t frame = frameLengthFor(record, length);
     if (0 == frame || capacity < frame)
@@ -314,7 +314,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
         case archive::TEMPLATE_TRADE:
         {
             money::MeJournalTrade e;
-            e.wrapAndApplyHeader(buf, 0, capacity);
+            domain::wrapFrame(e, buf, capacity, version);
             tradeRow(record, e);
             return MESSAGE_HEADER_LENGTH + e.encodedLength();
         }
@@ -323,7 +323,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             jr::Terminal d;
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::Terminal::sbeBlockLength(), JOURNAL_VERSION, length);
             money::MeJournalTerminal e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .orderId(d.orderId())
                 .userId(d.userId())
@@ -342,7 +342,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::CommandOutcome::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeCommandOutcome e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .commandIdHigh(d.commandIdHigh())
                 .commandIdLow(d.commandIdLow())
@@ -378,7 +378,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::CommandRelease::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeCommandRelease e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .journalSeq(head ? d.egressSeq() : d.journalSeq())
                 .meEpoch(d.meEpoch())
@@ -406,7 +406,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::EngineConfig::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeEngineConfig e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .journalSeq(head ? d.egressSeq() : d.journalSeq())
                 .meEpoch(d.meEpoch())
@@ -423,7 +423,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
 }
 
 std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t n, std::uint8_t *out,
-    std::size_t capacity) noexcept
+    std::size_t capacity, domain::MoneyWire version) noexcept
 {
     if (nullptr == trades || n < 2 || n > 64 || capacity < MESSAGE_HEADER_LENGTH + 4 + 109 * n)
     {
@@ -438,7 +438,7 @@ std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t
         }
     }
     money::MeJournalTradeBatch b;
-    b.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity);
+    domain::wrapFrame(b, reinterpret_cast<char *>(out), capacity, version);
     auto &group = b.tradesCount(static_cast<std::uint16_t>(n));
     for (std::size_t i = 0; i < n; ++i)
     {
@@ -448,14 +448,15 @@ std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t
 }
 
 std::size_t BridgeCodec::encodeFeedHalt(std::int64_t correlationId, HaltReason reason, std::int64_t meEpochSeen,
-    std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out, std::size_t capacity) noexcept
+    std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out, std::size_t capacity,
+    domain::MoneyWire version) noexcept
 {
     if (capacity < FEED_HALT_FRAME_LENGTH)
     {
         return 0;
     }
     money::FeedHalt e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+    domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
         .correlationId(correlationId)
         .reason(static_cast<money::FeedHaltReason::Value>(static_cast<std::uint8_t>(reason)))
         .meEpochSeen(meEpochSeen)
@@ -465,14 +466,15 @@ std::size_t BridgeCodec::encodeFeedHalt(std::int64_t correlationId, HaltReason r
     return MESSAGE_HEADER_LENGTH + e.encodedLength();
 }
 
-std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity) noexcept
+std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
+    domain::MoneyWire version) noexcept
 {
     if (capacity < QUERY_FRAME_LENGTH)
     {
         return 0;
     }
     money::QueryFeedPosition e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity).correlationId(correlationId);
+    domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version).correlationId(correlationId);
     return MESSAGE_HEADER_LENGTH + e.encodedLength();
 }
 
