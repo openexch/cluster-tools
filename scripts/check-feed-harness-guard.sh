@@ -15,9 +15,9 @@ FAILURES=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $2"; FAILURES=$((FAILURES + 1)); }
 
-MONEY=5e3e59148ec72438805f6ae872315e4a1de49fe94da9c3a93e39425c18850a00
+MONEY=0bf7ad749783c9b16fffc31ee1d68f33659046a1755bcc497149116558c4faf9
 JOURNAL=e59dcca1bd105f0d1485fb1e81c9b6125f3f415c7ca575bed8637ecca01f0597
-TREE=3b5024ba54a70e0896c54d3d4bc937c75c99388d2e9d8c7e7fece3f5a5a1d9f0
+TREE=f6eeb869b4527488ada7357c373a18048c1a61fc41b7f3586caca68fbbcfd221
 
 # jar <out> <properties text>: a zip holding only META-INF/feed-harness.properties
 jar() {
