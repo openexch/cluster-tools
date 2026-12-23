@@ -35,6 +35,11 @@ ForwarderSnapshot fixed()
     s.registrationDuplicate = 1;
     s.registrationSends = 5;
     s.meEpochReconnects = 2;
+    s.startCheckOpen = true;
+    s.startCheckOpenAgeMs = 1500;
+    s.counters.startCheckAsked = 3;
+    s.counters.startCheckReported = 2;
+    s.counters.startCheckAnswersDropped = 1;
     s.meEgressAgeMs = 120;
     s.mode = 1;
     s.cursor = 9000;

@@ -36,6 +36,16 @@ forwarder_registration_total{result="duplicate"} 1
 forwarder_registration_total{result="rejected"} 0
 # TYPE forwarder_me_epoch_reconnects_total counter
 forwarder_me_epoch_reconnects_total 2
+# TYPE forwarder_start_check_open gauge
+forwarder_start_check_open 1
+# TYPE forwarder_start_check_open_age_ms gauge
+forwarder_start_check_open_age_ms 1500
+# TYPE forwarder_start_check_asked_total counter
+forwarder_start_check_asked_total 3
+# TYPE forwarder_start_check_reported_total counter
+forwarder_start_check_reported_total 2
+# TYPE forwarder_start_check_answers_dropped_total counter
+forwarder_start_check_answers_dropped_total 1
 # TYPE forwarder_me_egress_age_ms gauge
 forwarder_me_egress_age_ms 120
 # TYPE forwarder_mode gauge

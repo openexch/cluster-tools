@@ -21,6 +21,7 @@
 #include "cluster_tools/domain/forwarder/EpochBinder.h"
 #include "cluster_tools/domain/forwarder/ResyncMachine.h"
 #include "cluster_tools/domain/forwarder/SendRing.h"
+#include "cluster_tools/domain/forwarder/StartCheck.h"
 #include "cluster_tools/domain/forwarder/TestSeams.h"
 #include "cluster_tools/domain/forwarder/TickEmitter.h"
 
@@ -204,6 +205,7 @@ public:
             work += stepTicks(); // RED shape: ticks ahead of the 65
         }
         work += offerRequest();
+        work += stepStartCheck(); // before the ticks and the drain: a deep ring cannot hold it up
         if (!ticksFirst)
         {
             work += stepTicks();
@@ -265,6 +267,8 @@ public:
             s.registrationSends = r.sends;
         }
         s.meEpochReconnects = m_counters.meEpochReconnects;
+        s.startCheckOpen = m_startCheck.open();
+        s.startCheckOpenAgeMs = m_startCheck.openAgeNs(m_now) / 1'000'000;
         s.meEgressAgeMs = m_haveMeFrame ? (m_now - m_lastMeFrameNs) / 1'000'000 : -1;
         s.mode = static_cast<std::uint8_t>(m_resync.mode());
         s.cursor = m_resync.cursor();
@@ -317,6 +321,7 @@ public:
     const domain::forwarder::ForwarderCounters &counters() const noexcept { return m_counters; }
     const Registrar *registrar() const noexcept { return m_registrar ? &*m_registrar : nullptr; }
     std::int64_t lastSentSeq() const noexcept { return m_lastSentSeq; }
+    const domain::forwarder::StartCheck &startCheck() const noexcept { return m_startCheck; }
     const domain::forwarder::BookStitcher &stitcher() const noexcept { return m_stitcher; }
     const domain::forwarder::TickEmitter &emitter() const noexcept { return m_emitter; }
 
@@ -661,6 +666,7 @@ private:
         m_coreLink = CoreLink::DOWN;
         m_coreNextConnectNs = m_now + m_coreBackoff.next();
         m_watcher.reset();
+        m_startCheck.onClosed(); // the next session's registration brings the state again
     }
 
     // ------------------------------------------------------------------ 4.2 ME link
@@ -714,6 +720,7 @@ private:
                 static_cast<long long>(m_me.leadershipTermId()));
             m_meTerm = m_me.leadershipTermId();
             m_resync.resyncFromZero(domain::forwarder::Trigger::T2, m_now);
+            m_startCheck.onMatchChanged();
         }
         if (MeLink::UNVERIFIED == m_meLink && domain::forwarder::EpochVerdict::RECONNECT == m_binder.tick(m_now))
         {
@@ -754,6 +761,7 @@ private:
             }
         }
         m_binder.onSessionEnd();
+        m_startCheck.onMatchChanged();
         m_meLink = MeLink::DOWN;
         m_meNextConnectNs = immediate ? m_now : m_now + m_meBackoff.next();
     }
@@ -894,6 +902,17 @@ private:
                 onAdmission(a);
                 return;
             }
+            case codec::T_START_CHECK_STATE:
+            {
+                codec::StartCheckView view;
+                if (!codec::decodeStartCheckState(m.payload, m.length, h, view))
+                {
+                    haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a StartCheckState whose shape is not the schema's");
+                    return;
+                }
+                onStartCheckState(view, m.leadershipTermId);
+                return;
+            }
             case codec::T_ORDER_REJECT:
             {
                 codec::OrderRejectView r;
@@ -918,8 +937,7 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a known-ignored template whose shape is not the schema's");
             return;
         }
-        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId ||
-            codec::T_START_CHECK_STATE == h.templateId)
+        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId)
         {
             m_counters.coreControlFrames++; // CH_CONTROL, not a trigger
             return;
@@ -1103,6 +1121,17 @@ private:
             onEpochVerdict(m_binder.onHeartbeat(meEpoch, m_now), meEpoch);
             return;
         }
+        if (codec::T_JOURNAL_HEAD == h.templateId)
+        {
+            codec::JournalHeadView answer;
+            if (!codec::decodeJournalHead(m.payload, m.length, h, answer))
+            {
+                haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a JournalHead whose shape is not the schema's");
+                return;
+            }
+            onJournalHead(answer, m.leadershipTermId);
+            return;
+        }
         onMeMarketData(m, h, ordinal);
     }
 
@@ -1176,6 +1205,95 @@ private:
             return;
         }
         m_counters.meKnownIgnored[known]++; // Known, not used by the forwarder
+    }
+
+    // ------------------------------------------------------------------ the start check
+
+    void onStartCheckState(const sbe_adapter::forwarder_codec::StartCheckView &view, std::int64_t term)
+    {
+        m_counters.startCheckStates++;
+        m_startCheckView = view;
+        m_startCheckCoreTerm = term;
+        if (0 == view.checks)
+        {
+            m_startCheck.onClosed();
+            return;
+        }
+        m_startCheck.onOpen(view.newest, m_now);
+    }
+
+    // Only the ME's current leader, on a session whose epoch is verified, answers for the ME.
+    void onJournalHead(const sbe_adapter::forwarder_codec::JournalHeadView &answer, std::int64_t term)
+    {
+        const bool currentTerm = term == m_me.leadershipTermId() ||
+            domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_JOURNAL_HEAD_STALE_TERM);
+        if (MeLink::BOUND != m_meLink || !currentTerm || !m_startCheck.onAnswer(answer.check, answer.journalHead))
+        {
+            m_counters.startCheckAnswersDropped++;
+        }
+    }
+
+    // One question to the ME and one report to the core at most per iteration; a refused offer is tried again at the
+    // next one. An ordinary leader change opens and ends a check within milliseconds, so only a long one is logged.
+    int stepStartCheck()
+    {
+        namespace codec = sbe_adapter::forwarder_codec;
+        // A check read in an ended core term is over: the new leader has its own, and its 120 names it.
+        if (m_startCheckCoreTerm != m_core.leadershipTermId() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_START_CHECK_CORE_TERM))
+        {
+            m_startCheck.onClosed();
+        }
+        if (!m_startCheck.open())
+        {
+            return 0;
+        }
+        int work = 0;
+        if (MeLink::BOUND == m_meLink && m_startCheck.askDue(m_now))
+        {
+            const std::size_t length = codec::encodeRequestJournalHead(m_askFrame, sizeof(m_askFrame), m_startCheck.check());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_11", "RequestJournalHead did not encode");
+                return work;
+            }
+            if (m_me.tryOffer(m_askFrame, length).ok())
+            {
+                m_startCheck.onAsked(m_now);
+                m_counters.startCheckAsked++;
+            }
+            work++;
+        }
+        if (CoreLink::REGISTERED == m_coreLink && m_startCheck.reportDue(m_now))
+        {
+            const std::size_t length = codec::encodeStartCheckReport(m_reportFrame, sizeof(m_reportFrame),
+                m_startCheckCorrelation + 1, m_startCheck.check(), m_startCheck.head());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_83", "StartCheckReport did not encode");
+                return work;
+            }
+            if (m_core.tryOffer(m_reportFrame, length).ok())
+            {
+                m_startCheckCorrelation++;
+                m_startCheck.onReported(m_now);
+                m_counters.startCheckReported++;
+            }
+            work++;
+        }
+        if (m_startCheck.takeLongOpen(m_now))
+        {
+            char answered[48];
+            std::snprintf(answered, sizeof(answered), m_startCheck.haveHead() ? "answered head %lld" : "has not answered",
+                static_cast<long long>(m_startCheck.head()));
+            log(LogLevel::WARN, "start check of core term %lld (time %lld) open for over 5 s: the ME %s; waiting for%s%s%s%s",
+                static_cast<long long>(m_startCheck.check().term), static_cast<long long>(m_startCheck.check().timeUs), answered,
+                0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MATCH) ? " match" : "",
+                0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MONEY) ? " money" : "",
+                0 != (m_startCheckView.olderParts & codec::START_CHECK_PART_MATCH) ? ", the ME is older than the core" : "",
+                m_startCheckView.checksDropped ? ", too many checks at once: only an operator can pass" : "");
+        }
+        return work;
     }
 
     // ------------------------------------------------------------------ step 5a: ticks
@@ -1427,6 +1545,10 @@ private:
     domain::forwarder::ResyncMachine m_resync;
     domain::forwarder::EpochBinder m_binder;
     domain::forwarder::AdmissionWatcher m_watcher;
+    domain::forwarder::StartCheck m_startCheck;
+    sbe_adapter::forwarder_codec::StartCheckView m_startCheckView; // the last 120, for the log line
+    std::int64_t m_startCheckCoreTerm = -1;                        // the core term that 120 was sent in
+    std::int64_t m_startCheckCorrelation = 0;
     // Heap only, a restart starts EMPTY: the configured ladders and trade marks, the emitter, the decode scratch
     domain::forwarder::BookStitcher m_stitcher;
     domain::forwarder::TickEmitter m_emitter;
@@ -1472,6 +1594,8 @@ private:
     runtime::ClientStorageFeed<MeClient> m_storageFeed1;
 
     std::uint8_t m_requestFrame[64] = {};
+    std::uint8_t m_askFrame[sbe_adapter::forwarder_codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH] = {};
+    std::uint8_t m_reportFrame[sbe_adapter::forwarder_codec::START_CHECK_REPORT_FRAME_LENGTH] = {};
     std::uint8_t m_tickFrame[sbe_adapter::forwarder_codec::MARKET_TICK_FRAME_LENGTH + 4] = {};
     std::uint8_t m_meFrame[sbe_adapter::forwarder_codec::RELEASE_FRAME_MAX_LENGTH + 64] = {};
     domain::forwarder::ReleaseEntry m_releaseScratch[sbe_adapter::forwarder_codec::RELEASE_FRAME_MAX_ENTRIES] = {};

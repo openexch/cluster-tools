@@ -18,6 +18,8 @@
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
+#include "com_match_infrastructure_generated/JournalHead.h"
+#include "com_match_infrastructure_generated/RequestJournalHead.h"
 #include "com_match_infrastructure_generated/TradeExecutionBatch.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
 #include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
@@ -33,6 +35,7 @@
 #include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestPendingDispatch.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 namespace cluster_tools { namespace app { namespace forwarder { namespace test {
@@ -379,6 +382,71 @@ inline Register80 decode80(const Bytes &payload)
     money::RegisterSession d(const_cast<char *>(reinterpret_cast<const char *>(payload.data())), 8, payload.size(),
         money::RegisterSession::sbeBlockLength(), money::MessageHeader::sbeSchemaVersion());
     return Register80{ d.correlationId(), d.identity(), d.sourceEpoch() };
+}
+
+// ---- the start check, both engines' sides
+using Check = domain::forwarder::CheckName;
+
+inline Bytes startCheckState(const std::vector<Check> &checks, std::uint8_t openParts = 1, std::uint8_t olderParts = 0,
+    money::CoreBehindCause::Value behind = money::CoreBehindCause::NONE)
+{
+    Bytes b(256);
+    money::StartCheckState e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).atUs(1).logPosition(2);
+    e.openParts().clear().match(0 != (openParts & 1)).money(0 != (openParts & 2));
+    e.olderParts().clear().match(0 != (olderParts & 1)).money(0 != (olderParts & 2));
+    e.checksDropped(money::BoolFlag::FALSE).behindCause(behind).behindSeq(0).behindOrderId(0).behindSinceUs(0);
+    auto &rows = e.checksCount(static_cast<std::uint16_t>(checks.size()));
+    for (const Check &c : checks)
+    {
+        rows.next().term(c.term).checkTimeUs(c.timeUs);
+    }
+    b.resize(money::MessageHeader::encodedLength() + e.encodedLength());
+    return b;
+}
+
+inline Bytes journalHead(const Check &check, std::int64_t head)
+{
+    Bytes b(64);
+    me::JournalHead e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .checkTerm(check.term).checkTimeUs(check.timeUs).journalHead(head);
+    b.resize(me::MessageHeader::encodedLength() + e.encodedLength());
+    return b;
+}
+
+inline Check decode11(const Bytes &payload)
+{
+    REQUIRE(payload.size() == 24);
+    me::RequestJournalHead d(const_cast<char *>(reinterpret_cast<const char *>(payload.data())), 8, payload.size(),
+        me::RequestJournalHead::sbeBlockLength(), me::MessageHeader::sbeSchemaVersion());
+    return Check{ d.checkTerm(), d.checkTimeUs() };
+}
+
+struct Report83
+{
+    std::int64_t correlationId = 0;
+    std::size_t entries = 0;
+    Check check;
+    std::int64_t value = -1;
+};
+
+inline Report83 decode83(const Bytes &payload)
+{
+    money::StartCheckReport d(const_cast<char *>(reinterpret_cast<const char *>(payload.data())), 8, payload.size(),
+        money::StartCheckReport::sbeBlockLength(), money::MessageHeader::sbeSchemaVersion());
+    Report83 r;
+    r.correlationId = d.correlationId();
+    REQUIRE(d.part() == money::StartCheckPart::MATCH);
+    auto &rows = d.checks();
+    r.entries = rows.count();
+    while (rows.hasNext())
+    {
+        rows.next();
+        r.check = Check{ rows.term(), rows.checkTimeUs() };
+        r.value = rows.value();
+    }
+    return r;
 }
 
 struct Rig

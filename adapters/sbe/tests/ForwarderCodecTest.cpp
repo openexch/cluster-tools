@@ -363,12 +363,12 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
         CAPTURE(t);
         CHECK(codec::isIgnoredMeTemplate(t));
     }
-    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 255 })
+    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 120, 255 })
     {
         CAPTURE(t);
         CHECK_FALSE(codec::isIgnoredCoreTemplate(t));
     }
-    for (const std::uint16_t t : { 0, 9, 10, 21, 22, 25, 26, 99 })
+    for (const std::uint16_t t : { 0, 9, 10, 11, 21, 22, 25, 26, 29, 99 })
     {
         CAPTURE(t);
         CHECK_FALSE(codec::isIgnoredMeTemplate(t));
@@ -1023,10 +1023,9 @@ TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
     CHECK(tradeOf(rootBlockPlusOne(JAVA_TRADE_EXECUTION_BATCH_3)) == Malformed::HEADER_BLOCK);
 }
 
-TEST_CASE("ForwarderCodecTest.startCheckFramesAreIgnoredAtTheirExactShape")
+TEST_CASE("ForwarderCodecTest.referencePriceFramesAreIgnoredAtTheirExactShape")
 {
-    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2,
-             &JAVA_CONFIG_APPLIED_REFERENCE })
+    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_CONFIG_APPLIED_REFERENCE })
     {
         CAPTURE(static_cast<int>((*f)[2]));
         CHECK(codec::isIgnoredCoreTemplate(static_cast<std::uint16_t>((*f)[2] | ((*f)[3] << 8))));
@@ -1038,4 +1037,61 @@ TEST_CASE("ForwarderCodecTest.startCheckFramesAreIgnoredAtTheirExactShape")
         CHECK_FALSE(codec::ignoredCoreFrameExact(trailing.data(), trailing.size()));
         CHECK_FALSE(codec::ignoredCoreFrameExact(f->data(), f->size() - 1));
     }
+}
+
+TEST_CASE("ForwarderCodecTest.startCheckStateYieldsTheNewestCheck")
+{
+    codec::StartCheckView v;
+    v.checks = 9;
+    v.newest = { 1, 1 };
+    const Bytes none = JAVA_START_CHECK_STATE_0;
+    REQUIRE(codec::decodeStartCheckState(none.data(), none.size(), headerOf(none), v));
+    CHECK(v.checks == 0);
+    CHECK(v.newest == CheckName{}); // nothing left of an earlier frame
+    const Bytes two = JAVA_START_CHECK_STATE_2;
+    REQUIRE(codec::decodeStartCheckState(two.data(), two.size(), headerOf(two), v));
+    CHECK(v.checks == 2);
+    CHECK(v.newest == CheckName{ 12, 1'700'000'000'000'001LL });
+    CHECK(v.openParts == 0);
+    CHECK_FALSE(v.checksDropped);
+    const Bytes behind = JAVA_START_CHECK_STATE_BEHIND;
+    REQUIRE(codec::decodeStartCheckState(behind.data(), behind.size(), headerOf(behind), v));
+    CHECK(v.checks == 1);
+    CHECK(v.newest == CheckName{ 13, 1'700'000'000'000'013LL });
+    CHECK(v.openParts == (codec::START_CHECK_PART_MATCH | codec::START_CHECK_PART_MONEY));
+    CHECK(v.olderParts == codec::START_CHECK_PART_MATCH);
+    CHECK(v.checksDropped);
+    for (const Bytes *f : { &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2 })
+    {
+        const Bytes wider = rootBlockPlusOne(*f);
+        CHECK_FALSE(codec::decodeStartCheckState(wider.data(), wider.size(), headerOf(wider), v));
+        Bytes trailing = *f;
+        trailing.push_back(0);
+        CHECK_FALSE(codec::decodeStartCheckState(trailing.data(), trailing.size(), headerOf(trailing), v));
+        CHECK_FALSE(codec::decodeStartCheckState(f->data(), f->size() - 1, headerOf(*f), v));
+    }
+}
+
+TEST_CASE("ForwarderCodecTest.journalHeadQuestionAnswerAndReportMatchJava")
+{
+    const CheckName check{ 12, 1'700'000'000'000'001LL };
+    Bytes ask(codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH);
+    REQUIRE(codec::encodeRequestJournalHead(ask.data(), ask.size(), check) == ask.size());
+    CHECK(ask == JAVA_REQUEST_JOURNAL_HEAD);
+    CHECK(codec::encodeRequestJournalHead(ask.data(), ask.size() - 1, check) == 0);
+    Bytes report(codec::START_CHECK_REPORT_FRAME_LENGTH);
+    REQUIRE(codec::encodeStartCheckReport(report.data(), report.size(), 0x8301, check, 0x1112131415161718LL) == report.size());
+    CHECK(report == JAVA_START_CHECK_REPORT);
+    CHECK(codec::encodeStartCheckReport(report.data(), report.size() - 1, 1, check, 1) == 0);
+
+    const Bytes answer = JAVA_JOURNAL_HEAD;
+    codec::JournalHeadView v;
+    REQUIRE(codec::decodeJournalHead(answer.data(), answer.size(), headerOf(answer), v));
+    CHECK(v.check == check);
+    CHECK(v.journalHead == 0x1112131415161718LL);
+    const Bytes wider = rootBlockPlusOne(answer);
+    CHECK_FALSE(codec::decodeJournalHead(wider.data(), wider.size(), headerOf(wider), v));
+    CHECK_FALSE(codec::decodeJournalHead(answer.data(), answer.size() - 1, headerOf(answer), v));
+    const Bytes heartbeat = JAVA_CLUSTER_HEARTBEAT;
+    CHECK_FALSE(codec::decodeJournalHead(heartbeat.data(), heartbeat.size(), headerOf(heartbeat), v));
 }

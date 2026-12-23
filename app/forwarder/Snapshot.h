@@ -143,6 +143,8 @@ struct ForwarderSnapshot
     std::uint64_t registrationRejected = 0;
     std::uint64_t registrationSends = 0;
     std::uint64_t meEpochReconnects = 0;
+    bool startCheckOpen = false;          // the core's last StartCheckState shows an open check
+    std::int64_t startCheckOpenAgeMs = 0; // how long, as seen by this forwarder on this core session
     std::int64_t meEgressAgeMs = -1;
 
     std::uint8_t mode = 0;

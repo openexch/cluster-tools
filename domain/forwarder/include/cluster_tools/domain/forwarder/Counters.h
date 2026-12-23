@@ -81,6 +81,12 @@ struct ForwarderCounters
     std::uint64_t meKnownIgnored[3] = {};   // forwarder_me_frames_total{template="23|24|27"}
     std::uint64_t tickRejected[3] = {};     // forwarder_tick_rejected_total{reason="unregistered|unauthorized|other"} (7.3)
 
+    // The start check (StartCheck.h)
+    std::uint64_t startCheckStates = 0;         // 120 StartCheckState frames read
+    std::uint64_t startCheckAsked = 0;          // 11 RequestJournalHead offered
+    std::uint64_t startCheckReported = 0;       // 83 StartCheckReport offered
+    std::uint64_t startCheckAnswersDropped = 0; // 29 JournalHead: another check, no question open, an ended ME term
+
     void unknown(unsigned cluster, std::uint16_t templateId) noexcept
     {
         unknownTemplate[cluster][templateId < TEMPLATE_BUCKETS ? templateId : TEMPLATE_BUCKETS - 1]++;

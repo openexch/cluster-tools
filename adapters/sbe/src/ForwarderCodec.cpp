@@ -21,15 +21,18 @@
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/DurableOrderCommand.h"
+#include "com_match_infrastructure_generated/JournalHead.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
 #include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
 #include "com_match_infrastructure_generated/OrderStatusBatch.h"
 #include "com_match_infrastructure_generated/ReleaseCommandIds.h"
+#include "com_match_infrastructure_generated/RequestJournalHead.h"
 #include "com_match_infrastructure_generated/TradeExecutionBatch.h"
 #include "com_match_infrastructure_generated/TradesBatch.h"
 
@@ -158,6 +161,24 @@ static_assert(money::SettlementAppliedBatch::sbeTemplateId() == T_SETTLEMENT_APP
 static_assert(money::ConfigApplied::sbeTemplateId() == T_CONFIG_APPLIED);
 static_assert(money::OrderFault::sbeTemplateId() == T_ORDER_FAULT);
 static_assert(money::AdminAck::sbeTemplateId() == T_ADMIN_ACK);
+// The start check: 120 and 29 are read raw at these offsets, 11 and 83 are written by the generated encoders.
+static_assert(money::StartCheckState::sbeTemplateId() == T_START_CHECK_STATE);
+static_assert(money::StartCheckReport::sbeTemplateId() == T_START_CHECK_REPORT);
+static_assert(me::RequestJournalHead::sbeTemplateId() == T_REQUEST_JOURNAL_HEAD);
+static_assert(me::JournalHead::sbeTemplateId() == T_JOURNAL_HEAD);
+static_assert(money::StartCheckState::sbeBlockLength() == 44);
+static_assert(money::StartCheckState::openPartsEncodingOffset() == 16);
+static_assert(money::StartCheckState::olderPartsEncodingOffset() == 17);
+static_assert(money::StartCheckState::checksDroppedEncodingOffset() == 18);
+static_assert(money::StartCheckState::Checks::sbeBlockLength() == 16);
+static_assert(money::StartCheckState::Checks::termEncodingOffset() == 0);
+static_assert(money::StartCheckState::Checks::checkTimeUsEncodingOffset() == 8);
+static_assert(me::JournalHead::checkTermEncodingOffset() == 0);
+static_assert(me::JournalHead::checkTimeUsEncodingOffset() == 8);
+static_assert(me::JournalHead::journalHeadEncodingOffset() == 16);
+static_assert(MESSAGE_HEADER_LENGTH + me::RequestJournalHead::sbeBlockLength() == REQUEST_JOURNAL_HEAD_FRAME_LENGTH);
+static_assert(MESSAGE_HEADER_LENGTH + money::StartCheckReport::sbeBlockLength() + money::StartCheckReport::Checks::sbeHeaderSize() +
+    money::StartCheckReport::Checks::sbeBlockLength() == START_CHECK_REPORT_FRAME_LENGTH);
 
 namespace {
 
@@ -198,6 +219,9 @@ constexpr ExactLayout DISPATCH_BATCH_LAYOUT{ T_ME_DISPATCH_BATCH, money::MeDispa
 constexpr ExactLayout PENDING_END_LAYOUT{ T_PENDING_DISPATCH_END, money::PendingDispatchEnd::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout ADMISSION_LAYOUT{ T_ADMISSION_STATE, money::AdmissionState::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout ORDER_REJECT_LAYOUT{ T_ORDER_REJECT, money::OrderReject::sbeBlockLength(), 0, { 0, 0 } };
+constexpr ExactLayout START_CHECK_STATE_LAYOUT{ T_START_CHECK_STATE, money::StartCheckState::sbeBlockLength(), 1,
+    { money::StartCheckState::Checks::sbeBlockLength(), 0 } };
+constexpr ExactLayout JOURNAL_HEAD_LAYOUT{ T_JOURNAL_HEAD, me::JournalHead::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout ADMIN_ACK_LAYOUT{ T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout HEARTBEAT_LAYOUT{ T_CLUSTER_HEARTBEAT, me::ClusterHeartbeat::sbeBlockLength(), 0, { 0, 0 } };
 
@@ -214,7 +238,6 @@ constexpr ExactLayout IGNORED_CORE[] = {
     { T_ORDER_FAULT, money::OrderFault::sbeBlockLength(), 0, { 0, 0 } },
     { T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } },
     { T_REFERENCE_PRICE_ACK, money::ReferencePriceAck::sbeBlockLength(), 0, { 0, 0 } },
-    { T_START_CHECK_STATE, money::StartCheckState::sbeBlockLength(), 1, { money::StartCheckState::Checks::sbeBlockLength(), 0 } },
 };
 // IGNORED_ME_TEMPLATES, same order
 constexpr ExactLayout IGNORED_ME[] = {
@@ -431,6 +454,81 @@ std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity
     {
         return 0;
     }
+}
+
+bool decodeStartCheckState(const std::uint8_t *frame, std::size_t length, const Header &header, StartCheckView &out) noexcept
+{
+    if (T_START_CHECK_STATE != header.templateId || !exact(frame, length, header, START_CHECK_STATE_LAYOUT))
+    {
+        return false;
+    }
+    const std::uint8_t *b = frame + MESSAGE_HEADER_LENGTH;
+    const std::uint8_t *group = b + money::StartCheckState::sbeBlockLength();
+    out = StartCheckView{};
+    out.openParts = b[16];
+    out.olderParts = b[17];
+    out.checksDropped = 0 != b[18];
+    out.checks = read<std::uint16_t>(group + 2);
+    if (out.checks > 0)
+    {
+        const std::uint8_t *last = group + 4 + std::size_t{ money::StartCheckState::Checks::sbeBlockLength() } * (out.checks - 1);
+        out.newest.term = read<std::int64_t>(last);
+        out.newest.timeUs = read<std::int64_t>(last + 8);
+    }
+    return true;
+}
+
+std::size_t encodeStartCheckReport(std::uint8_t *out, std::size_t capacity, std::int64_t correlationId,
+    const domain::forwarder::CheckName &check, std::int64_t journalHead) noexcept
+{
+    if (nullptr == out || capacity < START_CHECK_REPORT_FRAME_LENGTH)
+    {
+        return 0;
+    }
+    try
+    {
+        money::StartCheckReport e;
+        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+            .correlationId(correlationId)
+            .part(money::StartCheckPart::MATCH);
+        e.checksCount(1).next().term(check.term).checkTimeUs(check.timeUs).value(journalHead);
+        return MESSAGE_HEADER_LENGTH + e.encodedLength();
+    }
+    catch (const std::exception &)
+    {
+        return 0;
+    }
+}
+
+std::size_t encodeRequestJournalHead(std::uint8_t *out, std::size_t capacity, const domain::forwarder::CheckName &check) noexcept
+{
+    if (nullptr == out || capacity < REQUEST_JOURNAL_HEAD_FRAME_LENGTH)
+    {
+        return 0;
+    }
+    try
+    {
+        me::RequestJournalHead e;
+        e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity).checkTerm(check.term).checkTimeUs(check.timeUs);
+        return MESSAGE_HEADER_LENGTH + e.encodedLength();
+    }
+    catch (const std::exception &)
+    {
+        return 0;
+    }
+}
+
+bool decodeJournalHead(const std::uint8_t *frame, std::size_t length, const Header &header, JournalHeadView &out) noexcept
+{
+    if (T_JOURNAL_HEAD != header.templateId || !exact(frame, length, header, JOURNAL_HEAD_LAYOUT))
+    {
+        return false;
+    }
+    const std::uint8_t *b = frame + MESSAGE_HEADER_LENGTH;
+    out.check.term = read<std::int64_t>(b);
+    out.check.timeUs = read<std::int64_t>(b + 8);
+    out.journalHead = read<std::int64_t>(b + 16);
+    return true;
 }
 
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept

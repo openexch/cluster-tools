@@ -7,6 +7,7 @@
 #include "cluster_tools/domain/forwarder/Dispatch.h"
 #include "cluster_tools/domain/forwarder/MarketData.h"
 #include "cluster_tools/domain/forwarder/ResyncMachine.h"
+#include "cluster_tools/domain/forwarder/StartCheck.h"
 
 // ForwarderCodec - the forwarder's wire. The only forwarder translation unit
 // that includes generated SBE headers; this header pulls in none.
@@ -61,11 +62,14 @@ inline constexpr std::uint16_t T_ADMIN_ACK = 110;
 inline constexpr std::uint16_t T_CONFIG_APPLIED = 112;
 inline constexpr std::uint16_t T_ORDER_FAULT = 113;
 inline constexpr std::uint16_t T_REFERENCE_PRICE_ACK = 119;      // known-ignored
-inline constexpr std::uint16_t T_START_CHECK_STATE = 120;        // known-ignored
+inline constexpr std::uint16_t T_START_CHECK_STATE = 120;
+inline constexpr std::uint16_t T_START_CHECK_REPORT = 83;
 
 inline constexpr std::uint16_t T_DURABLE_ORDER_COMMAND = 9;
 inline constexpr std::uint16_t T_RELEASE_COMMAND_IDS = 10;
+inline constexpr std::uint16_t T_REQUEST_JOURNAL_HEAD = 11;
 inline constexpr std::uint16_t T_CLUSTER_HEARTBEAT = 21;
+inline constexpr std::uint16_t T_JOURNAL_HEAD = 29;
 inline constexpr std::uint16_t T_BOOK_SNAPSHOT = 22;
 inline constexpr std::uint16_t T_TRADES_BATCH = 23;          // known-ignored by the forwarder
 inline constexpr std::uint16_t T_ORDER_STATUS_BATCH = 24;    // known-ignored
@@ -76,10 +80,9 @@ inline constexpr std::uint16_t T_TRADE_EXECUTION_BATCH = 26;
 // The core egress templates the forwarder receives and does not act on. 12 / 22 / 13 / 24 / 21: the BALANCES and
 // SETTLEMENTS broadcasts reach every session until its RegisterSession sets the channel mask (the core's default mask
 // holds ACKS, BALANCES, SETTLEMENTS and SNAPSHOTS); 112 ConfigApplied and 113 OrderFault: CONTROL broadcasts; 110
-// AdminAck: an ack the registrar did not take (not one for our RegisterSession); 120 StartCheckState: a CONTROL
-// broadcast, and the core's reply to our RegisterSession; 119 ReferencePriceAck goes to a price receiver only, and is
-// listed so that one frame of it cannot stop the process.
-inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 112, 113, 110, 119, 120 };
+// AdminAck: an ack the registrar did not take (not one for our RegisterSession); 119 ReferencePriceAck goes to a price
+// receiver only, and is listed so that one frame of it cannot stop the process.
+inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 112, 113, 110, 119 };
 // The ME egress templates the forwarder receives and does not act on: 23 TradesBatch, 24 OrderStatusBatch, 27
 // OpenOrdersSnapshot (the book egress shares the session with them).
 inline constexpr std::uint16_t IGNORED_ME_TEMPLATES[] = { 23, 24, 27 };
@@ -90,6 +93,8 @@ inline constexpr std::size_t DURABLE_COMMAND_FRAME_LENGTH = 88;      // 8 + bloc
 inline constexpr std::size_t REQUEST_PENDING_FRAME_LENGTH = 28;      // 8 + block 20
 inline constexpr std::size_t RELEASE_ENTRY_LENGTH = 17;
 inline constexpr std::size_t MARKET_TICK_FRAME_LENGTH = 60;          // 8 + block 52
+inline constexpr std::size_t REQUEST_JOURNAL_HEAD_FRAME_LENGTH = 24; // 8 + block 16
+inline constexpr std::size_t START_CHECK_REPORT_FRAME_LENGTH = 45;   // 8 + block 9 + group header 4 + one entry of 24
 inline constexpr std::uint32_t RELEASE_FRAME_MAX_ENTRIES = 48;
 inline constexpr std::size_t releaseFrameLength(std::uint32_t entries) { return 20 + RELEASE_ENTRY_LENGTH * entries; }
 inline constexpr std::size_t RELEASE_FRAME_MAX_LENGTH = 20 + RELEASE_ENTRY_LENGTH * RELEASE_FRAME_MAX_ENTRIES; // 836
@@ -156,12 +161,37 @@ inline constexpr std::uint8_t REJECT_UNAUTHORIZED_CLASS = 20;
 inline constexpr std::uint8_t REJECT_UNREGISTERED_SESSION = 35;
 bool decodeOrderReject(const std::uint8_t *frame, std::size_t length, const Header &header, OrderRejectView &out) noexcept;
 
+// 120: the newest open check (the last entry) and what the log line names. checks == 0: no check is open.
+struct StartCheckView
+{
+    std::uint32_t checks = 0;
+    domain::forwarder::CheckName newest; // {0, 0} without a check
+    std::uint8_t openParts = 0;          // raw StartCheckParts: bit 0 match, bit 1 money
+    std::uint8_t olderParts = 0;         // raw, those of them whose latest answer is older than the core
+    bool checksDropped = false;          // too many checks at once: only an operator can pass
+};
+inline constexpr std::uint8_t START_CHECK_PART_MATCH = 1u << 0;
+inline constexpr std::uint8_t START_CHECK_PART_MONEY = 1u << 1;
+bool decodeStartCheckState(const std::uint8_t *frame, std::size_t length, const Header &header, StartCheckView &out) noexcept;
+// 83, part MATCH with exactly one entry: returns the frame length (45), 0 if out is too small.
+std::size_t encodeStartCheckReport(std::uint8_t *out, std::size_t capacity, std::int64_t correlationId,
+    const domain::forwarder::CheckName &check, std::int64_t journalHead) noexcept;
+
 // 65: returns the frame length, 0 if out is too small.
 std::size_t encodeRequestPendingDispatch(std::uint8_t *out, std::size_t capacity, const PendingRequest &request) noexcept;
 
 // ---- ME frames
 // 21: false if not a heartbeat or not exactly the schema's block (version already checked = 13).
 bool decodeHeartbeatEpoch(const std::uint8_t *frame, std::size_t length, const Header &header, std::int64_t &meEpoch) noexcept;
+// 11: returns the frame length (24), 0 if out is too small.
+std::size_t encodeRequestJournalHead(std::uint8_t *out, std::size_t capacity, const domain::forwarder::CheckName &check) noexcept;
+struct JournalHeadView
+{
+    domain::forwarder::CheckName check; // echoed from the 11
+    std::int64_t journalHead = 0;
+};
+// 29: false if not a JournalHead or not exactly the schema's block.
+bool decodeJournalHead(const std::uint8_t *frame, std::size_t length, const Header &header, JournalHeadView &out) noexcept;
 // 9 (block 80): returns the frame length (88), 0 if out is too small.
 std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &command) noexcept;
 // 10: root releaseSeq, group of n entries; 0 if out is too small or n == 0.

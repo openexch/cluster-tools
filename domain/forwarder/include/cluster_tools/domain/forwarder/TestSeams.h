@@ -119,6 +119,13 @@ enum class Rule : unsigned
     AGENT_BOOK_STALE,                  // RED shape: forwarder_ticks_ready never drops (no BOOK_STALE conditions)
     AGENT_TICK_BEFORE_REQUEST,         // RED shape: step 5a runs before step 5 (ticks ahead of the 65)
     AGENT_TICK_REJECT_HANDLED,         // RED shape: a core reject naming 60 is an unknown core template
+    // Start check (StartCheck.h, ForwarderAgent.h)
+    START_CHECK_NAMED_BY_TIME,         // RED shape: the term alone names a check (the time is not compared)
+    START_CHECK_NEWER_DROPS_ANSWER,    // RED shape: an unsent answer survives the arrival of a newer check
+    START_CHECK_MATCH_CHANGE_ASKS,     // RED shape: a new ME session or leader does not make the question due
+    START_CHECK_FRESH_HEAD,            // RED shape: the last answered head is reported again without asking
+    AGENT_JOURNAL_HEAD_STALE_TERM,     // RED shape: a JournalHead of an ended ME term is taken
+    AGENT_START_CHECK_CORE_TERM,       // RED shape: a check read in an ended core term is still asked for
     COUNT
 };
 

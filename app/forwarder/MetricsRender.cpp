@@ -228,6 +228,11 @@ std::string renderPrometheus(const ForwarderSnapshot &s)
     line(out, "forwarder_registration_total{result=\"duplicate\"} %" PRIu64, s.registrationDuplicate);
     line(out, "forwarder_registration_total{result=\"rejected\"} %" PRIu64, s.registrationRejected);
     counter(out, "forwarder_me_epoch_reconnects_total", s.meEpochReconnects);
+    gauge(out, "forwarder_start_check_open", s.startCheckOpen ? 1 : 0);
+    gauge(out, "forwarder_start_check_open_age_ms", s.startCheckOpenAgeMs);
+    counter(out, "forwarder_start_check_asked_total", s.counters.startCheckAsked);
+    counter(out, "forwarder_start_check_reported_total", s.counters.startCheckReported);
+    counter(out, "forwarder_start_check_answers_dropped_total", s.counters.startCheckAnswersDropped);
     gauge(out, "forwarder_me_egress_age_ms", s.meEgressAgeMs);
     gauge(out, "forwarder_mode", s.mode);
     type(out, "forwarder_dispatch_seq", "gauge");

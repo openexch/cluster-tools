@@ -203,6 +203,25 @@ public final class GoldenMoney {
             print("JAVA_START_CHECK_STATE_" + checks, buf, header.encodedLength() + state.encodedLength());
         }
 
+        // every root field set, one check
+        final var behind = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
+        behind.openParts().clear().match(true).money(true);
+        behind.olderParts().clear().match(true);
+        behind.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
+                .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.MONEY_AHEAD)
+                .behindSeq(77L).behindOrderId(0L).behindSinceUs(1_700_000_000_998_000L);
+        behind.checksCount(1).next().term(13L).checkTimeUs(1_700_000_000_000_013L);
+        print("JAVA_START_CHECK_STATE_BEHIND", buf, header.encodedLength() + behind.encodedLength());
+
+        final var report = new com.openexchange.core.infrastructure.generated.StartCheckReportEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x8301L)
+                .part(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH);
+        report.checksCount(1).next().term(12L).checkTimeUs(1_700_000_000_000_001L).value(0x1112131415161718L);
+        print("JAVA_START_CHECK_REPORT", buf, header.encodedLength() + report.encodedLength());
+
         final com.openexchange.core.infrastructure.generated.CoreRejectReason[] reasons = {
             com.openexchange.core.infrastructure.generated.CoreRejectReason.INVALID,
             com.openexchange.core.infrastructure.generated.CoreRejectReason.UNREGISTERED_SESSION,

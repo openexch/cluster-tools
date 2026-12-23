@@ -189,7 +189,7 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { fc::T_SETTLE_FAULT, Kind::IGNORED, "" },
         { fc::T_CONFIG_APPLIED, Kind::IGNORED, "" },
         { fc::T_ORDER_FAULT, Kind::IGNORED, "" },
-        { fc::T_START_CHECK_STATE, Kind::IGNORED, "" },
+        { fc::T_START_CHECK_STATE, Kind::READ, "" },
         // never sent to a forwarder, ignored all the same
         { fc::T_REFERENCE_PRICE_ACK, Kind::IGNORED, "" },
     };
@@ -205,7 +205,7 @@ TEST_CASE("SchemaCoverageTest.everyMeTemplateIsPlacedByTheForwarder")
         { fc::T_DURABLE_ORDER_COMMAND, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_RELEASE_COMMAND_IDS, Kind::NOT_RECEIVED, INGRESS },
         { 11, Kind::NOT_RECEIVED, INGRESS },
-        { 29, Kind::NOT_RECEIVED, "JournalHead: ORIGIN reply to RequestJournalHead, which the forwarder does not send" },
+        { fc::T_JOURNAL_HEAD, Kind::READ, "" },
         { fc::T_CLUSTER_HEARTBEAT, Kind::READ, "" },
         { fc::T_BOOK_SNAPSHOT, Kind::READ, "" },
         { fc::T_BOOK_DELTA, Kind::READ, "" },

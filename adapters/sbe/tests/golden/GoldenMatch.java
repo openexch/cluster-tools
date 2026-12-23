@@ -55,6 +55,15 @@ public final class GoldenMatch {
                 .meEpoch(0x5152535455565758L);
         print("JAVA_CLUSTER_HEARTBEAT", buf, header.encodedLength() + heartbeat.encodedLength());
 
+        final var askHead = new com.match.infrastructure.generated.RequestJournalHeadEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .checkTerm(12L).checkTimeUs(1_700_000_000_000_001L);
+        print("JAVA_REQUEST_JOURNAL_HEAD", buf, header.encodedLength() + askHead.encodedLength());
+        final var journalHead = new com.match.infrastructure.generated.JournalHeadEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .checkTerm(12L).checkTimeUs(1_700_000_000_000_001L).journalHead(0x1112131415161718L);
+        print("JAVA_JOURNAL_HEAD", buf, header.encodedLength() + journalHead.encodedLength());
+
         final var statuses = new com.match.infrastructure.generated.OrderStatusBatchEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .marketId(7)

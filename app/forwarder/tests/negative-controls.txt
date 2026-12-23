@@ -39,3 +39,5 @@ ForwarderAgentTest.unversionedMarketsStayEmptyAndTicksReady|STITCH_UNVERSIONED_E
 ForwarderAgentTest.resyncRequestPrecedesTicksOnTheCorePublication|AGENT_TICK_BEFORE_REQUEST|step 5a before step 5: the ticks take the core publication ahead of the 65|CHECK( r.coreOffers(65).size() == 1 )
 ForwarderAgentTest.oldTermBookFrameAfterMeNewLeaderIsDropped|AGENT_ME_STALE_TERM_FILTER|an ended ME term's late snapshot reaches the ladder and rolls it back|CHECK( ladderVersion(1) == newTermVersion )
 ForwarderAgentTest.coreRejectOfATickReRegisters|AGENT_TICK_REJECT_HANDLED|a core reject naming 60 is an unknown core template: the lost registration is never repaired|CHECK( registerOffers == 2 )
+ForwarderAgentTest.startCheckAsksTheNewMeLeaderAndDropsTheOldOnesAnswer|AGENT_JOURNAL_HEAD_STALE_TERM|a JournalHead of an ended ME term is reported to the core|CHECK( reportsAfterTheOldAnswer == 0 )
+ForwarderAgentTest.startCheckOfAnEndedCoreTermIsNotAskedAgain|AGENT_START_CHECK_CORE_TERM|a check read in an ended core term is asked for until the next 120|CHECK( asksAfterTheTermEnded == 0 )

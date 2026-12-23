@@ -1245,26 +1245,16 @@ TEST_CASE("ForwarderAgentTest.coreTemplatesAreKnownIgnoredOrHalt")
     CHECK_FALSE(r.agent.stopReason().set());
     CHECK(r.agent.counters().coreControlFrames == control + 1);
     CHECK(r.agent.counters().coreKnownIgnored == ignored + 1);
-    // the core's start check broadcast (with and without open checks) and a price receiver's reply: counted, nothing else
+    // a price receiver's reply: counted, nothing else
     const fd::Mode mode = r.agent.resync().mode();
     const std::uint64_t resyncs = r.agent.resync().counters().resyncs[3];
-    Bytes state = header(money::StartCheckState::sbeBlockLength(), 120, 2, money::MessageHeader::sbeSchemaVersion());
-    state.resize(8 + money::StartCheckState::sbeBlockLength(), 0);
-    const std::uint16_t entry = money::StartCheckState::Checks::sbeBlockLength();
-    for (const std::uint16_t v : { entry, std::uint16_t{ 2 } })
-    {
-        state.push_back(static_cast<std::uint8_t>(v & 0xFF));
-        state.push_back(static_cast<std::uint8_t>(v >> 8));
-    }
-    state.resize(state.size() + 2 * entry, 0);
     Bytes priceAck = header(money::ReferencePriceAck::sbeBlockLength(), 119, 2, money::MessageHeader::sbeSchemaVersion());
     priceAck.resize(8 + money::ReferencePriceAck::sbeBlockLength(), 0);
     const std::uint64_t taken = r.agent.counters().coreKnownIgnored + r.agent.counters().coreControlFrames;
-    r.core_(state);
     r.core_(priceAck);
     r.cycles(3);
     CHECK_FALSE(r.agent.stopReason().set());
-    CHECK(r.agent.counters().coreKnownIgnored + r.agent.counters().coreControlFrames == taken + 2);
+    CHECK(r.agent.counters().coreKnownIgnored + r.agent.counters().coreControlFrames == taken + 1);
     CHECK(r.agent.resync().mode() == mode);
     CHECK(r.agent.resync().counters().resyncs[3] == resyncs);
     // the same 12 with one trailing byte halts; a template nobody lists halts
@@ -1578,5 +1568,326 @@ TEST_CASE("ForwarderAgentTest.catalogTicksAndMetricsCoverExactlyTheConfiguredMar
         CHECK(metrics.find("market=\"" + std::to_string(count + 1) + "\"") == std::string::npos);
         CHECK(health.find("\"market\":" + std::to_string(count) + ",") != std::string::npos);
         CHECK(health.find("\"market\":" + std::to_string(count + 1) + ",") == std::string::npos);
+    }
+}
+
+// ---------------------------------------------------------------- the core's start check
+
+namespace {
+
+constexpr Check CHECK_A{ 3, 1'700'000'000'000'000LL };
+constexpr Check CHECK_B{ 4, 1'700'000'009'000'000LL };
+
+std::vector<Check> asksOf(const Rig &r)
+{
+    std::vector<Check> out;
+    for (const Offered &o : ofTemplate(r.meOffers(), 11))
+    {
+        out.push_back(decode11(o.payload));
+    }
+    return out;
+}
+
+std::vector<Report83> reportsOf(const Rig &r)
+{
+    std::vector<Report83> out;
+    for (const Offered &o : r.coreOffers(83))
+    {
+        out.push_back(decode83(o.payload));
+    }
+    return out;
+}
+
+// Every line above INFO, and every line that speaks of a start check.
+std::vector<std::string> startCheckLines(Rig &r)
+{
+    std::vector<std::string> out;
+    r.log.drain([&](const LogRecord &line) {
+        if (LogLevel::INFO != line.level || nullptr != std::strstr(line.text, "start check"))
+        {
+            out.push_back(line.text);
+        }
+    });
+    return out;
+}
+
+void meReconnects(Rig &r)
+{
+    r.meT.pushSessionEvent(0, r.meSession, r.meTerm, 0, cc::EventCode::CLOSED, "closed", ME_IMAGE);
+    r.cycles(3);
+    REQUIRE(r.agent.meLink() == MeLink::DOWN);
+    r.runFor(1500 * MS);
+    REQUIRE(r.me.isConnected());
+}
+
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckIsAskedAndReportedEverySecondUntilItEnds")
+{
+    Rig r;
+    r.bringUp();
+    startCheckLines(r);
+    r.runLive(2 * SECOND);
+    CHECK(asksOf(r).empty()); // no 120 with a check: nothing is asked
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    CHECK(asksOf(r)[0] == CHECK_A);
+    CHECK(reportsOf(r).empty()); // no head is known before the ME answers
+    CHECK(snapOf(r).startCheckOpen);
+    r.me_(journalHead(CHECK_A, 40));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].entries == 1);
+    CHECK(reportsOf(r)[0].check == CHECK_A);
+    CHECK(reportsOf(r)[0].value == 40);
+    // the next question a second later; its answer, not the old head, is what the next report carries
+    r.runLive(1100 * MS);
+    REQUIRE(asksOf(r).size() == 2);
+    CHECK(reportsOf(r).size() == 1);
+    r.me_(journalHead(CHECK_A, 45));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 2);
+    CHECK(reportsOf(r)[1].value == 45);
+    CHECK(reportsOf(r)[1].correlationId != reportsOf(r)[0].correlationId);
+    // the end: no question, no report, a late answer dropped
+    r.core_(startCheckState({}, 0));
+    r.cycles(2);
+    r.me_(journalHead(CHECK_A, 46));
+    r.runLive(3 * SECOND);
+    CHECK(asksOf(r).size() == 2);
+    CHECK(reportsOf(r).size() == 2);
+    CHECK(r.agent.counters().startCheckAnswersDropped == 1);
+    CHECK_FALSE(snapOf(r).startCheckOpen);
+    CHECK(startCheckLines(r).empty()); // under 5 s: not a line
+    CHECK(r.agent.ready());
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckOverFiveSecondsIsLoggedOnce")
+{
+    Rig r;
+    r.bringUp();
+    startCheckLines(r);
+    r.core_(startCheckState({ CHECK_A }));
+    r.runLive(4900 * MS);
+    CHECK(startCheckLines(r).empty());
+    r.runLive(10 * SECOND);
+    const auto lines = startCheckLines(r);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("start check of core term 3") != std::string::npos);
+    CHECK(lines[0].find("has not answered") != std::string::npos);
+    CHECK(reportsOf(r).empty()); // an ME that does not answer is never answered for
+    CHECK(asksOf(r).size() >= 14);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckAsksTheNewMeLeaderAndDropsTheOldOnesAnswer")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    r.meT.pushNewLeader(r.meSession, 8, 1, ME_ENDPOINTS, 951);
+    r.meTerm = 8;
+    r.cycles(5);
+    CHECK(asksOf(r).size() == 2); // at once, not a second after the first
+    r.meT.pushAppMessage(r.meSession, journalHead(CHECK_A, 40), ME_IMAGE, 7); // the old leader's late answer
+    r.cycles(2);
+    const std::size_t reportsAfterTheOldAnswer = reportsOf(r).size();
+    CHECK( reportsAfterTheOldAnswer == 0 );
+    r.meT.pushAppMessage(r.meSession, journalHead(CHECK_A, 38), 951, 8);
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].value == 38);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckSurvivesAnMeReconnectAndWaitsForTheEpoch")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    meReconnects(r);
+    r.cycles(20);
+    CHECK(asksOf(r).size() == 1);                  // connected, but the epoch is not verified: not asked
+    r.me_(journalHead(CHECK_A, 99));               // and nothing such a session says is taken
+    r.cycles(2);
+    CHECK(reportsOf(r).empty());
+    r.me_(heartbeat(EPOCH));
+    r.cycles(3);
+    REQUIRE(r.agent.meLink() == MeLink::BOUND);
+    REQUIRE(asksOf(r).size() == 2);
+    r.me_(journalHead(CHECK_A, 41));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].value == 41);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckAfterACoreReconnectWaitsForItsOwnState")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    r.coreT.pushSessionEvent(0, r.coreSession, r.coreTerm, 0, cc::EventCode::CLOSED, "closed", CORE_IMAGE);
+    r.cycles(3);
+    r.me_(journalHead(CHECK_A, 40)); // the answer comes while the core session is gone
+    r.runFor(2500 * MS);
+    REQUIRE(r.core.isConnected());
+    CHECK(asksOf(r).size() == 1);
+    r.acceptRegistration();
+    r.cycles(5);
+    CHECK(reportsOf(r).empty()); // the head of before the reconnect is not sent
+    r.core_(startCheckState({ CHECK_A })); // the reply to the registration names the check again
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 2);
+    r.me_(journalHead(CHECK_A, 42));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].value == 42);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckOfAnEndedCoreTermIsNotAskedAgain")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    const std::size_t before = asksOf(r).size();
+    REQUIRE(before == 1);
+    r.coreT.pushNewLeader(r.coreSession, 4, 1, CORE_ENDPOINTS, 901);
+    r.coreTerm = 4;
+    r.runFor(1500 * MS);
+    const std::size_t asksAfterTheTermEnded = asksOf(r).size() - before;
+    CHECK( asksAfterTheTermEnded == 0 );
+    // the new leader's state in the same poll as its first frames is not lost with the old term's
+    r.coreT.pushAppMessage(r.coreSession, startCheckState({ CHECK_A, CHECK_B }), 901, 4);
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == before + 1);
+    CHECK(asksOf(r).back() == CHECK_B);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckStateBehindTheNewLeaderEventIsKept")
+{
+    Rig r;
+    r.bringUp();
+    r.coreT.pushNewLeader(r.coreSession, 4, 1, CORE_ENDPOINTS, 901);
+    r.coreTerm = 4;
+    r.coreT.pushAppMessage(r.coreSession, startCheckState({ CHECK_B }), 901, 4); // one batch with the event
+    r.cycles(5);
+    REQUIRE(asksOf(r).size() == 1);
+    CHECK(asksOf(r)[0] == CHECK_B);
+    r.me_(journalHead(CHECK_B, 50));
+    r.cycles(3);
+    CHECK(reportsOf(r).empty()); // not registered with the new leader yet: the answer waits
+    r.coreT.pushAppMessage(r.coreSession,
+        adminAck(decode80(r.coreOffers(80).back().payload).correlationId, money::AdminResult::ACCEPTED), 901, 4);
+    r.cycles(5);
+    REQUIRE(r.agent.coreLink() == CoreLink::REGISTERED);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].check == CHECK_B);
+    CHECK(reportsOf(r)[0].value == 50);
+}
+
+TEST_CASE("ForwarderAgentTest.aNewerStartCheckReplacesTheOneBeingAnswered")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    r.core_(startCheckState({ CHECK_A, CHECK_B })); // two checks open: only the newest is asked for
+    r.me_(journalHead(CHECK_A, 40));                // the older one's answer is under way
+    r.cycles(3);
+    REQUIRE(asksOf(r).size() == 2);
+    CHECK(asksOf(r)[1] == CHECK_B);
+    CHECK(std::none_of(reportsOf(r).begin(), reportsOf(r).end(), [](const Report83 &x) { return x.check == CHECK_B; }));
+    const std::size_t before = reportsOf(r).size();
+    r.me_(journalHead(CHECK_B, 41));
+    r.cycles(2);
+    const auto reports = reportsOf(r);
+    REQUIRE(reports.size() == before + 1);
+    CHECK(reports.back().entries == 1);
+    CHECK(reports.back().check == CHECK_B);
+    CHECK(reports.back().value == 41);
+}
+
+TEST_CASE("ForwarderAgentTest.aStartCheckOfTheSameTermAndAnotherTimeIsAnotherCheck")
+{
+    Rig r;
+    r.bringUp();
+    const Check again{ CHECK_A.term, CHECK_A.timeUs + 5 };
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(2);
+    r.core_(startCheckState({ again }));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 2);
+    CHECK(asksOf(r)[1] == again);
+    r.me_(journalHead(CHECK_A, 40));
+    r.cycles(2);
+    CHECK(reportsOf(r).empty());
+    r.me_(journalHead(again, 41));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].check == again);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckGoesOnWhileTheFeedIsHaltedWithCoreBehind")
+{
+    Rig r;
+    r.bringUp();
+    // CORE_BEHIND without a check: there is nothing to answer
+    r.core_(admission(0, 1, 1u << 10));
+    r.core_(startCheckState({}, 0, 0, money::CoreBehindCause::MONEY_AHEAD));
+    r.runLive(2 * SECOND);
+    CHECK(asksOf(r).empty());
+    // a check opened in that state is answered like any other, and ends only by the core's word
+    r.core_(startCheckState({ CHECK_A }, 1, 1, money::CoreBehindCause::MONEY_AHEAD));
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    r.me_(journalHead(CHECK_A, 40));
+    r.cycles(2);
+    CHECK(reportsOf(r).size() == 1);
+    r.runLive(1100 * MS);
+    CHECK(asksOf(r).size() == 2);
+    CHECK_FALSE(r.agent.stopReason().set());
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckRetriesARefusedOfferOnBothSides")
+{
+    Rig r;
+    r.bringUp();
+    mePublication(r, "10.0.1.1:9102").p->scriptedResults.push_back(client::OFFER_BACK_PRESSURED);
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(3);
+    REQUIRE(asksOf(r).size() == 1);
+    for (auto &p : r.coreT.publications)
+    {
+        p.scriptedResults.push_back(client::OFFER_BACK_PRESSURED);
+    }
+    r.me_(journalHead(CHECK_A, 40));
+    r.cycles(3);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].value == 40);
+    CHECK(r.agent.counters().startCheckAsked == 1);
+    CHECK(r.agent.counters().startCheckReported == 1);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckFramesOffTheirExactShapeHalt")
+{
+    for (const bool core : { true, false })
+    {
+        CAPTURE(core);
+        Rig r;
+        r.bringUp();
+        Bytes frame = core ? startCheckState({ CHECK_A }) : journalHead(CHECK_A, 1);
+        frame.push_back(0);
+        core ? r.core_(frame) : r.me_(frame);
+        r.cycles(3);
+        CHECK(r.agent.stopped());
+        CHECK(r.agent.stopReason().exitCode == EXIT_CONFIG);
+        CHECK(std::string(r.agent.stopReason().code) == "F11_UNKNOWN_FRAME");
     }
 }

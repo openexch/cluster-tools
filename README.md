@@ -212,7 +212,7 @@ id and checked to their exact shape too; one off its shape also stops with F11:
 
 | Process | Egress | Known and not acted on |
 |---|---|---|
-| ct-forwarder | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch`, 13 `SettlementApplied`, 24 `SettlementAppliedBatch`, 21 `SettleFault` (sent before the session's class mask applies), 112 `ConfigApplied`, 113 `OrderFault`, 120 `StartCheckState` (CONTROL), 110 `AdminAck` the registration did not take, 119 `ReferencePriceAck` (never sent to it) |
+| ct-forwarder | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch`, 13 `SettlementApplied`, 24 `SettlementAppliedBatch`, 21 `SettleFault` (sent before the session's class mask applies), 112 `ConfigApplied`, 113 `OrderFault` (CONTROL), 110 `AdminAck` the registration did not take, 119 `ReferencePriceAck` (never sent to it) |
 | ct-forwarder | ME | 23 `TradesBatch`, 24 `OrderStatusBatch`, 27 `OpenOrdersSnapshot` |
 | ct-bridge | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch` (before the class mask applies), 21 `SettleFault`, 24 `SettlementAppliedBatch` (SETTLEMENTS), 109 `AdmissionState` (the reply to its registration), 119 `ReferencePriceAck`, 120 `StartCheckState` (never sent to it) |
 
@@ -246,6 +246,10 @@ ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core 
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.
+It also answers the ME's part of the core's start check, which keeps order entry closed after a leader change:
+while `StartCheckState` shows an open check, it asks the ME for its journal head (`RequestJournalHead`) and
+reports the answer to the core (`StartCheckReport`), every second. Only an answer to a question asked for the
+newest check is reported. A check open for over 5 s is logged once; `forwarder_start_check_open` shows it.
 Operators can request a manual resync with `SIGHUP`. Nothing is written to disk. A restart is a cold start.
 
 ```bash

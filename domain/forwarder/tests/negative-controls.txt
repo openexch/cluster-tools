@@ -102,3 +102,8 @@ StitcherPropertyTest.properties|STITCH_CHAIN_CHECK|a delta after a lossy drop is
 StitcherPropertyTest.properties|TICK_BROKEN_HOLD|a BROKEN ladder's discarded state is offered at the trailing edge|S3: a tick was offered while the ladder was BROKEN
 StitcherPropertyTest.properties|TICK_TRAILING_EDGE|a change inside the window is dropped: the core waits for the next periodic snapshot|S4: the final top did not reach the core within T_cap
 StitcherPropertyTest.properties|TICK_REOFFER_ON_REGISTER|a tick lost at a core leader change stays lost (no re-offer on re-registration)|S4: the final top did not reach the core within T_cap
+# Start check
+StartCheckTest.theSameTermWithAnotherTimeIsAnotherCheck|START_CHECK_NAMED_BY_TIME|the term alone names a check: an answer for the lost term's check passes the new one|CHECK( askedForTheNewOne )
+StartCheckTest.aNewerCheckDropsTheAnswerUnderWayAndTheUnsentReport|START_CHECK_NEWER_DROPS_ANSWER|an unsent answer is reported under the newer check's name|CHECK_FALSE( oldHeadDue )
+StartCheckTest.anotherMeSessionOrLeaderIsAskedAtOnce|START_CHECK_MATCH_CHANGE_ASKS|a question lost with the ME's leader is asked again only a second later|CHECK( askedAgain )
+StartCheckTest.asksAtOnceAndEverySecondUntilTheEndAndReportsOncePerAnswer|START_CHECK_FRESH_HEAD|the last head is reported again without asking the ME|CHECK_FALSE( reportedWithoutAnAnswer )

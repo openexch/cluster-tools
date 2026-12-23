@@ -40,6 +40,7 @@ if(BUILD_TESTING)
         tests/SendRingTest.cpp
         tests/EpochBinderTest.cpp
         tests/AdmissionWatcherTest.cpp
+        tests/StartCheckTest.cpp
         tests/ResyncMachineTest.cpp
         tests/ResyncPropertyTest.cpp
         tests/BookLadderTest.cpp

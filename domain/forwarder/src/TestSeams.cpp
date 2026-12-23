@@ -107,6 +107,12 @@ const char *ruleName(Rule rule) noexcept
         case Rule::AGENT_BOOK_STALE: return "AGENT_BOOK_STALE";
         case Rule::AGENT_TICK_BEFORE_REQUEST: return "AGENT_TICK_BEFORE_REQUEST";
         case Rule::AGENT_TICK_REJECT_HANDLED: return "AGENT_TICK_REJECT_HANDLED";
+        case Rule::START_CHECK_NAMED_BY_TIME: return "START_CHECK_NAMED_BY_TIME";
+        case Rule::START_CHECK_NEWER_DROPS_ANSWER: return "START_CHECK_NEWER_DROPS_ANSWER";
+        case Rule::START_CHECK_MATCH_CHANGE_ASKS: return "START_CHECK_MATCH_CHANGE_ASKS";
+        case Rule::START_CHECK_FRESH_HEAD: return "START_CHECK_FRESH_HEAD";
+        case Rule::AGENT_JOURNAL_HEAD_STALE_TERM: return "AGENT_JOURNAL_HEAD_STALE_TERM";
+        case Rule::AGENT_START_CHECK_CORE_TERM: return "AGENT_START_CHECK_CORE_TERM";
         case Rule::COUNT: break;
     }
     return "?";
