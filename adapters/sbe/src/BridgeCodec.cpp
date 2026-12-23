@@ -624,6 +624,7 @@ static_assert(money::SettlementApplied::sbeTemplateId() == T_SETTLEMENT_APPLIED)
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::INVALID) == CORE_REJECT_INVALID);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNAUTHORIZED_CLASS) == CORE_REJECT_UNAUTHORIZED_CLASS);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNREGISTERED_SESSION) == CORE_REJECT_UNREGISTERED_SESSION);
+constinit const std::uint8_t CORE_REJECT_DUPLICATE_IDENTITY = static_cast<std::uint8_t>(money::CoreRejectReason::DUPLICATE_IDENTITY);
 // the 61 root block and the 62 entry carry tradeId and meTimestampUs at the same offsets (pins every field)
 static_assert(money::MeJournalTrade::tradeIdEncodingOffset() == money::MeJournalTradeBatch::Trades::tradeIdEncodingOffset());
 static_assert(money::MeJournalTrade::meTimestampUsEncodingOffset() ==

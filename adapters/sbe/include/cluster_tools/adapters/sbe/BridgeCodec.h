@@ -72,6 +72,8 @@ inline constexpr std::uint16_t T_ORDER_REJECT = 101;
 inline constexpr std::uint8_t CORE_REJECT_INVALID = 15;
 inline constexpr std::uint8_t CORE_REJECT_UNAUTHORIZED_CLASS = 20;
 inline constexpr std::uint8_t CORE_REJECT_UNREGISTERED_SESSION = 35;
+// AdminAck only: a second live registered BRIDGE session holds this identity. The number is the schema's own.
+extern const std::uint8_t CORE_REJECT_DUPLICATE_IDENTITY;
 
 // O3 / O4: one call per trade of a money 61 or 62 frame this codec produced (metrics only, never a
 // validation): the trade's id and its ME time in epoch microseconds (meTimestampUs).

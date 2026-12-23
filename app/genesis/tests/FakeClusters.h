@@ -104,6 +104,7 @@ struct Clusters
     std::int64_t feedMeEpoch = 0;
     std::int64_t journalSeq = 0;
     std::uint8_t haltReason = 0; // FeedHaltReason of the feed latch, 0 = not halted
+    std::map<std::int32_t, std::uint8_t> haltedBy; // per market, absent = NONE
     std::uint8_t refuseOpen = 0; // > 0: every OPEN is REJECTED with this CoreRejectReason
     // ---- what was sent, in order (template ids, per cluster) and the kill budget
     std::vector<std::uint16_t> coreCommands;
@@ -532,7 +533,9 @@ private:
                         .riskConfigVersion(risk.version)
                         .gateState(money::GateState::get(m_c.gate));
                     markets.gateReasons().rawValue(0);
-                    markets.circuitBreaker(money::BoolFlag::FALSE);
+                    const std::uint8_t by = m_c.haltedBy.count(id) ? m_c.haltedBy.at(id) : std::uint8_t{ 0 };
+                    markets.circuitBreaker(0 == by ? money::BoolFlag::FALSE : money::BoolFlag::TRUE);
+                    markets.haltedBy(static_cast<money::HaltedBy::Value>(by));
                 }
                 auto &assets = r.assetsCount(static_cast<std::uint16_t>(m_c.assets.size()));
                 for (const auto &asset : m_c.assets)

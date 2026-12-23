@@ -52,8 +52,6 @@ inline constexpr int EXIT_OK = 0;
 inline constexpr int EXIT_SOFTWARE = 70;
 inline constexpr int EXIT_TEMPFAIL = 75;
 inline constexpr int EXIT_CONFIG = 78;
-// the core's AdminAck reason for a second live registered BRIDGE session holding an identity
-inline constexpr std::uint8_t REJECT_DUPLICATE_IDENTITY = 44;
 
 // ct_bridge_nc_legacy (NEGCTL_DROP_RECORD_3), test builds only. The outcome (template 3) is copied into
 // `out` with commandIdHigh replaced by a never-issued id and commandIdLow by the journal seq. Returns false when the
@@ -1113,7 +1111,7 @@ private:
             m_registrar.counters().acksRejected > 0 : m_registrar.rejectedByAck();
         if (byAck) // The CURRENT refusal came as an AdminAck, not by inference
         {
-            if (REJECT_DUPLICATE_IDENTITY == m_registrar.lastReason() &&
+            if (sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY == m_registrar.lastReason() &&
                 !app_seams::disabled(app_seams::Rule::DUPLICATE_IDENTITY_EXITS))
             {
                 duplicateIdentity();
@@ -1166,7 +1164,7 @@ private:
                 m_counters.duplicateIdentityRetries++;
                 log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) in an earlier session or "
                     "term: retry %llu now in session epoch %lld term %lld, %.1f s of the %.1f s connected budget used",
-                    static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
+                    static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                     static_cast<unsigned long long>(m_counters.duplicateIdentityRetries), static_cast<long long>(epoch),
                     static_cast<long long>(term), static_cast<double>(m_dupHeldNs) / 1e9, static_cast<double>(budgetNs) / 1e9);
             }
@@ -1179,7 +1177,7 @@ private:
                 "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) for %.1f s connected (>= the %.0f s bound: 2 x the "
                 "core session timeout plus an election): another live process holds identity %lld (a duplicate "
                 "BRIDGE_INSTANCE_ID)",
-                static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
+                static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                 static_cast<double>(heldNs) / 1e9, static_cast<double>(budgetNs) / 1e9,
                 static_cast<long long>(m_settings.identity));
             return;
@@ -1189,7 +1187,7 @@ private:
             m_dupNextNs = m_nowNs + m_dupBackoffNs;
             log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u): identity %lld is held by "
                 "another live session (the previous process before its core session timeout?); retry %llu in %lld ms, "
-                "%.1f s of the %.1f s connected budget left", static_cast<unsigned>(REJECT_DUPLICATE_IDENTITY),
+                "%.1f s of the %.1f s connected budget left", static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                 static_cast<long long>(m_settings.identity),
                 static_cast<unsigned long long>(m_counters.duplicateIdentityRetries + 1),
                 static_cast<long long>(m_dupBackoffNs / 1'000'000), static_cast<double>(budgetNs - heldNs) / 1e9,

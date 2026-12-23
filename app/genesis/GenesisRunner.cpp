@@ -938,6 +938,15 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
           << o.core.genesisId << ", gate " << domain::core_names::gateState(o.core.gateState) << " reasons 0x"
           << std::hex << o.core.gateReasons << std::dec << "\n";
     m_out << "gate reasons: " << gateReasonNames(o.core.gateReasons) << "\n";
+    std::string halted;
+    for (const MarketReport &m : o.core.markets)
+    {
+        if (0 != m.haltedBy)
+        {
+            halted += (halted.empty() ? "" : ", ") + str(m.marketId) + " " + domain::core_names::haltedBy(m.haltedBy);
+        }
+    }
+    m_out << "halted markets: " << (halted.empty() ? "none" : halted) << "\n";
     m_out << "mode: " << gateModeName(m_plan.gate) << "\n";
     m_out << "activation record: "
           << (!o.activation.problem.empty() ? "unreadable: " + o.activation.problem :

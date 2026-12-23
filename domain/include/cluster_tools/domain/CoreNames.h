@@ -64,7 +64,7 @@ inline std::string gateReasons(std::uint32_t reasons)
     return out.empty() ? std::string("none") : out;
 }
 
-// Who halted a market (AdmissionState.haltedBy).
+// Who halted a market (haltedBy of AdmissionState and of a market in CoreConfigReport).
 inline std::string haltedBy(std::uint8_t raw)
 {
     switch (raw)

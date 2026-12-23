@@ -548,7 +548,7 @@ struct AppRigT
                 case Reg::DUPLICATE_IDENTITY:
                     if (t.now < duplicateUntilNs)
                     {
-                        emit(adminAckFrame(corr, 80, ADMIN_REJECTED, app::REJECT_DUPLICATE_IDENTITY));
+                        emit(adminAckFrame(corr, 80, ADMIN_REJECTED, cluster_tools::sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY));
                         return;
                     }
                     registeredSessions.insert(session);

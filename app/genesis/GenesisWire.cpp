@@ -383,6 +383,7 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                     row.maxQuantity = markets.maxQuantity();
                     row.minNotional = markets.minNotional();
                     row.maxNotional = markets.maxNotional();
+                    row.haltedBy = markets.haltedByRaw();
                     r.markets.push_back(row);
                 }
                 auto &assets = m.assets();

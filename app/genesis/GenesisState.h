@@ -75,6 +75,7 @@ struct MarketReport
     std::int64_t maxQuantity = 0;
     std::int64_t minNotional = 0;
     std::int64_t maxNotional = 0;
+    std::uint8_t haltedBy = 0; // raw HaltedBy, 0 = not halted
 };
 
 struct CoreObserved

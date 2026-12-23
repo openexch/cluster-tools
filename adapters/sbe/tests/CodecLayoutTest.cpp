@@ -20,6 +20,7 @@
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
 #include "com_openexchange_core_infrastructure_generated/FeedHaltReason.h"
 #include "com_openexchange_core_infrastructure_generated/GateReason.h"
 #include "com_openexchange_core_infrastructure_generated/GateState.h"
@@ -75,6 +76,8 @@ TEST_CASE("build info names the schemas this binary speaks")
 TEST_CASE("block lengths: the layouts the engines encode")
 {
     CHECK(money::AdmissionState::sbeBlockLength() == 28);    // v7 was 27: haltedBy (1) appended in v14
+    CHECK(money::CoreConfigReport::Markets::sbeBlockLength() == 103); // haltedBy (1) appended in v14
+    CHECK(money::CoreConfigReport::Markets::haltedByEncodingOffset() == 102);
     CHECK(money::RegisterSession::sbeBlockLength() == 31);
     CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 89); // v6 was 80: releaseScope + expectedOldRemaining
     CHECK(me::ClusterHeartbeat::sbeBlockLength() == 17);     // v11 was 9: meEpoch appended

@@ -764,7 +764,8 @@ TEST_CASE("open_gate: an OPEN refused by the start check is named and is never r
     gn::seams::resetForTest();
     using Reason = fk::money::CoreRejectReason;
     const std::pair<std::uint8_t, const char *> cases[] = { { Reason::START_CHECK, "START_CHECK" },
-        { Reason::CORE_BEHIND, "CORE_BEHIND" }, { Reason::MATCH_BEHIND, "MATCH_BEHIND" }, { 200, "unknown 200" } };
+        { Reason::CORE_BEHIND, "CORE_BEHIND" }, { Reason::MATCH_BEHIND, "MATCH_BEHIND" },
+        { Reason::HALT_HOLDER_PENDING, "HALT_HOLDER_PENDING" }, { 200, "unknown 200" } };
     for (const auto &[reason, name] : cases)
     {
         CAPTURE(name);
@@ -777,6 +778,16 @@ TEST_CASE("open_gate: an OPEN refused by the start check is named and is never r
         CHECK(contains(h.out.str(), "open_gate: the OPEN was refused: REJECTED reason " + std::to_string(reason) + " " + name + "\n"));
         CHECK_FALSE(contains(h.out.str(), "global gate OPEN"));
     }
+}
+
+TEST_CASE("status names who halted a market")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    fullGenesis(h);
+    CHECK(contains(h.statusText(), "\nhalted markets: none\n"));
+    h.clusters.haltedBy = { { 1, fk::money::HaltedBy::OPERATOR }, { 2, fk::money::HaltedBy::AUTOMATIC }, { 4, 200 } };
+    CHECK(contains(h.statusText(), "\nhalted markets: 1 OPERATOR, 2 AUTOMATIC, 4 unknown 200\n"));
 }
 
 TEST_CASE("a feed halted CORE_BEHIND stops a genesis and is named")
