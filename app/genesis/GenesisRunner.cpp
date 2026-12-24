@@ -504,10 +504,12 @@ bool GenesisRunner::readState(Observed &o, std::string &error)
         return false;
     }
     o.activation = m_store.read();
-    // CoreLimitsSet follows all the risk rows. Once this genesis is activated and open, later risk changes are allowed;
-    // a record left by an earlier genesis activates nothing.
+    // The full table is compared once every planned row is recorded, with or without the limits record. Once this genesis is
+    // activated and open, later risk changes are allowed; a record left by an earlier genesis activates nothing.
     const bool activated = o.activation.present && o.activation.genesisId == m_plan.genesisId;
-    if (o.core.limitsVersion != 0 && !(activated && openedGate(o.core)))
+    const auto rows = std::count_if(o.core.markets.begin(), o.core.markets.end(),
+        [](const MarketReport &m) { return 0 != m.riskConfigVersion; });
+    if (static_cast<std::size_t>(rows) >= m_plan.risk.size() && !(activated && openedGate(o.core)))
     {
         return readCatalogRisk(o.core, error);
     }

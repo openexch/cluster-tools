@@ -11,15 +11,22 @@
 # Topologies (default all, in this order):
 #   full-external   every phase in order with `status` after each (the last complete phase named, the previous verb
 #                   refused), `verify` DONE (behaviour 5, request cap 2048, gate OPEN, the record), a second me_genesis
-#                   refused `cluster is not empty: genesis refused`, and the RED of the emptiness check (ct_genesis_tc EMPTINESS_CHECK off must run: `genesis ran on a cluster with history`)
+#                   refused `cluster is not empty: genesis refused`, then the ME alone wiped beside the core with its
+#                   history: still refused for the core's facts, and the RED of the emptiness check on the same pair
+#                   (ct_genesis_tc EMPTINESS_CHECK off sends the EngineConfig: `genesis ran on a cluster with history`).
+#                   Without the wipe the ME members' config hash would refuse first
 #   killed-fund     phases to configure_risk, then ct_genesis_tc killed after the third deposit: status shows fund
 #                   PARTIAL and NOT_A_PREFIX, fund refused `genesis state is not a prefix of the plan: ...` naming wipe and
 #                   redo; the RED of the prefix check (PREFIX_CHECK off must continue: `genesis continued from an unknown
 #                   state`)
 #   killed-core     ct_genesis_tc killed after the genesis CoreConfig (before the gate OPEN): core_genesis PARTIAL, every
 #                   later verb refused
-#   limits-red      the whole genesis with ct_genesis_tc LIMITS_STEP off: the cap read back must not be 2048 (`genesis
-#                   left the request cap unset`), the RED of the CoreLimitsSet step
+#   limits-red      the whole genesis with ct_genesis_tc LIMITS_STEP off: the core keeps limits version 0 with the cap 256
+#                   (`genesis left the request cap unset`), and ct-genesis verify names that; the RED of the CoreLimitsSet step
+#   full-held       a held genesis whose forwarder starts last: core_genesis names it and sends nothing; then core_genesis as
+#                   it ran without that look (ct_genesis_tc SERVICES_CHECK off), the core closes with NO_MATCHING beside
+#                   GENESIS, and configure_risk, fund and verify_funded still go on; activate waits for the forwarder,
+#                   verify is not DONE before it; then verify DONE with the gate held, and open_gate opens it
 #   full-embedded   every phase with GENESIS_DRIVER_MODE=embedded, over the activation record the earlier topology left
 #                   (a second genesis after a wipe starts clean)
 #   full-external-engines  the full-external rows with the engines on the external driver: every core and ME node
@@ -43,7 +50,7 @@ CORE_JAR=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 ME_JAR=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 shift 3
 TOPOLOGIES=("$@")
-[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-embedded full-external-engines)
+[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines)
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
@@ -103,7 +110,11 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 FAILED=()
 PASSED=()
 result() { # name ok|fail detail
-    if [ "$2" = ok ]; then PASSED+=("$1"); log "PASS $1: $3"; else FAILED+=("$1"); log "FAIL $1: $3"; fi
+    if [ "$2" = ok ]; then PASSED+=("$1"); log "PASS $1: $3"; return; fi
+    FAILED+=("$1"); log "FAIL $1: $3"
+    local f
+    for f in bridge forwarder; do [ -f "$D/$f.log" ] && tail -n 15 "$D/$f.log" | sed "s/^/    $f.log: /"; done
+    return 0
 }
 
 metric() { curl -s --max-time 2 "$1" 2>/dev/null | awk -v n="$2" '$1 == n { print $2; exit }'; }
@@ -191,7 +202,7 @@ start_services() { start_bridge; start_forwarder; }
 GENESIS_ID=0
 PLAN=""
 RECORD="$W/activation.json" # one path for every topology: a later topology meets the earlier record
-topology_up() { # name
+topology_up() { # name [the plan's gate mode]
     teardown
     D="$W/$1"; mkdir -p "$D"
     SHM=$(mktemp -d /dev/shm/ct-genesis-it.XXXXXX)
@@ -206,10 +217,11 @@ topology_up() { # name
     wait_leader me || { log "no ME leader"; return 1; }
     GENESIS_ID=$(python3 -I -c "import secrets; print(secrets.randbits(62) | 1)")
     PLAN="$D/genesis.json"
-    python3 -I - "$EXAMPLE" "$PLAN" "$GENESIS_ID" <<'PY'
+    python3 -I - "$EXAMPLE" "$PLAN" "$GENESIS_ID" "${2:-OPEN_AT_GENESIS}" <<'PY'
 import json, sys
 plan = json.load(open(sys.argv[1]))
 plan['genesisId'] = int(sys.argv[3])
+plan['gate'] = sys.argv[4]
 open(sys.argv[2], 'w').write(json.dumps(plan, indent=2) + '\n')
 PY
     log "topology $1 up (engines $ENGINE_DRIVER driver): core leader $(leader_of ae), ME leader $(leader_of me), genesis $GENESIS_ID"
@@ -275,6 +287,70 @@ full_genesis() { # label -> result lines
     result "$label" ok "every phase in order, status after each, previous verbs refused; verify DONE; $(grep -E '^limits:' <<< "$OUT"); $(grep -E '^config:' <<< "$OUT")"
 }
 
+stop() { # process names: ended and waited for
+    local name
+    for name in "$@"; do
+        [ -n "${PID[$name]:-}" ] || continue
+        kill -9 "${PID[$name]}" 2>/dev/null; wait "${PID[$name]}" 2>/dev/null
+        unset "PID[$name]"
+    done
+}
+
+wipe_me() { # the ME starts again with empty disks; the core keeps what it has
+    stop bridge forwarder me0 me1 me2
+    local i
+    for i in 0 1 2; do rm -rf "${D:?}/me$i" "${D:?}/me-journal$i" "${SHM:?}/me$i"; done
+    sleep 12 # an external driver drops the publications of the ended members
+    for i in 0 1 2; do start_me "$i"; done
+    wait_leader me
+}
+
+wait_gate() { # reasons in hex -> 0 once `status` shows them (up to 30 s)
+    for _ in $(seq 1 60); do
+        g "$TOOL" status
+        grep -qE "^config: .* reasons $1\$" <<< "$OUT" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+held_genesis() { # label -> result lines
+    local label=$1 k why
+    for k in 0 1; do phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }; done
+    start_bridge
+    g GENESIS_SERVICES_TIMEOUT_MS=15000 "$TOOL" core_genesis
+    if [ $RC -ne 3 ] || ! has "core_genesis refused: no FORWARDER registered with the core within 15000 ms"; then
+        result "$label" fail "core_genesis without a forwarder: exit $RC: $(tail -2 <<< "$OUT")"; return 1
+    fi
+    g CT_TEST_DISABLE_SERVICES_CHECK=1 "$TC" core_genesis
+    [ $RC -eq 0 ] || { result "$label" fail "core_genesis without the look: exit $RC: $(tail -2 <<< "$OUT")"; return 1; }
+    wait_gate 0x2020 || { result "$label" fail "no NO_MATCHING without a forwarder: $(grep '^config' <<< "$OUT")"; return 1; }
+    for k in 3 4 5; do phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }; done
+    wait_gate 0x2020 || { result "$label" fail "the phases did not run under NO_MATCHING: $(grep '^config' <<< "$OUT")"; return 1; }
+    g GENESIS_SERVICES_TIMEOUT_MS=3000 "$TOOL" activate
+    if [ $RC -ne 3 ] || ! has "activate refused: no FORWARDER registered with the core within 3000 ms"; then
+        result "$label" fail "activate without a forwarder: exit $RC: $(tail -2 <<< "$OUT")"; return 1
+    fi
+    start_forwarder
+    phase_step 6 "$TOOL" || { result "$label" fail "$WHY"; return 1; }
+    stop forwarder
+    wait_gate 0x2020 || { result "$label" fail "no NO_MATCHING after the forwarder ended: $(grep '^config' <<< "$OUT")"; return 1; }
+    g "$TOOL" verify
+    why="verify: genesis $GENESIS_ID NOT DONE: no FORWARDER registered with the core"
+    if [ $RC -ne 1 ] || ! has "$why"; then result "$label" fail "verify without a forwarder: exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    g GENESIS_SERVICES_TIMEOUT_MS=3000 "$TOOL" open_gate
+    if [ $RC -ne 3 ] || ! has "open_gate refused: no FORWARDER registered with the core within 3000 ms"; then
+        result "$label" fail "open_gate without a forwarder: exit $RC: $(tail -2 <<< "$OUT")"; return 1
+    fi
+    start_forwarder
+    wait_gate 0x20 || { result "$label" fail "NO_MATCHING did not end with a forwarder: $(grep '^config' <<< "$OUT")"; return 1; }
+    g "$TOOL" verify
+    if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    g "$TOOL" open_gate
+    if [ $RC -ne 0 ] || ! has "open_gate: global gate OPEN (ACCEPTED)"; then result "$label" fail "open_gate exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    result "$label" ok "configure_risk, fund and verify_funded under NO_MATCHING; activate, verify and open_gate only with a forwarder; $(grep '^open_gate: before' <<< "$OUT")"
+}
+
 run_topology() {
     case "$1" in
     full-external|full-external-engines)
@@ -301,10 +377,16 @@ run_topology() {
         g "$TOOL" me_genesis
         if [ $RC -eq 3 ] && has "cluster is not empty: genesis refused"; then result "second-genesis-refused$sfx" ok "exit 3: $(head -2 <<< "$OUT" | tail -1)";
         else result "second-genesis-refused$sfx" fail "exit $RC: $(tail -3 <<< "$OUT")"; fi
-        # the RED: with the emptiness check off the tool must run on this cluster
+        wipe_me || { result "emptiness-red$sfx" fail "the wiped ME has no leader"; return; }
+        g "$TOOL" me_genesis
+        if [ $RC -eq 3 ] && has "cluster is not empty: genesis refused" && has "what is there: arm_money_journal is DONE: journalEnabled (before it, me_genesis is NOT_STARTED)"; then
+            result "me-wiped-alone-refused$sfx" ok "exit 3: $(tail -1 <<< "$OUT")"
+        else result "me-wiped-alone-refused$sfx" fail "exit $RC: $(tail -3 <<< "$OUT")"; return; fi
+        # the RED on the same pair: every other check passes there, so only the emptiness check stood in the way
         g CT_TEST_DISABLE_EMPTINESS_CHECK=1 "$TC" me_genesis
-        if [ $RC -eq 3 ]; then result "emptiness-red$sfx" fail "still refused with EMPTINESS_CHECK off";
-        else result "emptiness-red$sfx" ok "RED: genesis ran on a cluster with history (ct_genesis_tc EMPTINESS_CHECK off: exit $RC, $(grep -c 'EngineConfig FRESH offered' <<< "$OUT") EngineConfig offered)"; fi ;;
+        if [ $RC -eq 0 ] && has "EngineConfig FRESH offered" && has "me_genesis DONE"; then
+            result "emptiness-red$sfx" ok "RED: genesis ran on a cluster with history (ct_genesis_tc EMPTINESS_CHECK off): $(grep 'EngineConfig FRESH offered' <<< "$OUT")"
+        else result "emptiness-red$sfx" fail "EMPTINESS_CHECK off: exit $RC: $(tail -3 <<< "$OUT")"; fi ;;
     killed-fund)
         MODE=external
         topology_up killed-fund || { result killed-fund fail "topology did not come up"; return; }
@@ -327,7 +409,7 @@ run_topology() {
             g "$TOOL" "$v"; [ $RC -eq 3 ] || result "killed-fund-$v" fail "$v exit $RC, not refused"
         done
         g CT_TEST_DISABLE_PREFIX_CHECK=1 "$TC" fund
-        if [ $RC -eq 3 ]; then result prefix-red fail "still refused with PREFIX_CHECK off";
+        if [ $RC -eq 3 ] || ! has "deposit(s) acknowledged"; then result prefix-red fail "PREFIX_CHECK off: exit $RC: $(tail -3 <<< "$OUT")";
         else result prefix-red ok "RED: genesis continued from an unknown state (ct_genesis_tc PREFIX_CHECK off: exit $RC, $(grep -E 'deposit' <<< "$OUT" | head -1))"; fi ;;
     killed-core)
         MODE=external
@@ -356,8 +438,15 @@ run_topology() {
         done
         g "$TOOL" status
         local cap; cap=$(sed -n 's/^limits: version [0-9]* requestPerUserCap \([0-9]*\).*/\1/p' <<< "$OUT")
-        if [ "$cap" = 2048 ]; then result limits-red fail "the cap is 2048 without CoreLimitsSet";
-        else result limits-red ok "RED: genesis left the request cap unset (requestPerUserCap $cap after a genesis without CoreLimitsSet)"; fi ;;
+        if [ "$cap" != 256 ] || ! has "limits: version 0 "; then result limits-red fail "limits without CoreLimitsSet: $(grep '^limits:' <<< "$OUT")"; return; fi
+        g "$TOOL" verify
+        if [ $RC -eq 1 ] && has "NOT DONE" && has "limits version 0 requestPerUserCap 256 (plan 1, 2048)"; then
+            result limits-red ok "RED: genesis left the request cap unset (requestPerUserCap $cap after a genesis without CoreLimitsSet)"
+        else result limits-red fail "verify without a limits record: exit $RC: $(tail -2 <<< "$OUT")"; fi ;;
+    full-held)
+        MODE=external
+        topology_up full-held HELD_FOR_GO_LIVE || { result full-held fail "topology did not come up"; return; }
+        held_genesis full-held ;;
     full-embedded)
         MODE=embedded
         topology_up full-embedded || { result full-embedded fail "topology did not come up"; return; }

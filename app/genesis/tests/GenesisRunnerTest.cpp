@@ -206,6 +206,24 @@ TEST_CASE("full genesis sets the request cap")
     CHECK_MESSAGE(gn::EXIT_OK == h.verify(), h.out.str());
 }
 
+TEST_CASE("without CoreLimitsSet every phase runs: only the limits say so")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    for (gn::Phase phase : ORDER)
+    {
+        auto options = h.options();
+        options.limitsStep = false;
+        h.meHash = gn::engineConfigHash(h.p.me);
+        h.recordedMeHash = true;
+        gn::GenesisRunner runner(h.p, h.links, h.store, options, h.out);
+        REQUIRE_MESSAGE(gn::EXIT_OK == runner.runPhase(phase), h.out.str());
+    }
+    CHECK(0 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
+    CHECK(contains(h.statusText(), "limits version 0 requestPerUserCap 256 (plan 1, 2048)"));
+    CHECK(gn::EXIT_FAILED == h.verify());
+}
+
 TEST_CASE("full genesis: every phase in the cut's order, the gate OPEN inside core_genesis, behaviour 5, the record")
 {
     gn::seams::resetForTest();
