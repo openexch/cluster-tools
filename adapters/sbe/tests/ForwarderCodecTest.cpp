@@ -88,6 +88,7 @@ Dispatch e2e(int i)
     d.timeInForce = static_cast<std::uint8_t>(v[13]);
     d.releaseScope = static_cast<std::uint8_t>(v[14]);
     d.expectedOldRemaining = v[15];
+    d.executeBeforeUs = 0 == i ? 1'700'000'010'000'001LL : 0; // the IOC create of the rows
     return d;
 }
 
@@ -136,6 +137,7 @@ TEST_CASE("ForwarderCodecTest.singleAmendDecodesFieldByField")
     CHECK(d.timeInForce == 0);
     CHECK(d.releaseScope == 0);
     CHECK(d.expectedOldRemaining == 0x3132333435363738LL);
+    CHECK(d.executeBeforeUs == 0x5152535455565758LL);
 }
 
 TEST_CASE("ForwarderCodecTest.batchV7DecodesEveryEntryFieldByField")
@@ -153,6 +155,7 @@ TEST_CASE("ForwarderCodecTest.batchV7DecodesEveryEntryFieldByField")
     CHECK(old[1].dispatchSeq == 1001);
     CHECK(old[1].releaseScope == 1);
     CHECK(old[1].expectedOldRemaining == 1'100'000'001LL);
+    CHECK(old[1].executeBeforeUs == 1'200'000'001LL);
 }
 
 TEST_CASE("ForwarderCodecTest.rawEnumsDecodeWithoutThrowingAndClassifyV12AndX2")

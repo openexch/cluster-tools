@@ -174,6 +174,7 @@ TEST_CASE("DispatchRulesTest.failingRowPerRuleAndKind")
         { "budget", [](Dispatch &d) { d.budget = 1; } },
         { "timeInForce", [](Dispatch &d) { d.timeInForce = 1; } },
         { "expectedOldRemaining", [](Dispatch &d) { d.expectedOldRemaining = 1; } },
+        { "executeBeforeUs", [](Dispatch &d) { d.executeBeforeUs = 1; } },
     };
     for (const auto &[field, mutate] : payload)
     {

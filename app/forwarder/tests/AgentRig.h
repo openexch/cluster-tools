@@ -102,6 +102,7 @@ inline Bytes rawDispatch(const Dispatch &d)
     put(79, &d.timeInForce, 1);
     put(80, &d.releaseScope, 1);
     put(81, &d.expectedOldRemaining, 8);
+    put(89, &d.executeBeforeUs, 8);
     return b;
 }
 

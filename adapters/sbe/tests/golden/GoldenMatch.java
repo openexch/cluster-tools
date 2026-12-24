@@ -161,7 +161,7 @@ public final class GoldenMatch {
     private static void forwarder() {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);
         // The 5.2 one-to-one mapping of GoldenMoney.E2E entries 1-3 (dispatchSeq and releaseScope dropped).
-        final long[] create = { 1001, (3 << 2) | 0, 3001, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 0, 1, 1, 0, 0 };
+        final long[] create = { 1001, (3 << 2) | 0, 3001, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 0, 1, 1, 0, 1_700_000_010_000_001L };
         final long[] cancel = { 1002, (5 << 2) | 1, 3002, 1002, 5002, 700_000_002L, 800_000_002L, 0, 8, 1, 2, 0, 0, 0, 0 };
         final long[] amend = { 1003, (7 << 2) | 2, 3003, 1003, 5003, 700_000_003L, 800_000_003L, 0, 9, 2, 0, 1, 0, 1_100_000_003L, 0 };
         print("JAVA_DURABLE_ORDER_COMMAND_V12_CREATE", buf, command(buf, create));
@@ -169,7 +169,8 @@ public final class GoldenMatch {
         print("JAVA_DURABLE_ORDER_COMMAND_V12_AMEND", buf, command(buf, amend));
 
         // The carrier of the E2E CREATE with userId 0 (class C, rule R2), proven INVALID by match's own rules.
-        final long[] c = carrier(1001, (3 << 2) | 0, 0, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 1, 0, 0);
+        final long[] c = carrier(1001, (3 << 2) | 0, 0, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 1, 0,
+                1_700_000_010_000_001L);
         if (!com.match.domain.commands.DurableOrderIntent.isValid(c[0], c[1], c[2], c[3], c[4], (int) c[8], (int) c[9],
                 (int) c[10], (int) c[11], (int) c[12], c[13])) {
             throw new IllegalStateException("carrier is not reader-valid");

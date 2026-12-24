@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "AgentRig.h"
@@ -335,6 +336,7 @@ TEST_CASE("ForwarderAgentTest.invalidDispatchReachesTheMe")
     carrier.quantity = 800'000'001;
     carrier.budget = 900'000'001;
     carrier.timeInForce = 1;
+    carrier.executeBeforeUs = 1'700'000'010'000'001;
     Dispatch cancel = create(4, 104);
     cancel.kind = 1;
     cancel.commandIdLow = (1 << 2) | 1;
@@ -2262,4 +2264,171 @@ TEST_CASE("ForwarderAgentTest.aCoreSessionLostWithoutMatchIsNotReplaced")
     r.goLive(1, { create(1, 101) });
     r.cycles(5);
     CHECK(commandIds(r) == std::vector<std::int64_t>{ 101 });
+}
+
+// ---- executeBeforeUs: what the core wrote is what the ME gets, on every path
+
+namespace {
+
+Dispatch limited(std::int64_t seq, std::int64_t orderId, std::int64_t executeBeforeUs)
+{
+    Dispatch d = create(seq, orderId);
+    d.timeInForce = 1; // IOC
+    d.executeBeforeUs = executeBeforeUs;
+    return d;
+}
+
+using Limits = std::vector<std::pair<std::int64_t, std::int64_t>>;
+
+// {commandIdHigh, executeBeforeUs} of every command the ME was offered, read from the bytes: the last 8 of the block
+Limits limitsOffered(const Rig &r)
+{
+    Limits out;
+    for (const Offered &o : ofTemplate(r.meOffers(), 9))
+    {
+        REQUIRE(o.payload.size() == codec::DURABLE_COMMAND_FRAME_LENGTH);
+        std::int64_t value = 0;
+        std::memcpy(&value, o.payload.data() + o.payload.size() - 8, 8);
+        out.emplace_back(commandIdHighOf(o.payload), value);
+    }
+    return out;
+}
+
+constexpr std::int64_t LIMIT_A = 1'700'000'010'000'001;
+constexpr std::int64_t LIMIT_B = 1'700'000'010'000'777;
+
+}
+
+TEST_CASE("ForwarderAgentTest.executeBeforeUsIsCopiedFromASingleDispatchAndABatch")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(dispatchFrame(limited(1, 101, LIMIT_A)));
+    r.core_(dispatchFrame(limited(2, 102, 0)));
+    r.cycles(3);
+    CHECK(limitsOffered(r) == Limits{ { 101, LIMIT_A }, { 102, 0 } });
+    // a value the core never writes is the ME's to refuse, not the forwarder's to repair
+    r.core_(batchFrame({ limited(3, 103, LIMIT_B), limited(4, 104, 0), limited(5, 105, -7), limited(6, 106, LIMIT_A) }));
+    r.cycles(5);
+    CHECK(limitsOffered(r) == Limits{ { 101, LIMIT_A }, { 102, 0 }, { 103, LIMIT_B }, { 104, 0 }, { 105, -7 }, { 106, LIMIT_A } });
+}
+
+TEST_CASE("ForwarderAgentTest.everyEntryOfABatchKeepsItsOwnExecuteBeforeUs")
+{
+    Rig r;
+    r.bringUp();
+    std::vector<Dispatch> entries;
+    Limits want;
+    for (std::int64_t i = 0; i < 64; i++) // a full batch, no two entries alike
+    {
+        entries.push_back(limited(1 + i, 101 + i, LIMIT_A + 1'000 * i));
+        want.emplace_back(101 + i, LIMIT_A + 1'000 * i);
+    }
+    r.core_(batchFrame(entries));
+    r.cycles(5);
+    CHECK(limitsOffered(r) == want);
+}
+
+TEST_CASE("ForwarderAgentTest.aDispatchWithoutTheFieldIsRefusedNotSentWithoutALimit")
+{
+    // A core whose 104 and 105 end at expectedOldRemaining (block 89): 0 would mean "no limit" to the ME, so nothing
+    // of such a frame is sent; it is counted and the core is asked again.
+    Rig r;
+    r.bringUp();
+    const std::uint16_t oldBlock = 89;
+    Bytes single = dispatchFrame(limited(1, 101, LIMIT_A));
+    single.resize(8 + oldBlock);
+    std::memcpy(single.data(), &oldBlock, 2);
+    r.core_(single);
+    r.cycles(3);
+    CHECK(ofTemplate(r.meOffers(), 9).empty());
+    CHECK(r.agent.counters().coreMalformed == 1);
+    CHECK(r.agent.resync().counters().resyncs[6] == 1);
+
+    Bytes batch = batchFrame({ limited(2, 102, LIMIT_A), limited(3, 103, LIMIT_B) });
+    Bytes old(batch.begin(), batch.begin() + 12);
+    std::memcpy(old.data() + 8, &oldBlock, 2);
+    for (std::size_t i = 0; i < 2; i++)
+    {
+        const auto entry = batch.begin() + static_cast<std::ptrdiff_t>(12 + i * 97);
+        old.insert(old.end(), entry, entry + oldBlock);
+    }
+    r.core_(old);
+    r.cycles(3);
+    CHECK(ofTemplate(r.meOffers(), 9).empty());
+    CHECK(r.agent.counters().coreMalformed == 2);
+    CHECK(r.agent.resync().counters().resyncs[6] == 2);
+}
+
+TEST_CASE("ForwarderAgentTest.executeBeforeUsIsCopiedFromThePendingPageAfterRegistration")
+{
+    Rig r;
+    r.connectBoth();
+    r.acceptRegistration();
+    // long past by the forwarder's clock or not: it does not look
+    r.goLive(3, { limited(1, 101, 1), limited(2, 102, 0), limited(3, 103, LIMIT_B) });
+    r.cycles(5);
+    CHECK(limitsOffered(r) == Limits{ { 101, 1 }, { 102, 0 }, { 103, LIMIT_B } });
+}
+
+TEST_CASE("ForwarderAgentTest.aRepeatedDispatchCarriesTheSameExecuteBeforeUs")
+{
+    const std::vector<Dispatch> pending = { limited(1, 101, LIMIT_A), limited(2, 102, 0) };
+    const Limits once{ { 101, LIMIT_A }, { 102, 0 } };
+    const Limits twice{ { 101, LIMIT_A }, { 102, 0 }, { 101, LIMIT_A }, { 102, 0 } };
+    Rig r;
+    r.bringUp();
+    r.core_(batchFrame(pending));
+    r.cycles(5);
+    REQUIRE(limitsOffered(r) == once);
+    SUBCASE("a resync on the same sessions")
+    {
+        r.agent.requestResync();
+        r.cycles(2);
+        const Request65 page = r.last65();
+        REQUIRE(page.from == 0);
+        r.core_(batchFrame(pending));
+        r.core_(pendingEnd(page.correlationId, 2, 2));
+        r.cycles(5);
+    }
+    SUBCASE("a new ME leader: the page from 0")
+    {
+        r.meT.pushNewLeader(r.meSession, 8, 1, ME_ENDPOINTS, 951);
+        r.meTerm = 8;
+        r.cycles(5);
+        const Request65 page = r.last65();
+        REQUIRE(page.from == 0);
+        r.core_(batchFrame(pending));
+        r.core_(pendingEnd(page.correlationId, 2, 2));
+        r.cycles(5);
+    }
+    SUBCASE("an absence of the ME: the page after the new registration")
+    {
+        matchGoes(r);
+        r.runFor(7 * SECOND);
+        matchReturns(r);
+        r.cycles(20);
+        r.acceptRegistration();
+        r.goLive(2, pending);
+        r.cycles(5);
+    }
+    CHECK(limitsOffered(r) == twice);
+    const auto frames = ofTemplate(r.meOffers(), 9);
+    REQUIRE(frames.size() == 4);
+    CHECK(frames[2].payload == frames[0].payload);
+    CHECK(frames[3].payload == frames[1].payload);
+}
+
+TEST_CASE("ForwarderAgentTest.executeBeforeUsSurvivesBackPressure")
+{
+    Rig r;
+    r.bringUp();
+    auto pub = mePublication(r);
+    pub.p->scriptedResults.assign(1000, client::OFFER_BACK_PRESSURED);
+    r.core_(batchFrame({ limited(1, 101, LIMIT_A), limited(2, 102, 0) }));
+    r.runFor(100 * MS);
+    REQUIRE(r.agent.ring().depth() == 2);
+    pub.p->scriptedResults.clear();
+    r.cycles(3);
+    CHECK(limitsOffered(r) == Limits{ { 101, LIMIT_A }, { 102, 0 } });
 }

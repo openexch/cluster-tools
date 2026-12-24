@@ -212,6 +212,7 @@ void readEntry(const std::uint8_t *b, Dispatch &d) noexcept
     d.timeInForce = b[79];
     d.releaseScope = b[80];
     d.expectedOldRemaining = read<std::int64_t>(b + 81);
+    d.executeBeforeUs = read<std::int64_t>(b + 89);
 }
 
 // The exact shapes (money schema v14, order schema v14), from the generated codecs.
@@ -572,7 +573,7 @@ std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const 
             .orderSide(c.orderSide)
             .timeInForce(c.timeInForce)
             .expectedOldRemaining(c.expectedOldRemaining)
-            .executeBeforeUs(0); // not copied from the dispatch yet
+            .executeBeforeUs(c.executeBeforeUs);
         return MESSAGE_HEADER_LENGTH + e.encodedLength();
     }
     catch (const std::exception &)

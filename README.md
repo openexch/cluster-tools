@@ -248,7 +248,8 @@ takes it from `driver-idle-<mode>.properties` (below).
 ### ct-forwarder
 
 One resumable FORWARDER session on the core and one on the ME. Every pending core `MeDispatch` becomes the
-ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted. A dispatch the ME
+ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted, the time limit of an immediate
+order (`executeBeforeUs`) included: only the ME judges it. A dispatch the ME
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.

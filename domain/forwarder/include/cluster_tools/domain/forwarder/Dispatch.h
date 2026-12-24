@@ -5,10 +5,10 @@
 
 // The forwarder's value types. Pure: no SBE, no Aeron.
 //
-// Dispatch          the 16 fields of one core MeDispatch (money-schema v7 template 104, or one 105
+// Dispatch          the 17 fields of one core MeDispatch (money-schema v14 template 104, or one 105
 //                   entry), every enum as its RAW wire value: the forwarder must classify a value the
 //                   schema does not name (kind 4, releaseScope 2) instead of throwing.
-// DurableCommand    the 14 fields of the ME's DurableOrderCommand (order-schema v12 template 9).
+// DurableCommand    the 15 fields of the ME's DurableOrderCommand (order-schema v14 template 9).
 // ReleaseEntry      one entry of the ME's ReleaseCommandIds (template 10).
 
 namespace cluster_tools { namespace domain { namespace forwarder {
@@ -39,6 +39,7 @@ struct Dispatch
     std::uint8_t timeInForce = 0;
     std::uint8_t releaseScope = 0;  // ReleaseScope raw
     std::int64_t expectedOldRemaining = 0;
+    std::int64_t executeBeforeUs = 0; // the order's time limit, epoch us, 0 = none: the core sets it, the ME judges it
 
     bool operator==(const Dispatch &) const = default;
 };
@@ -59,6 +60,7 @@ struct DurableCommand
     std::uint8_t orderSide = 0;
     std::uint8_t timeInForce = 0;
     std::int64_t expectedOldRemaining = 0;
+    std::int64_t executeBeforeUs = 0; // the dispatch's value, whatever it is
 
     bool operator==(const DurableCommand &) const = default;
 };

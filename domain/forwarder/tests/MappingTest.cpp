@@ -3,6 +3,7 @@
 #include "doctest/doctest.h"
 
 #include <initializer_list>
+#include <limits>
 
 #include "Fixtures.h"
 
@@ -30,6 +31,7 @@ TEST_CASE("MappingTest.template9FieldByField")
     d.timeInForce = 0; // AMEND writes 0 (S8 3.6)
     d.releaseScope = 1;
     d.expectedOldRemaining = 0xBBBB;
+    d.executeBeforeUs = 0xCCCC;
     const DurableCommand c = verbatimCommand(d);
     CHECK(c.commandIdHigh == 0x2222);
     CHECK(c.commandIdLow == 0x3332);
@@ -45,10 +47,31 @@ TEST_CASE("MappingTest.template9FieldByField")
     CHECK(c.budget == 0xAAAA);
     CHECK(c.timeInForce == 0);
     CHECK(c.expectedOldRemaining == 0xBBBB);
+    CHECK(c.executeBeforeUs == 0xCCCC);
 
     Dispatch tif = fx::create();
     tif.timeInForce = 2;
     CHECK(verbatimCommand(tif).timeInForce == 2);
+}
+
+TEST_CASE("MappingTest.executeBeforeUsIsCopiedWhateverItIs")
+{
+    // 0 (no limit), a time, and values the core never writes: the ME judges them, the forwarder does not
+    for (std::int64_t value : { std::int64_t{ 0 }, std::int64_t{ 1 }, std::int64_t{ 1'700'000'010'000'001 }, std::int64_t{ -5 },
+             std::numeric_limits<std::int64_t>::max(), std::numeric_limits<std::int64_t>::min() })
+    {
+        for (std::uint8_t kind : { KIND_CREATE, KIND_CANCEL, KIND_AMEND })
+        {
+            CAPTURE(value);
+            CAPTURE(kind);
+            Dispatch d = fx::ofKind(kind, 5);
+            const Classification without = classify(d);
+            d.executeBeforeUs = value;
+            CHECK(verbatimCommand(d).executeBeforeUs == value);
+            CHECK(carrierCommand(d).executeBeforeUs == value);
+            CHECK(classify(d) == without);
+        }
+    }
 }
 
 TEST_CASE("MappingTest.dispatchSeqAndReleaseScopeNeverReachTheCommand")
