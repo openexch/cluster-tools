@@ -89,8 +89,8 @@ inline constexpr std::uint16_t IGNORED_CORE_TEMPLATES[] = { 12, 22, 13, 24, 21, 
 inline constexpr std::uint16_t IGNORED_ME_TEMPLATES[] = { 23, 24, 27 };
 
 inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;
-inline constexpr std::size_t DISPATCH_BLOCK_V7 = 89;
-inline constexpr std::size_t DURABLE_COMMAND_FRAME_LENGTH = 88;      // 8 + block 80
+inline constexpr std::size_t DISPATCH_BLOCK = 97;
+inline constexpr std::size_t DURABLE_COMMAND_FRAME_LENGTH = 96;      // 8 + block 88
 inline constexpr std::size_t REQUEST_PENDING_FRAME_LENGTH = 28;      // 8 + block 20
 inline constexpr std::size_t RELEASE_ENTRY_LENGTH = 17;
 inline constexpr std::size_t MARKET_TICK_FRAME_LENGTH = 60;          // 8 + block 52
@@ -196,7 +196,7 @@ struct JournalHeadView
 };
 // 29: false if not a JournalHead or not exactly the schema's block.
 bool decodeJournalHead(const std::uint8_t *frame, std::size_t length, const Header &header, JournalHeadView &out) noexcept;
-// 9 (block 80): returns the frame length (88), 0 if out is too small.
+// 9 (block 88): returns the frame length (96), 0 if out is too small.
 std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const DurableCommand &command,
     domain::OrderWire version) noexcept;
 // 10: root releaseSeq, group of n entries; 0 if out is too small or n == 0.

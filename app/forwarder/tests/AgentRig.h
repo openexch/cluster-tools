@@ -84,7 +84,7 @@ inline AgentSettings agentSettings()
 // ---- core frames (the money-schema version the codecs were generated from)
 inline Bytes rawDispatch(const Dispatch &d)
 {
-    Bytes b(89);
+    Bytes b(97);
     auto put = [&](std::size_t at, const void *v, std::size_t n) { std::memcpy(b.data() + at, v, n); };
     put(0, &d.dispatchSeq, 8);
     put(8, &d.commandIdHigh, 8);
@@ -117,7 +117,7 @@ inline Bytes header(std::uint16_t block, std::uint16_t templateId, std::uint16_t
 
 inline Bytes dispatchFrame(const Dispatch &d, std::uint16_t version = money::MessageHeader::sbeSchemaVersion())
 {
-    Bytes b = header(89, 104, 2, version);
+    Bytes b = header(97, 104, 2, version);
     const Bytes body = rawDispatch(d);
     b.insert(b.end(), body.begin(), body.end());
     return b;
@@ -126,7 +126,7 @@ inline Bytes dispatchFrame(const Dispatch &d, std::uint16_t version = money::Mes
 inline Bytes batchFrame(const std::vector<Dispatch> &entries)
 {
     Bytes b = header(0, 105, 2, money::MessageHeader::sbeSchemaVersion());
-    const std::uint16_t block = 89;
+    const std::uint16_t block = 97;
     const std::uint16_t n = static_cast<std::uint16_t>(entries.size());
     b.resize(12);
     std::memcpy(b.data() + 8, &block, 2);

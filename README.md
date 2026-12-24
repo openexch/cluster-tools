@@ -253,7 +253,9 @@ would drop unjournaled travels as the INVALID carrier, so only the ME ends an or
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.
 Without a usable command session at the ME for 6 s (an ME leader change takes less than 3 s) it ends its core session, and
-registers again once it has one: a registered forwarder tells the core that orders reach the ME.
+registers again once it has one: a registered forwarder tells the core that orders reach the ME. Five seconds without
+a registered forwarder or without a registered bridge, the core closes order entry (gate reason `NO_MATCHING`), and
+opens it again by itself when both are registered.
 Before the first command to an ME session or a new ME leader it asks the core how far it has read the ME's journal
 (`QueryFeedPosition`) and then the ME for its journal head (`RequestJournalHead`). While the head is below the core's
 number, Match is older than Core: no command, release or tick is sent, the 6 s above run as if there were no ME, and both

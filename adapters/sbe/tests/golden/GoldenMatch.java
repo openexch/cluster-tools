@@ -43,7 +43,8 @@ public final class GoldenMatch {
                 .orderSide((short) 1)
                 // v12 tail: native time-in-force and the expected remaining of the amended order
                 .timeInForce((short) 2)
-                .expectedOldRemaining(1_100_000_001L);
+                .expectedOldRemaining(1_100_000_001L)
+                .executeBeforeUs(1_200_000_001L);
         print("JAVA_DURABLE_ORDER_COMMAND", buf, header.encodedLength() + command.encodedLength());
 
         // ClusterHeartbeat (v13 names: sentAtUs, epoch microseconds of the publisher's wall clock), root block 17
@@ -110,7 +111,7 @@ public final class GoldenMatch {
 
     // ---- what the forwarder must put on the ME wire ----
 
-    /** The 14 DurableOrderCommand fields: high, low, user, oms, old, price, qty, budget, market, kind, type, side, tif, eor. */
+    /** The 15 DurableOrderCommand fields: high, low, user, oms, old, price, qty, budget, market, kind, type, side, tif, eor, execute before. */
     private static int command(final UnsafeBuffer buf, final long[] c) {
         final com.match.infrastructure.generated.MessageHeaderEncoder header =
                 new com.match.infrastructure.generated.MessageHeaderEncoder();
@@ -119,7 +120,7 @@ public final class GoldenMatch {
                 .commandIdHigh(c[0]).commandIdLow(c[1]).userId(c[2]).omsOrderId(c[3]).oldOrderId(c[4])
                 .price(c[5]).quantity(c[6]).budget(c[7]).marketId((int) c[8])
                 .commandKind((short) c[9]).orderType((short) c[10]).orderSide((short) c[11])
-                .timeInForce((short) c[12]).expectedOldRemaining(c[13]);
+                .timeInForce((short) c[12]).expectedOldRemaining(c[13]).executeBeforeUs(c[14]);
         return header.encodedLength() + e.encodedLength();
     }
 
@@ -138,11 +139,11 @@ public final class GoldenMatch {
 
     /**
      * The INVALID carrier, written here independently of the C++ code: a pure function of
-     * the dispatch's 14 command fields (kind raw). Returned in the command() field order.
+     * the dispatch's 15 command fields (kind raw). Returned in the command() field order.
      */
     private static long[] carrier(final long high, final long low, final long user, final long oms, final long old,
                                   final long price, final long qty, final long budget, final long market, final long kind,
-                                  final long side, final long eor) {
+                                  final long side, final long eor, final long executeBeforeUs) {
         final long k = kind >= 0 && kind <= 2 ? kind : ((low & 3) <= 2 ? (low & 3) : 0);
         return new long[] {
             high, low,
@@ -153,27 +154,28 @@ public final class GoldenMatch {
             market >= 1 ? market : 1,
             k, 2, side >= 0 && side <= 1 ? side : 0, 1,
             k == 2 ? (eor >= 0 ? eor : 0) : 0,
+            executeBeforeUs,
         };
     }
 
     private static void forwarder() {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);
         // The 5.2 one-to-one mapping of GoldenMoney.E2E entries 1-3 (dispatchSeq and releaseScope dropped).
-        final long[] create = { 1001, (3 << 2) | 0, 3001, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 0, 1, 1, 0 };
-        final long[] cancel = { 1002, (5 << 2) | 1, 3002, 1002, 5002, 700_000_002L, 800_000_002L, 0, 8, 1, 2, 0, 0, 0 };
-        final long[] amend = { 1003, (7 << 2) | 2, 3003, 1003, 5003, 700_000_003L, 800_000_003L, 0, 9, 2, 0, 1, 0, 1_100_000_003L };
+        final long[] create = { 1001, (3 << 2) | 0, 3001, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 0, 1, 1, 0, 0 };
+        final long[] cancel = { 1002, (5 << 2) | 1, 3002, 1002, 5002, 700_000_002L, 800_000_002L, 0, 8, 1, 2, 0, 0, 0, 0 };
+        final long[] amend = { 1003, (7 << 2) | 2, 3003, 1003, 5003, 700_000_003L, 800_000_003L, 0, 9, 2, 0, 1, 0, 1_100_000_003L, 0 };
         print("JAVA_DURABLE_ORDER_COMMAND_V12_CREATE", buf, command(buf, create));
         print("JAVA_DURABLE_ORDER_COMMAND_V12_CANCEL", buf, command(buf, cancel));
         print("JAVA_DURABLE_ORDER_COMMAND_V12_AMEND", buf, command(buf, amend));
 
         // The carrier of the E2E CREATE with userId 0 (class C, rule R2), proven INVALID by match's own rules.
-        final long[] c = carrier(1001, (3 << 2) | 0, 0, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 1, 0);
+        final long[] c = carrier(1001, (3 << 2) | 0, 0, 1001, 0, 700_000_001L, 800_000_001L, 900_000_001L, 7, 0, 1, 0, 0);
         if (!com.match.domain.commands.DurableOrderIntent.isValid(c[0], c[1], c[2], c[3], c[4], (int) c[8], (int) c[9],
                 (int) c[10], (int) c[11], (int) c[12], c[13])) {
             throw new IllegalStateException("carrier is not reader-valid");
         }
         final int cause = com.match.domain.commands.DurableOrderIntent.behaviourTwoCause(c[0], c[1], c[3], (int) c[9],
-                (int) c[10], (int) c[12], c[13], c[5]);
+                (int) c[10], (int) c[12], c[13], c[5], c[14]);
         if (cause != com.match.domain.commands.DurableOrderIntent.B2_INVALID_TIF) {
             throw new IllegalStateException("carrier behaviourTwoCause " + cause + ", want 4");
         }

@@ -57,8 +57,8 @@ static_assert(money::RequestPendingDispatch::sbeTemplateId() == T_REQUEST_PENDIN
 static_assert(me::DurableOrderCommand::sbeTemplateId() == T_DURABLE_ORDER_COMMAND);
 static_assert(me::ReleaseCommandIds::sbeTemplateId() == T_RELEASE_COMMAND_IDS);
 static_assert(me::ClusterHeartbeat::sbeTemplateId() == T_CLUSTER_HEARTBEAT);
-static_assert(money::MeDispatch::sbeBlockLength() == DISPATCH_BLOCK_V7);
-static_assert(money::MeDispatchBatch::Dispatches::sbeBlockLength() == DISPATCH_BLOCK_V7);
+static_assert(money::MeDispatch::sbeBlockLength() == DISPATCH_BLOCK);
+static_assert(money::MeDispatchBatch::Dispatches::sbeBlockLength() == DISPATCH_BLOCK);
 static_assert(money::MeDispatchBatch::sbeBlockLength() == 0);
 static_assert(money::MeDispatchBatch::Dispatches::sbeHeaderSize() == 4);
 static_assert(MESSAGE_HEADER_LENGTH + me::DurableOrderCommand::sbeBlockLength() == DURABLE_COMMAND_FRAME_LENGTH);
@@ -83,6 +83,7 @@ static_assert(money::MeDispatch::budgetEncodingOffset() == 71);
 static_assert(money::MeDispatch::timeInForceEncodingOffset() == 79);
 static_assert(money::MeDispatch::releaseScopeEncodingOffset() == 80);
 static_assert(money::MeDispatch::expectedOldRemainingEncodingOffset() == 81);
+static_assert(money::MeDispatch::executeBeforeUsEncodingOffset() == 89);
 // Every 105 entry offset too (readEntry reads both forms at these offsets).
 static_assert(money::MeDispatchBatch::Dispatches::dispatchSeqEncodingOffset() == 0);
 static_assert(money::MeDispatchBatch::Dispatches::commandIdHighEncodingOffset() == 8);
@@ -100,6 +101,7 @@ static_assert(money::MeDispatchBatch::Dispatches::budgetEncodingOffset() == 71);
 static_assert(money::MeDispatchBatch::Dispatches::timeInForceEncodingOffset() == 79);
 static_assert(money::MeDispatchBatch::Dispatches::releaseScopeEncodingOffset() == 80);
 static_assert(money::MeDispatchBatch::Dispatches::expectedOldRemainingEncodingOffset() == 81);
+static_assert(money::MeDispatchBatch::Dispatches::executeBeforeUsEncodingOffset() == 89);
 
 // The book egress layouts the raw reads below use. A schema change that moves a field
 // fails the build here, not on the wire. (CodecLayoutTest pins the same numbers from the test side.)
@@ -569,7 +571,8 @@ std::size_t encodeDurableCommand(std::uint8_t *out, std::size_t capacity, const 
             .orderType(c.orderType)
             .orderSide(c.orderSide)
             .timeInForce(c.timeInForce)
-            .expectedOldRemaining(c.expectedOldRemaining);
+            .expectedOldRemaining(c.expectedOldRemaining)
+            .executeBeforeUs(0); // not copied from the dispatch yet
         return MESSAGE_HEADER_LENGTH + e.encodedLength();
     }
     catch (const std::exception &)

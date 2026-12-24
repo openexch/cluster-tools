@@ -117,7 +117,7 @@ TEST_CASE("ForwarderCodecTest.singleAmendDecodesFieldByField")
     const Bytes golden = JAVA_ME_DISPATCH_AMEND_V7;
     const codec::Header h = headerOf(golden);
     CHECK(h.templateId == 104);
-    CHECK(h.blockLength == 89);
+    CHECK(h.blockLength == 97);
     Dispatch d;
     REQUIRE(codec::decodeDispatch(golden.data(), golden.size(), h, d));
     CHECK(d.dispatchSeq == 0x0A0B0C0D);
@@ -251,7 +251,7 @@ TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
     bad.userId = 0;
     REQUIRE(classify(bad).cls == DispatchClass::CARRIER);
     CHECK(encode(carrierCommand(bad)) == JAVA_DURABLE_ORDER_COMMAND_V12_CARRIER);
-    Bytes small(87);
+    Bytes small(codec::DURABLE_COMMAND_FRAME_LENGTH - 1);
     CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0)), ORDER_WIRE_LOWEST) == 0);
 }
 
@@ -450,7 +450,7 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
     Dispatch d;
     codec::Header h = headerOf(single);
-    h.blockLength = 88; // an acting block below 89
+    h.blockLength = 89; // the block without executeBeforeUs
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size(), h, d));
     h = headerOf(single);
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size() - 1, h, d)); // truncated
@@ -458,7 +458,7 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     Bytes batch = JAVA_ME_DISPATCH_BATCH_V7;
     int delivered = 0;
     auto count = [](void *context, const Dispatch &) { (*static_cast<int *>(context))++; };
-    batch[8] = 80; // group blockLength 80
+    batch[8] = 89; // group blockLength 89
     CHECK_FALSE(codec::decodeDispatchBatch(batch.data(), batch.size(), headerOf(batch), count, &delivered));
     batch = JAVA_ME_DISPATCH_BATCH_V7;
     batch.resize(batch.size() - 1); // the last entry does not fit: nothing is delivered
@@ -469,10 +469,10 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     CHECK(delivered == 0);
     codec::Header tiny;
     CHECK_FALSE(codec::readHeader(single.data(), 7, tiny));
-    // exact: a larger acting block (a later schema appending fields) is refused, never read as the v7 prefix
+    // exact: a larger acting block (a later schema appending fields) is refused, never read as its prefix
     Bytes wide = JAVA_ME_DISPATCH_AMEND_V7;
     wide.insert(wide.end(), { 1, 2, 3, 4 });
-    wide[0] = 93;
+    wide[0] = 101;
     CHECK_FALSE(codec::decodeDispatch(wide.data(), wide.size(), headerOf(wide), d));
 }
 
@@ -502,16 +502,16 @@ TEST_CASE("ForwarderCodecTest.everyCoreAndMeReadIsExact")
     Bytes padded(batch.begin(), batch.begin() + 12);
     for (std::uint16_t i = 0; i < entries; i++)
     {
-        padded.insert(padded.end(), batch.begin() + 12 + i * 89, batch.begin() + 12 + (i + 1) * 89);
+        padded.insert(padded.end(), batch.begin() + 12 + i * 97, batch.begin() + 12 + (i + 1) * 97);
         padded.push_back(0);
     }
-    padded[8] = 90;
+    padded[8] = 98;
     delivered = 0;
     CHECK_FALSE(codec::decodeDispatchBatch(padded.data(), padded.size(), headerOf(padded), count, &delivered));
     CHECK(delivered == 0);
     // the caller's header must agree with the frame: a header naming another block is refused too
     codec::Header lying = headerOf(JAVA_ME_DISPATCH_AMEND_V7);
-    lying.blockLength = 90;
+    lying.blockLength = 98;
     const Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size(), lying, d));
 }
@@ -521,7 +521,7 @@ TEST_CASE("ForwarderCodecTest.dispatchSeqBelowOneMakesTheFrameMalformed")
     // The whole 105 is refused (nothing delivered) when any entry has dispatchSeq < 1; so is a 104.
     Bytes batch = JAVA_ME_DISPATCH_BATCH_V7;
     const std::int64_t zero = 0;
-    std::memcpy(batch.data() + 12 + 2 * 89, &zero, 8); // entry 2's dispatchSeq
+    std::memcpy(batch.data() + 12 + 2 * 97, &zero, 8); // entry 2's dispatchSeq
     int delivered = 0;
     bool below = false;
     auto count = [](void *context, const Dispatch &) { (*static_cast<int *>(context))++; };

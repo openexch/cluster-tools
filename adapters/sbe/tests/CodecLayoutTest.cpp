@@ -79,10 +79,10 @@ TEST_CASE("block lengths: the layouts the engines encode")
     CHECK(money::CoreConfigReport::Markets::sbeBlockLength() == 103); // haltedBy (1) appended in v14
     CHECK(money::CoreConfigReport::Markets::haltedByEncodingOffset() == 102);
     CHECK(money::RegisterSession::sbeBlockLength() == 31);
-    CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 89); // v6 was 80: releaseScope + expectedOldRemaining
+    CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 97); // v7 was 89: executeBeforeUs appended in v14
     CHECK(me::ClusterHeartbeat::sbeBlockLength() == 17);     // v11 was 9: meEpoch appended
     CHECK(me::EngineConfig::sbeBlockLength() == 35);         // v11 was 17: four v12 root fields
-    CHECK(me::DurableOrderCommand::sbeBlockLength() == 80);  // v11 was 71: timeInForce + expectedOldRemaining
+    CHECK(me::DurableOrderCommand::sbeBlockLength() == 88);  // v12 was 80: executeBeforeUs appended in v14
 }
 
 TEST_CASE("forwarder floors: the templates the forwarder reads and writes exist at their layouts")
@@ -93,15 +93,21 @@ TEST_CASE("forwarder floors: the templates the forwarder reads and writes exist 
     CHECK(money::RequestPendingDispatch::sbeBlockLength() == 20);
     CHECK(money::OrderReject::sbeTemplateId() == 101);
     CHECK(money::MeDispatch::sbeTemplateId() == 104);
-    CHECK(money::MeDispatch::sbeBlockLength() == 89);
+    CHECK(money::MeDispatch::sbeBlockLength() == 97);
     CHECK(money::MeDispatch::releaseScopeSinceVersion() == 7);
     CHECK(money::MeDispatch::expectedOldRemainingSinceVersion() == 7);
+    CHECK(money::MeDispatch::executeBeforeUsId() == 17);
+    CHECK(money::MeDispatch::executeBeforeUsSinceVersion() == 14);
+    CHECK(money::MeDispatchBatch::Dispatches::executeBeforeUsId() == 17);
+    CHECK(money::MeDispatchBatch::Dispatches::executeBeforeUsSinceVersion() == 14);
     CHECK(money::PendingDispatchEnd::sbeBlockLength() == 20);
     CHECK(me::ReleaseCommandIds::sbeTemplateId() == 10);
     CHECK(me::ReleaseCommandIds::sbeBlockLength() == 8);
     CHECK(me::ReleaseCommandIds::Releases::sbeBlockLength() == 17);
     CHECK(me::DurableOrderCommand::timeInForceSinceVersion() == 12);
     CHECK(me::DurableOrderCommand::expectedOldRemainingSinceVersion() == 12);
+    CHECK(me::DurableOrderCommand::executeBeforeUsId() == 15);
+    CHECK(me::DurableOrderCommand::executeBeforeUsSinceVersion() == 14);
 }
 
 TEST_CASE("RegisterSession: Java golden decodes, C++ re-encodes byte-equal")
@@ -183,6 +189,7 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
         CHECK(entries.timeInForce() == 2);
         CHECK(entries.releaseScope() == money::ReleaseScope::ORDER);
         CHECK(entries.expectedOldRemaining() == 1'100'000'000LL + i);
+        CHECK(entries.executeBeforeUs() == 1'200'000'000LL + i);
         i++;
     }
 
@@ -208,7 +215,8 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
             .budget(900'000'000 + k)
             .timeInForce(2)
             .releaseScope(money::ReleaseScope::ORDER)
-            .expectedOldRemaining(1'100'000'000LL + k);
+            .expectedOldRemaining(1'100'000'000LL + k)
+            .executeBeforeUs(1'200'000'000LL + k);
     }
     mine.resize(money::MessageHeader::encodedLength() + encoder.encodedLength());
     CHECK(mine == golden);
@@ -216,8 +224,7 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
 
 TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals match's Java encoder bytes")
 {
-    // At ME v12: the 12 intent fields copied, dispatchSeq dropped,
-    // timeInForce and expectedOldRemaining now carried (closed by the v12 template 9 tail).
+    // every intent field copied, dispatchSeq and releaseScope dropped.
     // Entry 1 of the batch golden is the source.
     std::vector<std::uint8_t> golden = JAVA_ME_DISPATCH_BATCH;
     money::MessageHeader header(bytes(golden), 0, golden.size(), 0);
@@ -242,7 +249,8 @@ TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals m
         .orderType(entries.orderType())
         .orderSide(entries.side())
         .timeInForce(entries.timeInForce())
-        .expectedOldRemaining(entries.expectedOldRemaining());
+        .expectedOldRemaining(entries.expectedOldRemaining())
+        .executeBeforeUs(entries.executeBeforeUs());
     mine.resize(me::MessageHeader::encodedLength() + command.encodedLength());
     CHECK(mine == JAVA_DURABLE_ORDER_COMMAND);
     me::MessageHeader meHeader(bytes(mine), 0, mine.size(), 0);
@@ -526,5 +534,7 @@ TEST_CASE("the printed names of the gate and halt codes are the money schema's, 
     }
     CHECK(names::gateReasons(0) == "none");
     CHECK(names::gateReasons((1u << 9) | (1u << 10) | (1u << 11)) == "START_CHECK, CORE_BEHIND, MATCH_BEHIND");
+    CHECK(names::gateReasons((1u << 5) | (1u << 13)) == "GENESIS, NO_MATCHING");
+    CHECK(names::gateReasons(1u << 12) == "unknown 12"); // reserved
     CHECK(names::gateReasons((1u << 5) | (1u << 31)) == "GENESIS, unknown 31");
 }

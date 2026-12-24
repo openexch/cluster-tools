@@ -46,6 +46,7 @@ inline std::string gateReason(std::uint32_t bit)
         case 9: return "START_CHECK";
         case 10: return "CORE_BEHIND";
         case 11: return "MATCH_BEHIND";
+        case 13: return "NO_MATCHING";
         default: return unknownCode(bit);
     }
 }

@@ -70,7 +70,8 @@ public final class GoldenMoney {
                     // v7 tail (entry 80 -> 89 bytes): released-id scope and the expected remaining
                     // the ME subtracts in-window fills from (distinct, non-default values).
                     .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER)
-                    .expectedOldRemaining(1_100_000_000L + i);
+                    .expectedOldRemaining(1_100_000_000L + i)
+                    .executeBeforeUs(1_200_000_000L + i);
         }
         print("JAVA_ME_DISPATCH_BATCH", buf, header.encodedLength() + batch.encodedLength());
 
@@ -84,14 +85,14 @@ public final class GoldenMoney {
 
     // ---- the forwarder's core-side frames ----
 
-    /** One MeDispatch entry's 16 fields in schema order (dispatchSeq first). */
+    /** One MeDispatch entry's 17 fields in schema order (dispatchSeq first). */
     private static final long[][] E2E = {
-        // seq, high, low, kind, user, oms, old, market, type, side, price, qty, budget, tif, scope, eor
-        { 501, 1001, (3 << 2) | 0, 0, 3001, 1001, 0,    7, 0, 1, 700_000_001L, 800_000_001L, 900_000_001L, 1, 0, 0 },
-        { 502, 1002, (5 << 2) | 1, 1, 3002, 1002, 5002, 8, 2, 0, 700_000_002L, 800_000_002L, 0, 0, 0, 0 },
-        { 503, 1003, (7 << 2) | 2, 2, 3003, 1003, 5003, 9, 0, 1, 700_000_003L, 800_000_003L, 0, 0, 0, 1_100_000_003L },
-        { 504, 1004, (9 << 2) | 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-        { 505, 1005, (11 << 2) | 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 },
+        // seq, high, low, kind, user, oms, old, market, type, side, price, qty, budget, tif, scope, eor, execute before
+        { 501, 1001, (3 << 2) | 0, 0, 3001, 1001, 0,    7, 0, 1, 700_000_001L, 800_000_001L, 900_000_001L, 1, 0, 0, 0 },
+        { 502, 1002, (5 << 2) | 1, 1, 3002, 1002, 5002, 8, 2, 0, 700_000_002L, 800_000_002L, 0, 0, 0, 0, 0 },
+        { 503, 1003, (7 << 2) | 2, 2, 3003, 1003, 5003, 9, 0, 1, 700_000_003L, 800_000_003L, 0, 0, 0, 1_100_000_003L, 0 },
+        { 504, 1004, (9 << 2) | 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { 505, 1005, (11 << 2) | 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 },
     };
 
     private static void fill(final com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder.DispatchesEncoder e,
@@ -102,7 +103,8 @@ public final class GoldenMoney {
                 .orderType((short) v[8]).side((short) v[9]).price(v[10]).quantity(v[11]).budget(v[12])
                 .timeInForce((short) v[13])
                 .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.get((short) v[14]))
-                .expectedOldRemaining(v[15]);
+                .expectedOldRemaining(v[15])
+                .executeBeforeUs(v[16]);
     }
 
     private static void forwarder() {
@@ -118,7 +120,8 @@ public final class GoldenMoney {
                 .orderType((short) 2).side((short) 1).price(2501L).quantity(2601L).budget(2701L)
                 .timeInForce((short) 0)
                 .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO)
-                .expectedOldRemaining(0x3132333435363738L);
+                .expectedOldRemaining(0x3132333435363738L)
+                .executeBeforeUs(0x5152535455565758L);
         print("JAVA_ME_DISPATCH_AMEND_V7", buf, header.encodedLength() + amend.encodedLength());
 
         final var batch = new com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder()
