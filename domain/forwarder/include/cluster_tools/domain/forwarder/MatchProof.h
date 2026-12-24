@@ -15,7 +15,8 @@
 //     journal head (RequestJournalHead 11). The order matters: the feed goes on, so a head from before the cursor
 //     proves nothing, and neither does a cursor from before the ME changed.
 //   - head >= cursor: proved, until the ME session or its leader changes. A core session or leader change takes
-//     nothing back: only the ME can become older.
+//     nothing back, but a core that came back with newer disks can have read more than the proof compared. Its start
+//     check finds that out, and a 120 that names the ME as older ends the proof: both are asked again.
 //   - head < cursor: older. Nothing is sent, and both are asked again after a constant pause. While nobody sends, only
 //     an ME with newer disks can answer with a higher head.
 //   - No answer is no proof. Every question has its own number and only the answer to the one under way counts.
@@ -109,8 +110,21 @@ public:
         m_noCheckTerm = term;
     }
 
-    // The agent ended the core session, because its clock ran out.
+    // A 120 that names the ME as older. A cursor that is still asked for is answered after it, and is a new one.
+    void onCoreSaysOlder(std::int64_t nowNs) noexcept
+    {
+        if ((Step::PROVED == m_step || Step::HEAD == m_step) &&
+            !test_seams::disabled(test_seams::Rule::MATCH_PROOF_ENDS_ON_CHECK))
+        {
+            m_leaderSinceNs = nowNs;
+            start();
+        }
+    }
+
+    // The agent ended the core session, because its clock ran out; and it saw a usable ME again, after the links of that
+    // iteration. A proof alone does not end the absence: the ME leader can be gone in the same poll.
     void onLeftCore() noexcept { m_left = true; }
+    void onUsableAgain() noexcept { m_left = false; }
 
     void tick(std::int64_t nowNs) noexcept
     {
@@ -179,7 +193,6 @@ public:
         m_step = older ? Step::OLDER : Step::PROVED;
         if (!older)
         {
-            m_left = false;
             m_proofs++;
             m_lastProofNs = nowNs - m_leaderSinceNs;
         }
@@ -219,7 +232,7 @@ public:
     std::int64_t head() const noexcept { return m_head; }
     std::int64_t olderAgeNs(std::int64_t nowNs) const noexcept { return m_older ? nowNs - m_olderSinceNs : 0; }
     std::uint64_t proofs() const noexcept { return m_proofs; }
-    std::int64_t lastProofNs() const noexcept { return m_lastProofNs; } // from the ME leader seen to its proof
+    std::int64_t lastProofNs() const noexcept { return m_lastProofNs; } // from the ME leader seen, or the proof ended by the core, to the proof
     std::uint64_t unanswered() const noexcept { return m_unanswered; }
     std::uint64_t dropped() const noexcept { return m_dropped; }
     // True once per change of older(): the log line.

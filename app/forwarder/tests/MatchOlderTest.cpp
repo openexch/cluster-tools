@@ -434,3 +434,149 @@ TEST_CASE("MatchOlderTest.aFeedPositionReportOffItsExactShapeHalts")
     CHECK(r.agent.stopReason().exitCode == EXIT_CONFIG);
     CHECK(std::string(r.agent.stopReason().code) == "F11_UNKNOWN_FRAME");
 }
+
+// An ME leader event finds a ring the publication would not take a moment before, and no core session that would clear it.
+TEST_CASE("MatchOlderTest.aLeaderEventStopsTheRingInItsOwnIteration")
+{
+    for (const bool leaderEvent : { false, true })
+    {
+        CAPTURE(leaderEvent);
+        Rig r;
+        bringUp(r);
+        auto &publication = r.meT.publications.at(
+            static_cast<std::size_t>(r.meT.publicationTo("10.0.1.1:9102")));
+        publication.scriptedResults.assign(100'000, client::OFFER_BACK_PRESSURED);
+        r.core_(batchFrame({ create(1, 101) }));
+        r.cycles(5);
+        REQUIRE(r.agent.ring().depth() == 1);
+        r.autoAnswerCore = false;
+        r.coreT.pushSessionEvent(0, r.coreSession, r.coreTerm, 0, cc::EventCode::CLOSED, "closed", CORE_IMAGE);
+        r.cycles(20);
+        REQUIRE_FALSE(r.core.isConnected());
+        REQUIRE(r.agent.ring().depth() == 1);
+        REQUIRE(r.agent.matchProof().maySend());
+        REQUIRE(sent(r) == 0);
+
+        r.meT.publications.at(static_cast<std::size_t>(r.meT.publicationTo("10.0.1.1:9102"))).scriptedResults.clear();
+        if (leaderEvent)
+        {
+            r.matchHead = 90;
+            r.meTerm++;
+            r.meT.pushNewLeader(r.meSession, r.meTerm, 0, ME_ENDPOINTS, ME_IMAGE);
+        }
+        r.cycle();
+        const std::size_t sentInThatIteration = sent(r);
+        CHECK(sentInThatIteration == (leaderEvent ? 0 : 1));
+        r.runFor(2 * SECOND);
+        CHECK(sent(r) == (leaderEvent ? 0 : 1));
+        CHECK(r.me.isConnected());
+    }
+}
+
+namespace {
+
+// Left because the ME is older, then newer disks answer: the question of the proof is open, its answer not yet given.
+void leftAndAskedAgain(Rig &r)
+{
+    bringUp(r);
+    matchLoses(r);
+    r.runFor(SECOND);
+    r.matchHead = 90;
+    matchElects(r, r.meTerm + 1);
+    r.runFor(20 * SECOND, 10 * MS);
+    REQUIRE(closes(r) == 1);
+    REQUIRE(r.agent.matchProof().older());
+    matchLoses(r);
+    r.runFor(SECOND);
+    r.answerHead = false;
+    r.matchHead = 100;
+    matchElects(r, r.meTerm + 1);
+    for (int i = 0; i < 200 && r.agent.matchProof().step() != domain::forwarder::MatchProof::Step::HEAD; i++)
+    {
+        r.cycle();
+    }
+    r.cycles(2);
+    REQUIRE(r.agent.matchProof().step() == domain::forwarder::MatchProof::Step::HEAD);
+}
+
+}
+
+// The good answer and the end of the ME it is about can come in one poll: a forwarder that may not send stays away.
+TEST_CASE("MatchOlderTest.aProofThatEndsInItsOwnPollBringsNoRegistrationBack")
+{
+    for (const bool newLeader : { true, false }) // an older ME leader, or none
+    {
+        CAPTURE(newLeader);
+        Rig r;
+        leftAndAskedAgain(r);
+        std::size_t registrations = r.coreOffers(80).size();
+        r.me_(journalHead(r.agent.matchProof().headQuestion(), 100));
+        if (newLeader)
+        {
+            r.meTerm++;
+            r.matchHead = 90;
+            r.meT.pushNewLeader(r.meSession, r.meTerm, 0, ME_ENDPOINTS, ME_IMAGE);
+            r.answerHead = true;
+        }
+        else
+        {
+            r.autoAnswerMe = false;
+            r.meT.closedImages[ME_IMAGE] = true;
+        }
+        for (int second = 0; second < 120; second++)
+        {
+            answerRegistration(r, {}, registrations);
+            r.runFor(SECOND, 10 * MS);
+        }
+        const bool registeredWithoutAProof = r.agent.coreLink() == CoreLink::REGISTERED;
+        CHECK_FALSE(registeredWithoutAProof);
+        CHECK_FALSE(r.agent.matchProof().maySend());
+        CHECK(sent(r) == 0);
+        CHECK_FALSE(r.agent.stopped());
+    }
+}
+
+// The core comes back with newer disks than the ME has: it has read more than the proof compared, its start check says so.
+TEST_CASE("MatchOlderTest.aCoreThatSaysOlderEndsTheProof")
+{
+    Rig r;
+    bringUp(r);
+    const std::size_t cursors = r.coreOffers(7).size();
+    std::size_t registrations = r.coreOffers(80).size();
+    // an ordinary change: a check that is only open asks nothing and holds nothing
+    r.coreTerm = 4;
+    r.coreT.pushNewLeader(r.coreSession, 4, 0, CORE_ENDPOINTS, CORE_IMAGE);
+    r.cycles(5);
+    REQUIRE(answerRegistration(r, {}, registrations));
+    r.core_(startCheckState({ CHECK_A }));
+    r.cycles(5);
+    r.core_(startCheckState({}, 0));
+    r.goLive(1, { create(1, 101) });
+    r.cycles(5);
+    CHECK(sent(r) == 1);
+    CHECK(r.coreOffers(7).size() == cursors);
+    CHECK(r.agent.matchProof().proofs() == 1);
+
+    r.coreCursor = 120;
+    r.matchHead = 105;
+    r.coreTerm = 5;
+    r.coreT.pushNewLeader(r.coreSession, 5, 0, CORE_ENDPOINTS, CORE_IMAGE);
+    r.cycles(5);
+    REQUIRE(answerRegistration(r, { CHECK_B }, registrations));
+    r.cycles(5);
+    r.goLive(2, { create(1, 101), create(2, 102) });
+    r.runFor(3 * SECOND);
+    const std::size_t sentAfterTheCoreSaidOlder = sent(r) - 1;
+    CHECK(sentAfterTheCoreSaidOlder == 0);
+    CHECK(r.agent.matchProof().older());
+    CHECK(r.agent.matchProof().cursor() == 120);
+    CHECK(r.agent.matchProof().head() == 105);
+    CHECK(r.agent.coreLink() == CoreLink::REGISTERED); // it goes on reporting
+
+    r.matchHead = 120; // the ME's newer disks
+    matchLoses(r);
+    matchElects(r, r.meTerm + 1);
+    r.core_(startCheckState({}, 0));
+    r.cycles(20);
+    CHECK(r.agent.matchProof().maySend());
+}

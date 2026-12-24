@@ -1520,3 +1520,57 @@ TEST_CASE("services: open_gate waits for both before it sends the OPEN, and once
         CHECK(back != contains(r.out.str(), "open_gate: the OPEN was refused: REJECTED reason 50 NO_MATCHING: no FORWARDER registered "));
     }
 }
+
+TEST_CASE("services: an OPEN refused with 50, then for another reason, goes on with a new session")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.bindAfterOpenTries = 0;
+    upTo(h, 2);
+    h.clusters.afterConfig = [](fk::Clusters &c) {
+        c.forwarderAfter = c.serviceLooks + 4; // the wait closes every session of the tool
+        c.refuseOpen = 44;
+    };
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.run(gn::Phase::CORE_GENESIS));
+    CHECK(h.clusters.linksClosed > 0);
+    CHECK(h.clusters.openTries > 2);
+    CHECK(contains(h.out.str(), "was never accepted in " + std::to_string(h.clusters.openTries) + " tries"));
+    CHECK(contains(h.out.str(), "last REJECTED reason 44"));
+}
+
+TEST_CASE("services: a gate closed for another reason during the wait is not opened over")
+{
+    constexpr std::uint32_t ADMIN = 1u << 0;
+    gn::seams::resetForTest();
+    HeldHarness r;
+    heldGenesis(r);
+    r.clusters.onOpen = [](fk::Clusters &c) {
+        c.forwarderAfter = c.serviceLooks + 3;
+        c.gateReasons |= ADMIN;
+    };
+    r.out.str("");
+    CHECK(gn::EXIT_REFUSED == r.openGate());
+    CHECK(1 == r.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(1 == r.clusters.gate);
+    CHECK(0x21u == r.clusters.gateReasons);
+    CHECK_MESSAGE(contains(r.out.str(), "and is not sent again: the global gate is SUSPENDED (reasons 0x21: ADMIN, GENESIS)"), r.out.str());
+
+    // core_genesis: during the wait for the services, and between two tries for the bridge's bind
+    for (const bool services : { true, false })
+    {
+        CAPTURE(services);
+        Harness h;
+        h.clusters.bindAfterOpenTries = services ? 0 : 3;
+        upTo(h, 2);
+        h.clusters.onOpen = [services](fk::Clusters &c) {
+            c.forwarderAfter = services ? c.serviceLooks + 3 : c.forwarderAfter;
+            c.gateReasons |= ADMIN;
+        };
+        h.out.str("");
+        CHECK(gn::EXIT_FAILED == h.run(gn::Phase::CORE_GENESIS));
+        CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+        CHECK(1 == h.clusters.gate);
+        CHECK_MESSAGE(contains(h.out.str(), "and is not sent again: the global gate is SUSPENDED (reasons 0x21: ADMIN, GENESIS)"), h.out.str());
+    }
+}

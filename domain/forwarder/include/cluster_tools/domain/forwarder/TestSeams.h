@@ -126,6 +126,7 @@ enum class Rule : unsigned
     MATCH_PROOF_CURSOR_FIRST,          // RED shape: a new ME is compared with a cursor read before it came
     MATCH_PROOF_NUMBERED,              // RED shape: a late answer to an older question counts
     MATCH_PROOF_STAYS_FOR_CHECK,       // RED shape: the core never hears that the ME is older
+    MATCH_PROOF_ENDS_ON_CHECK,         // RED shape: a core with newer disks says older, the proof of before it goes on
     // Start check (StartCheck.h, ForwarderAgent.h)
     START_CHECK_NAMED_BY_TIME,         // RED shape: the term alone names a check (the time is not compared)
     START_CHECK_NEWER_DROPS_ANSWER,    // RED shape: an unsent answer survives the arrival of a newer check

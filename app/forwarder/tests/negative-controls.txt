@@ -53,3 +53,4 @@ MatchOlderTest.anOlderMatchGetsNothingAndTheCoreSessionEnds|AGENT_UNPROVED_HOLDS
 MatchOlderTest.theRingKeptOverALostCoreSessionIsHeldBack|AGENT_UNPROVED_HOLDS_RING|the ring of before the change goes to the older ME while the core is away|CHECK( sentWithoutTheCore == 0 )
 MatchOlderTest.anOpenStartCheckKeepsTheForwarderReporting|MATCH_PROOF_STAYS_FOR_CHECK|the forwarder leaves and the core never says that the ME is older|CHECK( closesWithAnOpenCheck == 0 )
 MatchOlderTest.aStartCheckAnswerIsNoProof|MATCH_PROOF_HOLDS|sent before the proof's own answer|CHECK( sentOnTheStartChecksAnswer == 0 )
+MatchOlderTest.aCoreThatSaysOlderEndsTheProof|MATCH_PROOF_ENDS_ON_CHECK|a core with newer disks says older and commands go on|CHECK( sentAfterTheCoreSaidOlder == 0 )

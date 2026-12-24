@@ -828,13 +828,21 @@ int GenesisRunner::phaseCoreGenesis()
     bool opened = false;
     bool waited = false;
     std::int64_t tries = 0;
-    Link *admin = coreAdmin(error);
-    if (nullptr == admin)
-    {
-        return fail(Phase::CORE_GENESIS, error);
-    }
     while (!opened && tries < m_options.timeouts.gateOpenRetries)
     {
+        if (tries > 0)
+        {
+            // an ADMIN OPEN clears every reason: what came beside GENESIS since the last try is not opened over
+            if (!readGate(gate, error))
+            {
+                return fail(Phase::CORE_GENESIS, "the gate cannot be read: " + error);
+            }
+            if (!heldGate(gate))
+            {
+                return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was " + ackText(last) +
+                    " and is not sent again: the global gate is " + gateNamed(gate));
+            }
+        }
         tries++;
         const std::int64_t corr = nextCorrelation();
         if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0, MONEY_WIRE), corr, last,
@@ -858,6 +866,11 @@ int GenesisRunner::phaseCoreGenesis()
         }
         else if (!opened)
         {
+            Link *admin = coreAdmin(error); // a wait for the services has closed the earlier one
+            if (nullptr == admin)
+            {
+                return fail(Phase::CORE_GENESIS, error);
+            }
             admin->pause(m_options.timeouts.gateOpenRetryIntervalMs);
         }
     }
@@ -1263,6 +1276,14 @@ int GenesisRunner::openGate()
             m_out << "open_gate: before " << was << ", after not read\n";
             m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ": " << why << "\n";
             return EXIT_FAILED;
+        }
+        if (!heldGate(before.core))
+        {
+            // an ADMIN OPEN clears every reason: what came beside GENESIS during the wait is not opened over
+            m_out << "open_gate: before " << was << ", after " << gateText(before.core) << "\n";
+            m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ", and is not sent again: the global gate is "
+                  << gateNamed(before.core) << "; go-live opens only a gate held for it (0x20: GENESIS)\n";
+            return EXIT_REFUSED;
         }
         answered = open();
     }

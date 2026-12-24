@@ -109,6 +109,7 @@ MatchProofTest.everyMatchSessionAndLeaderIsAskedAgain|MATCH_PROOF_PER_LEADER|an 
 MatchProofTest.aChangeBetweenTheAnswersStartsAgainAtTheCursor|MATCH_PROOF_CURSOR_FIRST|the cursor of before the change hides what the ME lost since|CHECK_FALSE( provedWithTheOldCursor )
 MatchProofTest.aLateAnswerOfAnOlderQuestionNeverCounts|MATCH_PROOF_NUMBERED|the head of before the loss opens the ME of after it|CHECK_FALSE( lateHeadTaken )
 MatchProofTest.anOpenStartCheckKeepsTheRegistration|MATCH_PROOF_STAYS_FOR_CHECK|the forwarder leaves and the core never says that the ME is older|CHECK_FALSE( leftWithAnOpenCheck )
+MatchProofTest.aCoreThatSaysOlderEndsTheProof|MATCH_PROOF_ENDS_ON_CHECK|a core with newer disks says older and commands go on|CHECK_FALSE( openAfterTheCoreSaidOlder )
 MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_PER_LEADER|a proof outlives the ME it was given for|S1: sent to an ME older than the core
 MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_CURSOR_FIRST|an old cursor against a new ME|S1: sent to an ME older than the core
 MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_NUMBERED|late answers are taken|S1: sent to an ME older than the core

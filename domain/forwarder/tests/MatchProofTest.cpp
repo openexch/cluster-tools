@@ -198,6 +198,54 @@ TEST_CASE("MatchProofTest.aCoreLeaderChangeKeepsTheProof")
     CHECK(r.asked.size() == 2);
 }
 
+// The core came back with newer disks: it has read more than the proof compared.
+TEST_CASE("MatchProofTest.aCoreThatSaysOlderEndsTheProof")
+{
+    Rig r;
+    SUBCASE("proved")
+    {
+        r.run(100 * MS);
+        REQUIRE(r.p.maySend());
+    }
+    SUBCASE("between the answers: the cursor is one of before it")
+    {
+        r.step();
+        r.step();
+        REQUIRE(r.p.step() == Step::HEAD);
+        r.matchWaits = false;
+    }
+    r.cursor = 120;
+    r.head = 105;
+    r.p.onCoreSaysOlder(r.now);
+    const bool openAfterTheCoreSaidOlder = r.p.maySend();
+    CHECK_FALSE(openAfterTheCoreSaidOlder);
+    r.run(100 * MS);
+    CHECK(r.p.older());
+    CHECK(r.p.cursor() == 120);
+    CHECK(r.p.head() == 105);
+    const std::size_t asked = r.asked.size();
+    for (int i = 0; i < 50; i++) // said again and again: the pause stays
+    {
+        r.p.onCoreSaysOlder(r.now);
+        r.step(MS);
+    }
+    CHECK(r.asked.size() == asked);
+    r.head = 120;
+    r.run(2 * SECOND);
+    CHECK(r.p.maySend());
+}
+
+TEST_CASE("MatchProofTest.aCoreThatSaysOlderWhileItsCursorIsAskedStartsNothing")
+{
+    Rig r;
+    r.step();
+    REQUIRE(r.p.step() == Step::CURSOR);
+    r.p.onCoreSaysOlder(r.now);
+    r.run(100 * MS);
+    CHECK(r.p.maySend());
+    CHECK(r.asked == std::vector<char>{ 'c', 'h' });
+}
+
 TEST_CASE("MatchProofTest.aChangeBetweenTheAnswersStartsAgainAtTheCursor")
 {
     Rig r;
@@ -402,7 +450,15 @@ TEST_CASE("MatchProofTest.aForwarderThatLeftRegistersOnlyWithAProofOrToSeeANewCo
     r.run(100 * MS);
     CHECK(r.p.maySend());
     CHECK(r.p.mayRegister());
-    CHECK_FALSE(r.p.left());
+    CHECK(r.p.left()); // until the agent has seen the ME usable, after the links of the iteration
+    r.changeLeader();
+    r.links();
+    CHECK_FALSE(r.p.mayRegister());
+    r.run(100 * MS);
+    r.p.onUsableAgain();
+    r.changeLeader();
+    r.links();
+    CHECK(r.p.mayRegister()); // an ordinary change after it
 }
 
 // Two forwarders, an ME that loses its tail and gets it back, a core that reads the ME's records: random orders of the

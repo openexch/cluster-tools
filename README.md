@@ -260,6 +260,18 @@ number, Match is older than Core: no command, release or tick is sent, the 6 s a
 are asked again every second. While the core has a start check open the forwarder stays registered and goes on reporting
 the head. `forwarder_match_older` and the alert `ForwarderMatchOlderThanCore` show it; putting the newer Match disks
 back ends it without another step.
+A core leader change asks nothing again, unless the core's start check names Match as older (`StartCheckState`): a core
+that came back with newer disks can have read more than was compared.
+
+Release notes for this rule:
+
+- Restore no Match member from older disks before the last copy of the forwarder runs a release with this rule. During a
+  rolling update a copy without it still sends to an older Match.
+- The rule protects only together with the bridge's half, that no record of a journal Match has lost reaches the core. A
+  bridge that was behind at the loss and reads an old recording moves the core on past the point that was compared.
+- `ct-genesis` waits for a forwarder and a bridge before `core_genesis`, so whatever runs its phases starts both before
+  that phase, not after `activate`.
+
 It also answers the ME's part of the core's start check, which keeps order entry closed after a leader change:
 while `StartCheckState` shows an open check, it asks the ME for its journal head (`RequestJournalHead`) and
 reports the answer to the core (`StartCheckReport`), every second. Only an answer to a question asked for the
@@ -455,7 +467,8 @@ what is missing: `ct-genesis: <verb>: waiting for FORWARDER to register with the
 (`ct-genesis: <verb> refused: no FORWARDER registered with the core within 60000 ms ...`) and the same verb can be run
 again, no wipe. The tool holds no cluster session while it waits, so a bridge or a forwarder on the same media driver
 can connect. An OPEN refused with reason 50 is sent once more, after the core lifted the reason; when that does not
-happen the exit is 1. `verify` does not wait: with one missing it is exit 1, NOT DONE. NO_MATCHING beside GENESIS is still
+happen the exit is 1. An OPEN clears every reason, so none is sent again once another reason than GENESIS and NO_MATCHING
+holds the gate: it is named and stays. `verify` does not wait: with one missing it is exit 1, NOT DONE. NO_MATCHING beside GENESIS is still
 a held gate, and NO_MATCHING alone is a gate that was opened: both services can stop between two phases and the genesis
 goes on from the next one.
 

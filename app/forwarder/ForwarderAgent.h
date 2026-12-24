@@ -634,6 +634,7 @@ private:
             }
             m_matchAbsent = false;
             m_leftCore = false;
+            m_matchProof.onUsableAgain();
             return;
         }
         if (!m_matchAbsent)
@@ -1384,6 +1385,10 @@ private:
         m_startCheckView = view;
         m_startCheckCoreTerm = term;
         m_matchProof.onStartChecks(0 != view.checks, term);
+        if (0 != (view.olderParts & sbe_adapter::forwarder_codec::START_CHECK_PART_MATCH))
+        {
+            m_matchProof.onCoreSaysOlder(m_now);
+        }
         if (0 == view.checks)
         {
             m_startCheck.onClosed();
