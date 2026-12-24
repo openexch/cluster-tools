@@ -102,7 +102,7 @@ TEST_CASE("CarrierTest.everyCarrierIsReaderValidAndJournaledInvalid")
             carrier.timeInForce, carrier.expectedOldRemaining));
         CHECK(me_port::B2_OK != me_port::behaviourTwoCause(carrier.commandIdHigh, carrier.commandIdLow,
             carrier.omsOrderId, carrier.commandKind, carrier.orderType, carrier.timeInForce,
-            carrier.expectedOldRemaining));
+            carrier.expectedOldRemaining, carrier.price, carrier.executeBeforeUs));
         CHECK(carrier.commandIdHigh == d.commandIdHigh);
         CHECK(carrier.commandIdLow == d.commandIdLow);
         CHECK(carrier.orderType == 2);
@@ -153,7 +153,7 @@ TEST_CASE("CarrierTest.carrierFieldsPerTable")
     CHECK(c.expectedOldRemaining == 0);
     CHECK(c.executeBeforeUs == 1'700'000'010'000'001);
     CHECK(me_port::behaviourTwoCause(c.commandIdHigh, c.commandIdLow, c.omsOrderId, c.commandKind, c.orderType,
-              c.timeInForce, c.expectedOldRemaining) == me_port::B2_INVALID_TIF);
+              c.timeInForce, c.expectedOldRemaining, c.price, c.executeBeforeUs) == me_port::B2_INVALID_TIF);
 
     // kind mapping for V12: the low bits if 0..2, else 0; oldOrderId follows the carrier kind.
     Dispatch v = fx::cancel();
