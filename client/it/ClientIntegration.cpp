@@ -306,7 +306,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
     {
-        Session anonymous(aeron, coreSettings(ingress, host, 41001, ""), false);
+        Session anonymous(aeron, coreSettings(ingress, host, 29001, ""), false);
         check(anonymous.client.connect(), "anonymous connect starts");
         runUntil({ &anonymous }, [&] { return anonymous.client.state() == ClientState::FAILED; }, 20'000);
         check(anonymous.client.connectError() == ConnectError::AUTHENTICATION_REJECTED,
@@ -314,7 +314,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             ": " + anonymous.client.lastDetail() + ")");
     }
     {
-        Session wrong(aeron, coreSettings(ingress, host, 41002, WRONG_CLASS_KEY), false);
+        Session wrong(aeron, coreSettings(ingress, host, 29002, WRONG_CLASS_KEY), false);
         wrong.client.connect();
         runUntil({ &wrong }, [&] { return wrong.client.state() == ClientState::FAILED; }, 20'000);
         check(wrong.client.connectError() == ConnectError::AUTHENTICATION_REJECTED,
@@ -322,7 +322,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             nameOf(wrong.client.connectError()) + ")");
     }
     {
-        Session ok(aeron, coreSettings(ingress, host, 41003, FORWARDER_KEY), true);
+        Session ok(aeron, coreSettings(ingress, host, 29003, FORWARDER_KEY), true);
         ok.client.connect();
         runUntil({ &ok }, [&] { return ok.registrar->isRegistered() || ok.registrar->isRejected() ||
             ok.client.state() == ClientState::FAILED; }, 30'000);
@@ -360,7 +360,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             }
         }
         followersFirst += "," + leaderEntry;
-        Session redirected(aeron, coreSettings(followersFirst, host, 41004, FORWARDER_KEY), false);
+        Session redirected(aeron, coreSettings(followersFirst, host, 29004, FORWARDER_KEY), false);
         redirected.client.connect();
         runUntil({ &redirected }, [&] { return redirected.client.isConnected() ||
             redirected.client.state() == ClientState::FAILED; }, 30'000);
@@ -377,10 +377,10 @@ int scenarioKeepAlive(const std::string &dir, const std::string &ingress, const 
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
-    ClientSettings silentSettings = coreSettings(ingress, host, 41011, FORWARDER_KEY);
+    ClientSettings silentSettings = coreSettings(ingress, host, 29011, FORWARDER_KEY);
     silentSettings.disableKeepAliveForTest = true;
     Session silent(aeron, silentSettings, false);
-    Session alive(aeron, coreSettings(ingress, host, 41012, FORWARDER_KEY), false);
+    Session alive(aeron, coreSettings(ingress, host, 29012, FORWARDER_KEY), false);
     silent.client.connect();
     alive.client.connect();
     runUntil({ &silent, &alive }, [&] { return silent.client.isConnected() && alive.client.isConnected(); }, 30'000);
@@ -408,8 +408,8 @@ int scenarioTwoClusters(const std::string &dir, const std::string &aeIngress, co
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor); // ONE client conductor for both sessions
-    Session core(aeron, coreSettings(aeIngress, host, 41021, FORWARDER_KEY), true);
-    ClientSettings meSettings = coreSettings(meIngress, host, 41022, ME_GATEWAY_KEY);
+    Session core(aeron, coreSettings(aeIngress, host, 29021, FORWARDER_KEY), true);
+    ClientSettings meSettings = coreSettings(meIngress, host, 29022, ME_GATEWAY_KEY);
     meSettings.ingressChannel = "aeron:udp";
     Session engine(aeron, meSettings, false);
     core.client.connect();
@@ -439,7 +439,7 @@ int scenarioLeaderKill(const std::string &dir, const std::string &ingress, const
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
-    Session s(aeron, coreSettings(ingress, host, 41031, FORWARDER_KEY), true);
+    Session s(aeron, coreSettings(ingress, host, 29031, FORWARDER_KEY), true);
     s.client.connect();
     runUntil({ &s }, [&] { return s.registrar->isRegistered(); }, 30'000);
     check(s.registrar->isRegistered(), "registered before the kill");
