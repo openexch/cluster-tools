@@ -96,14 +96,16 @@ ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*;13:FORWARDER:$
 # SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
 ME_JOURNAL_READER_KEY_ID=${ME_JOURNAL_READER%%:*}
-CORE_BASE=32000
-ME_BASE=33000
+# Every port stays below 32768: from there on the kernel gives ports to sockets that ask for any (the response
+# channels, the replays, each client connection), and a member whose port is taken does not start.
+CORE_BASE=30000
+ME_BASE=31000
 # An engine member's HTTP endpoint (/health, /ready, /metrics): base + node x CLUSTER_PORT_STRIDE (100 here) + the node
 # endpoint offset of the cluster port rule (beside the UDP offsets 1..5)
 NODE_ENDPOINT_OFFSET=6
 node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
-BRIDGE_PORT=34009
-FORWARDER_PORT=34010
+BRIDGE_PORT=31909
+FORWARDER_PORT=31910
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
 ME_INGRESS="0=localhost:$((ME_BASE + 2)),1=localhost:$((ME_BASE + 102)),2=localhost:$((ME_BASE + 202))"
 CORE_NODES="0=localhost:$(node_port $CORE_BASE 0),1=localhost:$(node_port $CORE_BASE 1),2=localhost:$(node_port $CORE_BASE 2)"
