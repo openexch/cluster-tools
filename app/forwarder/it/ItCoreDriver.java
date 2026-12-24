@@ -36,7 +36,8 @@
 //         order <tag> <user> <BUY|SELL> <type> <timeInForce> <price> <quantity> <stopPrice>
 //             prints "ANSWER <tag> ACK <orderId> <ms>" or "ANSWER <tag> REJECT <reason> <ms>"
 //         tick <tag> <bookVersion> <bestBid> <bestAsk>
-//             one MarketTick of market 1 from a FORWARDER session of its own (T1_TAP_KEY), closed at once; "ANSWER <tag> SENT <ms>"
+//             one MarketTick of market 1 from a FORWARDER session of its own (T1_TAP_KEY), closed at once; "ANSWER <tag> SENT <ms>",
+//             the time just before that session closes
 //       every BROADCAST OrderEvent: "EVENT <orderId> <userId> <eventKind> <status> <reason> <meReason> <filledQty>
 //       <remainingQty> <holdRemaining> <lastPrice> <lastQty> <ms>". Prints "SHELL armed" first; ends at the end of stdin.
 //   names
@@ -302,6 +303,7 @@ public final class ItCoreDriver {
                 Thread.sleep(2);
             }
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
+            int accepted = 0;
             int rejects = 0;
             final OrderRejectDecoder r = new OrderRejectDecoder();
             for (final byte[] f : gw.frames) {
@@ -313,9 +315,11 @@ public final class ItCoreDriver {
                         System.out.println("REJECT ref=" + r.refTemplateId() + " reason=" + r.reasonRaw() + " detail=" + r.detail());
                     }
                     rejects++;
+                } else if (h.templateId() == OrderAckDecoder.TEMPLATE_ID) {
+                    accepted++;
                 }
             }
-            System.out.println("LOAD sent=" + total + " rejects=" + rejects);
+            System.out.println("LOAD sent=" + total + " rejects=" + rejects + " accepted=" + accepted);
         }
     }
 
@@ -621,16 +625,19 @@ public final class ItCoreDriver {
                         gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                         break;
                     }
-                    case "tick":
+                    case "tick": {
+                        final long sentMs;
                         try (Session f = new Session(aeronDir, ingress, "T1_TAP_KEY")) {
                             f.register(0x8700, SessionClass.FORWARDER, true, genesisId);
                             final MarketTickEncoder e = new MarketTickEncoder().wrapAndApplyHeader(f.out, 0, f.header)
                                     .marketId(1).bookVersion(Long.parseLong(a[2])).bestBid(Long.parseLong(a[3]))
                                     .bestAsk(Long.parseLong(a[4])).lastTradePrice(0).lastTradeId(0).meEpoch(genesisId);
                             f.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                            sentMs = System.currentTimeMillis();
                         }
-                        say("ANSWER " + a[1] + " SENT " + System.currentTimeMillis());
+                        say("ANSWER " + a[1] + " SENT " + sentMs);
                         break;
+                    }
                     default:
                         throw new IllegalArgumentException("shell: " + line);
                 }

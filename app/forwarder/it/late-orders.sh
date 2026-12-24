@@ -1,12 +1,12 @@
 #!/bin/bash
 # Sourced by run-forwarder-it.sh: the scenario "late-orders" (IT_HARNESS needed). Orders accepted by the core just before
-# every forwarder, or the whole match engine, is gone for 15 seconds or longer. Four results, each judged by
+# every forwarder, or the whole match engine, is gone for 15 to 22 seconds. Four results, each judged by
 # late-orders-check.py from balances, holds, order states and metrics:
 #   late-in-time     nothing is stopped: a MARKET, an IOC and a FOK trade
 #   late-forwarders  both forwarders are stopped (SIGTERM): the same three end REJECTED / ME_REJECTED / meReason 19 with their
 #                    holds released and nothing filled; a LIMIT GTC accepted beside them rests; a stop order that fired
 #                    in the pause has no time limit and executes; an older resting LIMIT is not touched
-#   late-match       the same with the three match engine members stopped (SIGTERM)
+#   late-match       the same with the three match engine members stopped (SIGTERM) and gone for 18 s
 #   late-match-lost  the same with the three members killed (SIGKILL) and gone for 22 s
 # Order entry closes with NO_MATCHING and opens again without an operator: 5 s after the forwarders stop, about 11 s after
 # the match engine stops, and about 17 s after it is killed: Aeron needs 5 s to see that nobody is there. Orders accepted
@@ -131,6 +131,8 @@ late_case() { # case (in-time | forwarders | match | match-lost) seconds
         wait_exit bridge 1; log "late-orders $c: the bridge exited $WAIT_RC and is started again"; start_bridge; sleep 5
     fi
     late_quiet || log "late-orders $c: not quiet after the case"
+    OTHER_LEGS=$((OTHER_LEGS + 1)) # the LIMIT GTC rests; the first MARKET, the three immediate orders and the stop never do
+    [ "$c" = in-time ] || EXPECT_TOO_LATE=$((${EXPECT_TOO_LATE:-0} + 3))
     late_snap "$c.after"
     kill "${PID[late-gate]}"; wait_exit late-gate 2
     echo "$t0 ${t1:-0}" > "$LATE/$c.times"
@@ -157,11 +159,12 @@ late_scenario() {
     late_order book ask 1 SELL LIMIT GTC 1100 100 0
     late_order book rest 4 BUY LIMIT GTC 980 3 0
     for u in bid ask rest; do late_wait_status "$(late_order_id book $u)" NEW 20 || log "late-orders: $u does not rest"; done
+    OTHER_LEGS=$((OTHER_LEGS + 3))
     # a MARKET order needs a quote of the core's own
     for _ in $(seq 1 100); do [ "$(ae_counter 'core_market_best_ask{market="1"}')" = "$(late_px 1100)" ] && break; sleep 0.1; done
     late_case in-time 0
     late_case forwarders 15
-    late_case match 15
+    late_case match 18
     late_case match-lost 22
     late_say quit; exec {LATE_IN}>&-; wait_exit late-shell 10
     kill -TERM "${PID[fwdB]}"; wait_exit fwdB 5

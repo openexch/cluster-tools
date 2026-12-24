@@ -148,17 +148,18 @@ for i in range(3):
 
 gate = [(int(a) - t0, int(b)) for a, b in (l.split() for l in lines(CASE + ".gate"))]
 closed = [t for t, bits in gate if bits]
-if CASE == "match" and not closed:
-    print("note order entry did not close: the match engine was back before the forwarders had left")
-elif late:
-    low, high, pause = {"forwarders": (4000, 8000, 15_000), "match": (9000, 18_500, 15_000), "match-lost": (9000, 18_500, 22_000)}[CASE]
-    check({b for _, b in gate if b} == {NO_MATCHING_BIT} and low <= closed[0] <= high,
-          "order entry closed with NO_MATCHING only, %s ms after the stop" % (closed[0] if closed else None))
+if late:
+    low, high, pause = {"forwarders": (5000, 8000, 15_000), "match": (9000, 15_000, 18_000), "match-lost": (9000, 18_500, 22_000)}[CASE]
+    # The core counts its 5 s from the end of the last registered FORWARDER session. In the case "forwarders" that is the
+    # session the runner's own tick came through, not the stopped forwarders: the time before its end is the start here.
+    start = int(answers.get(CASE + ".tick", ["", t0])[1]) - t0 if CASE == "forwarders" else 0
+    check(bool(closed) and {b for _, b in gate if b} == {NO_MATCHING_BIT} and low <= closed[0] - start <= high and closed[0] < pause,
+          "order entry closed with NO_MATCHING only, %s ms after the %s"
+          % (closed[0] - start if closed else None, "last FORWARDER session" if CASE == "forwarders" else "stop"))
     check(bool(closed) and gate[-1][1] == 0 and closed[-1] > pause and all(b for t, b in gate if closed[0] <= t <= closed[-1]),
           "it opened by itself %s ms after the stop, once" % (closed[-1] if closed else None))
     meanwhile = answers.get(CASE + ".closed")
-    if closed and closed[0] < pause:
-        check(meanwhile is not None and meanwhile[:2] == ["REJECT", "NO_MATCHING"], "an order meanwhile: %s" % meanwhile)
+    check(meanwhile is not None and meanwhile[:2] == ["REJECT", "NO_MATCHING"], "an order meanwhile: %s" % meanwhile)
 else:
     check(bool(gate) and not closed, "order entry stayed open")
 sys.exit(1 if failed else 0)

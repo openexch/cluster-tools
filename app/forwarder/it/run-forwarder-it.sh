@@ -297,8 +297,29 @@ load_bg() { # seconds -> starts the load in the background (LOAD_PID)
     LOAD_PID=$!
 }
 
-# The barrier and the delivery oracle. Prints the verdict line; returns 0 when nothing is pending and every order rests once.
+# The barrier and the delivery oracle. Prints the verdict line; returns 0 when nothing is pending and every order rests once:
+# the resting legs at the ME are exactly the orders the core accepted from the loads, plus OTHER_LEGS. A scenario states
+# there how many orders it places itself (+) or ends without a leg (-). An order the ME refuses is answered at the core, so
+# it is neither pending nor a second leg: only the count and the ME's own refusal counters show it. A core leader change
+# loses answers: such a scenario passes ORACLE_ANSWERS_LOST=1, and up to the number of unanswered orders may rest on top.
 ORACLE_DETAIL=""
+OTHER_LEGS=0
+ORACLE_LEGS=""
+oracle_legs() { # legs -> ORACLE_LEGS; 1 when an accepted order has no leg, or a leg has no accepted order
+    local want lost extra ended
+    read -r ended want lost < <(cat /dev/null "$W"/load[0-9]*.log 2> /dev/null | awk '/^LOAD sent=/ {
+        for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+        n++; w += v["accepted"]; l += v["sent"] - v["rejects"] - v["accepted"] } END { print n + 0, w + 0, l + 0 }')
+    want=$((want + OTHER_LEGS)); extra=$(($1 - want))
+    ORACLE_LEGS="legs $1 of $want accepted (unanswered $lost, by the scenarios $OTHER_LEGS)"
+    [ "$ended" = "$LOAD_TAG" ] || { ORACLE_LEGS="$ORACLE_LEGS LOADS NOT ENDED: $ended of $LOAD_TAG"; return 1; }
+    [ $extra -eq 0 ] && return 0
+    if [ "${ORACLE_ANSWERS_LOST:-0}" = 1 ] && [ $extra -gt 0 ] && [ $extra -le "$lost" ]; then
+        ORACLE_LEGS="$ORACLE_LEGS, $extra more whose answer was lost"; OTHER_LEGS=$((OTHER_LEGS + extra)); return 0
+    fi
+    ORACLE_LEGS="$ORACLE_LEGS LEGS WRONG by $extra"
+    return 1
+}
 oracle() { # label port...
     local label=$1; shift
     local deadline=$((SECONDS + 90))
@@ -343,15 +364,18 @@ sys.exit(0 if ok else 1)
 PY
 )
     local rc=$?
+    oracle_legs "$legs2" || rc=1
+    ORACLE_DETAIL="$ORACLE_DETAIL; $ORACLE_LEGS"
     bridge_rows || rc=1
     local refusals
-    refusals="decode=$(me_counter match_ingress_decode_rejects_total) unauthorized=$(me_counter match_ingress_unauthorized_total) invalidTif=$(me_counter match_durable_invalid_tif_total) invalidSign=$(me_counter match_durable_invalid_sign_total) invalidOwner=$(me_counter match_durable_invalid_owner_id_total) capacity=$(me_counter match_durable_capacity_total) dupSuppressed=$(me_counter match_durable_duplicates_suppressed_total)"
+    refusals="decode=$(me_counter match_ingress_decode_rejects_total) unauthorized=$(me_counter match_ingress_unauthorized_total) invalidTif=$(me_counter match_durable_invalid_tif_total) invalidSign=$(me_counter match_durable_invalid_sign_total) invalidOwner=$(me_counter match_durable_invalid_owner_id_total) capacity=$(me_counter match_durable_capacity_total) invalidExecuteBefore=$(me_counter match_durable_invalid_execute_before_total) tooLate=$(me_counter match_too_late_total) dupSuppressed=$(me_counter match_durable_duplicates_suppressed_total)"
     ORACLE_DETAIL="$ORACLE_DETAIL; ME $refusals"
     log "ORACLE $label: $ORACLE_DETAIL"
     if [ $rc -ne 0 ]; then return 1; fi
-    # T1-G's corrupted commands are journalled INVALID on purpose: they are the declared exception (EXPECT_INVALID_TIF)
+    # The declared exceptions: T1-G's corrupted commands are journalled INVALID on purpose (EXPECT_INVALID_TIF), and
+    # late-orders delivers immediate orders after their time limit (EXPECT_TOO_LATE)
     case "$refusals" in
-        *"decode=0 unauthorized=0 invalidTif=${EXPECT_INVALID_TIF:-0} invalidSign=0 invalidOwner=0 capacity=0 "*) return 0 ;;
+        *"decode=0 unauthorized=0 invalidTif=${EXPECT_INVALID_TIF:-0} invalidSign=0 invalidOwner=0 capacity=0 invalidExecuteBefore=0 tooLate=${EXPECT_TOO_LATE:-0} "*) return 0 ;;
         *) ORACLE_DETAIL="$ORACLE_DETAIL (O-F1 refusal counter non-zero)"; return 1 ;;
     esac
 }
@@ -486,7 +510,7 @@ run_scenario() {
         for _ in $(seq 1 60); do nl=$(leader_of ae) && [ "$nl" != "$l" ] && break; sleep 0.5; done
         log "new core leader ${nl:-none}"; sleep 2; start_ae "$l"
         wait "$LOAD_PID"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
-        if oracle core-leader 24001; then
+        if ORACLE_ANSWERS_LOST=1 oracle core-leader 24001; then
             local t1b; t1b=$(fwd_metric 24001 'forwarder_resync_total{reason="T1"}')
             [ "$t1b" -gt "$t1a" ] && result core-leader ok "T1 $t1a -> $t1b; $ORACLE_DETAIL" || result core-leader fail "no T1 ($t1a -> $t1b)"
         else result core-leader fail "$ORACLE_DETAIL"; fi ;;
@@ -576,10 +600,12 @@ run_scenario() {
         gate_capture_wait t1g # before the oracle: its `pending` tap uses the same FORWARDER key
         local inv i1 b1; inv=$(curl -s http://127.0.0.1:24001/metrics | awk '$1 ~ /^forwarder_invalid_dispatch_total\{/ { s += $2 } END { print s + 0 }')
         EXPECT_INVALID_TIF=$(( ${i0:-0} + inv ))
+        OTHER_LEGS=$((OTHER_LEGS - inv)) # each corrupted CREATE ends INVALID
         local ok=0; oracle t1g 24001 || ok=1
         i1=$(me_counter match_durable_invalid_tif_total); b1=$(bridge_metric 'bridge_forwarded_records_total{kind="64"}')
         local c1; c1=$(ae_counter core_me_invalid_total)
         local po=0; gate_per_order t1g "$W/capture-t1g/dispatch.map" "$W/events-t1g.txt" 1 || po=1
+        OTHER_LEGS=$((OTHER_LEGS - 1)) # its probe-cancel of one resting order
         gate_events_stop
         kill -TERM "${PID[fwdA]}"; wait_exit fwdA 3; start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001; wait_ready 24001 60
         if [ $ok -eq 0 ] && [ "$inv" -gt 0 ] && [ $((i1 - i0)) = "$inv" ] && [ $((b1 - b0)) -ge "$inv" ] && [ $((c1 - c0)) = "$inv" ] && [ $po -eq 0 ]; then
@@ -1701,7 +1727,7 @@ PY
             mt_line fail "no re-offer after the re-registration (log mono $reg): reoffer ${rb:-?} -> ${re:-?}"
         mt_info "fwdA: $(grep -h 'core new leader\|registered (term' "$W/fwdA.log" | tr '\n' ' ')"
         mt_info "recorded: $(mt_breaks 24001)"
-        mt_delivery_oracle tk-f 24001
+        ORACLE_ANSWERS_LOST=1 mt_delivery_oracle tk-f 24001
         mt_result tk-f ;;
     tk-g)
         mt_row_start tk-g 24001
@@ -1753,6 +1779,7 @@ PY
         sleep 1.5 # the listener's own session-open resnapshot is applied before the baseline
         local o0 v0 o1 v1 d r
         o0=$(fwd_sum 24001 forwarder_tick_offered_total 'market="1"'); v0=$(fwd_metric 24001 'forwarder_tick_last_offered_version{market="1"}')
+        OTHER_LEGS=$((OTHER_LEGS - 1)) # the sell below fills one resting buy whole
         d=$(t1core deposit 1 1 1000000000 2>&1 | tail -1); log "deposit BTC user 1: $d"
         r=$(t1core probe-create 1 1 --side sell --price 1000000000 --qty 100000000 2>&1 | tail -1); log "sell: $r"
         sleep 3
