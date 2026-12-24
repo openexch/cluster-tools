@@ -112,7 +112,7 @@ Integration runs are local (they need engine jars built at the pinned commits):
 client/it/run-it.sh <build> <core-cluster.jar> <match-cluster.jar>                    # cluster client
 scripts/fetch-deps.sh ~/.cache/ct-deps --it                                            # prints -DCT_IT_AERON_ALL_JAR=...
 archive/it/run-it.sh <build> <aeron-all.jar> [scenario...]                             # archive side, real Java archive
-app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.jar>    # 3 core + 3 ME + 2 forwarders
+app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.jar>    # 3 core + 3 ME + bridge + 2 forwarders
 app/bridge/it/run-bridge-it.sh <build> <core-cluster.jar> <harness.jar> <drill|all>    # bridge drills
 ```
 

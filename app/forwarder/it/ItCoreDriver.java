@@ -4,12 +4,10 @@
 // and never share one classpath, so the driver is split into this core driver and
 // ItMeDriver.java.
 //
-//   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity> <users>
-//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
-//       MeEngineConfig 68 (journalSeq 1, meEpoch = genesisId: the only feed record the T1 run needs, see below);
-//       ADMIN OPEN GLOBAL (retried until the bind is in the log); TOOL deposits (USD) for users 1..N.
-//       With a 6th argument "via-bridge" the BRIDGE session and its 68 are skipped: the ME's own FRESH record
-//       reaches the core through ct-bridge (the await-bound genesis), and OPEN is retried for up to 60 s.
+//   genesis <aeronDir> <ingress> <genesisId> <users>
+//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); ADMIN OPEN GLOBAL, retried for up to 60 s until
+//       ct-bridge has fed the ME's FRESH record; TOOL deposits (USD) for users 1..N. A forwarder and the bridge must be
+//       running: the core refuses the OPEN with NO_MATCHING while one of them is not registered.
 //   load <aeronDir> <ingress> <seconds> <perSecond> <users> <orderTag>
 //       GATEWAY RegisterSession, then non-crossing LIMIT GTC BUY CreateOrders (they all rest at the ME) at the rate;
 //       prints "LOAD sent=N rejects=R".
@@ -38,12 +36,7 @@
 //       "NAMES <enum> <raw> -> <name>" line each, then "NAMES PASS" (exit 0) or "NAMES FAIL: unnamed raw not printed as
 //       UNKNOWN_<raw>" (exit 1).
 //
-// What this T1 run does NOT have: a bridge. Nothing feeds the ME journal to the core (MeJournalTrade, MeJournalTerminal,
-// MeCommandOutcome), so no ME outcome ever reaches the core: every minted CREATE stays pending, and the scenarios that
-// need outcomes (T1-A, T1-F, T1-G and the O-F4 "nothing pending" row) cannot close here. The 68 above is the genesis record a bridge would feed;
-// it is required because the core keeps GLOBAL closed until the ME epoch is bound (X13, ME_LANE_INACTIVE).
-//
-// Credentials come from the environment: T1_ADMIN_KEY, T1_BRIDGE_KEY, T1_TOOL_KEY, T1_GATEWAY_KEY, T1_TAP_KEY
+// Credentials come from the environment: T1_ADMIN_KEY, T1_TOOL_KEY, T1_GATEWAY_KEY, T1_TAP_KEY
 // (keyId:CLASS:secretHex). Exit 0 = done, 1 = the step failed (a message says why).
 
 import com.openexchange.core.domain.Asset;
@@ -51,7 +44,6 @@ import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.ConfigDecision;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
@@ -61,7 +53,6 @@ import com.openexchange.core.infrastructure.generated.GateReason;
 import com.openexchange.core.infrastructure.generated.GateState;
 import com.openexchange.core.infrastructure.generated.MeDispatchBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
-import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
@@ -208,8 +199,8 @@ public final class ItCoreDriver {
         }
     }
 
-    private static void genesis(final String aeronDir, final String ingress, final long genesisId, final int ledgerCapacity,
-                                final int users, final boolean viaBridge) throws Exception {
+    private static void genesis(final String aeronDir, final String ingress, final long genesisId,
+                                final int users) throws Exception {
         try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
             { // the genesis record: behaviour 5 ADOPTed directly on the virgin ledger
                 final long v = 1;
@@ -220,7 +211,8 @@ public final class ItCoreDriver {
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                            .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(1);
+                            .quoteAssetId(d.quoteAsset().id()).tickSize(1_000_000L).minPrice(1_000_000L)
+                            .maxPrice(10_000_000_000L).lotSize(1); // the price bands ItMeDriver gives the ME
                 }
                 final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
                 for (final Asset d : Asset.values()) {
@@ -233,51 +225,25 @@ public final class ItCoreDriver {
                     throw new IllegalStateException("CoreConfig " + v + " refused");
                 }
             }
-            if (viaBridge) {
-                boolean opened = false;
-                Ack last = null;
-                for (long corr = 0xAE00; !opened && corr < 0xAE00 + 600; corr++) {
-                    final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                            .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
-                    admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
-                    last = admin.awaitAck(73, corr);
-                    opened = last.result() == 0 || last.result() == 1;
-                    if (!opened) {
-                        Thread.sleep(100);
-                    }
-                }
+            boolean opened = false;
+            Ack last = null;
+            for (long corr = 0xAE00; !opened && corr < 0xAE00 + 600; corr++) {
+                final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                        .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
+                admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
+                last = admin.awaitAck(73, corr);
+                opened = last.result() == 0 || last.result() == 1;
                 if (!opened) {
-                    // C6: the last refusal's reason by name; the early tries are 41 ME_LANE_INACTIVE
-                    // (unbound), a latched core answers 40 FEED_HALTED (the refusal)
-                    throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
-                            + adminReasonName(last.reason()));
+                    Thread.sleep(100);
                 }
-                System.out.println("GLOBAL OPEN (bound through the bridge)");
-            } else try (Session bridge = new Session(aeronDir, ingress, "T1_BRIDGE_KEY")) {
-                bridge.register(0x8001, SessionClass.BRIDGE, false, 0);
-                final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(bridge.out, 0, bridge.header)
-                        .egressSeq(1).journalSeq(1).meEpoch(genesisId).configVersion(1).behaviorVersion(2)
-                        .ledgerCapacity(ledgerCapacity).maxWireVersion(13).decision(ConfigDecision.FRESH);
-                bridge.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
-                boolean opened = false;
-                Ack last = null;
-                for (long corr = 0xAD00; !opened && corr < 0xAD00 + 100; corr++) {
-                    final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                            .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
-                    admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
-                    last = admin.awaitAck(73, corr);
-                    opened = last.result() == 0 || last.result() == 1;
-                    if (!opened) {
-                        Thread.sleep(100);
-                        bridge.poll();
-                    }
-                }
-                if (!opened) {
-                    throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
-                            + adminReasonName(last.reason()));
-                }
-                System.out.println("GLOBAL OPEN");
             }
+            if (!opened) {
+                // C6: the last refusal's reason by name; the early tries are 41 ME_LANE_INACTIVE
+                // (unbound), a latched core answers 40 FEED_HALTED (the refusal)
+                throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
+                        + adminReasonName(last.reason()));
+            }
+            System.out.println("GLOBAL OPEN (bound through the bridge)");
         }
         try (Session tool = new Session(aeronDir, ingress, "T1_TOOL_KEY")) {
             for (int u = 1; u <= users; u++) {
@@ -610,8 +576,7 @@ public final class ItCoreDriver {
         try {
             switch (args[0]) {
                 case "genesis":
-                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
-                            args.length > 6 && "via-bridge".equals(args[6]));
+                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]));
                     break;
                 case "load":
                     load(args[1], args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
