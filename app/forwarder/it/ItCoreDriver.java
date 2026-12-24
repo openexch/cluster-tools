@@ -30,6 +30,15 @@
 //       does not name). Prints "EVENTS armed" once registered, "EVENTS count=N" at the end.
 //   place <aeronDir> <ingress> <user> <tag>
 //       one resting LIMIT GTC BUY of <user> (GATEWAY session; <tag> makes its ids unique); prints "ORDER <orderId>".
+//   shell <aeronDir> <ingress> <genesisId>
+//       one GATEWAY session (acks, orders) that stays open and reads commands from stdin, one per line, prices and
+//       quantities in 8 decimals fixed point:
+//         order <tag> <user> <BUY|SELL> <type> <timeInForce> <price> <quantity> <stopPrice>
+//             prints "ANSWER <tag> ACK <orderId> <ms>" or "ANSWER <tag> REJECT <reason> <ms>"
+//         tick <tag> <bookVersion> <bestBid> <bestAsk>
+//             one MarketTick of market 1 from a FORWARDER session of its own (T1_TAP_KEY), closed at once; "ANSWER <tag> SENT <ms>"
+//       every BROADCAST OrderEvent: "EVENT <orderId> <userId> <eventKind> <status> <reason> <meReason> <filledQty>
+//       <remainingQty> <holdRemaining> <lastPrice> <lastQty> <ms>". Prints "SHELL armed" first; ends at the end of stdin.
 //   names
 //       No cluster: the events naming on the raw values 200 (unnamed by EventKind, OrderStatus and
 //       CoreRejectReason: get() throws) and 255 (the uint8 null value: NULL_VAL), plus one named value. Prints one
@@ -51,6 +60,7 @@ import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.EventKind;
 import com.openexchange.core.infrastructure.generated.GateReason;
 import com.openexchange.core.infrastructure.generated.GateState;
+import com.openexchange.core.infrastructure.generated.MarketTickEncoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -75,12 +85,16 @@ import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -572,6 +586,103 @@ public final class ItCoreDriver {
         }
     }
 
+    private static void shell(final String aeronDir, final String ingress, final long genesisId) throws Exception {
+        try (Session gw = new Session(aeronDir, ingress, "T1_GATEWAY_KEY")) {
+            gw.register(0x8600, SessionClass.GATEWAY, false, 0);
+            gw.frames.clear();
+            say("SHELL armed");
+            final BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+            final Map<Long, String> tags = new HashMap<>();
+            final long base = System.currentTimeMillis() << 16;
+            long corr = base;
+            while (true) {
+                gw.poll();
+                shellFrames(gw, tags);
+                if (!in.ready()) {
+                    // the end of stdin is not "ready": the runner ends the shell with a line of its own
+                    Thread.sleep(1);
+                    continue;
+                }
+                final String line = in.readLine();
+                if (line == null || line.equals("quit")) {
+                    return;
+                }
+                final String[] a = line.trim().split(" +");
+                switch (a[0]) {
+                    case "order": {
+                        final long k = ++corr;
+                        tags.put(k, a[1]);
+                        final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(gw.out, 0, gw.header)
+                                .correlationId(k).userId(Long.parseLong(a[2])).clientOrderIdHigh(base).clientOrderIdLow(k)
+                                .requestIdHigh(base).requestIdLow(k).marketId(1).side(Side.valueOf(a[3]))
+                                .orderType(OrderType.valueOf(a[4])).timeInForce(TimeInForce.valueOf(a[5]))
+                                .price(Long.parseLong(a[6])).quantity(Long.parseLong(a[7])).budget(0)
+                                .stopPrice(Long.parseLong(a[8])).trailingDelta(0).displayQty(0).expiresAtUs(0);
+                        gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                        break;
+                    }
+                    case "tick":
+                        try (Session f = new Session(aeronDir, ingress, "T1_TAP_KEY")) {
+                            f.register(0x8700, SessionClass.FORWARDER, true, genesisId);
+                            final MarketTickEncoder e = new MarketTickEncoder().wrapAndApplyHeader(f.out, 0, f.header)
+                                    .marketId(1).bookVersion(Long.parseLong(a[2])).bestBid(Long.parseLong(a[3]))
+                                    .bestAsk(Long.parseLong(a[4])).lastTradePrice(0).lastTradeId(0).meEpoch(genesisId);
+                            f.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                        }
+                        say("ANSWER " + a[1] + " SENT " + System.currentTimeMillis());
+                        break;
+                    default:
+                        throw new IllegalArgumentException("shell: " + line);
+                }
+            }
+        }
+    }
+
+    private static void shellFrames(final Session gw, final Map<Long, String> tags) {
+        final long ms = System.currentTimeMillis();
+        final MessageHeaderDecoder h = new MessageHeaderDecoder();
+        for (final byte[] f : gw.frames) {
+            final UnsafeBuffer b = new UnsafeBuffer(f);
+            h.wrap(b, 0);
+            switch (h.templateId()) {
+                case OrderAckDecoder.TEMPLATE_ID: {
+                    final OrderAckDecoder d = new OrderAckDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("ANSWER " + tags.get(d.correlationId()) + " ACK " + d.orderId() + " " + ms);
+                    break;
+                }
+                case OrderRejectDecoder.TEMPLATE_ID: {
+                    final OrderRejectDecoder d = new OrderRejectDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("ANSWER " + tags.get(d.correlationId()) + " REJECT " + adminReasonName(d.reasonRaw()) + " " + ms);
+                    break;
+                }
+                case OrderEventDecoder.TEMPLATE_ID: {
+                    final OrderEventDecoder d = new OrderEventDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("EVENT " + d.orderId() + " " + d.userId() + " " + nameOf(() -> EventKind.get(d.eventKindRaw()), d.eventKindRaw())
+                            + " " + nameOf(() -> OrderStatus.get(d.statusRaw()), d.statusRaw()) + " " + adminReasonName(d.reasonRaw())
+                            + " " + d.meReason() + " " + d.filledQty() + " " + d.remainingQty() + " " + d.holdRemaining()
+                            + " " + d.lastPrice() + " " + d.lastQty() + " " + ms);
+                    break;
+                }
+                case OrderEventBatchDecoder.TEMPLATE_ID:
+                    for (final OrderEventBatchDecoder.EventsDecoder d : new OrderEventBatchDecoder().wrapAndApplyHeader(b, 0, h).events()) {
+                        say("EVENT " + d.orderId() + " " + d.userId() + " " + nameOf(() -> EventKind.get(d.eventKindRaw()), d.eventKindRaw())
+                                + " " + nameOf(() -> OrderStatus.get(d.statusRaw()), d.statusRaw()) + " " + adminReasonName(d.reasonRaw())
+                                + " " + d.meReason() + " " + d.filledQty() + " " + d.remainingQty() + " " + d.holdRemaining()
+                                + " " + d.lastPrice() + " " + d.lastQty() + " " + ms);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        gw.frames.clear();
+    }
+
+    private static void say(final String line) {
+        System.out.println(line);
+        System.out.flush();
+    }
+
     public static void main(final String[] args) throws Exception {
         try {
             switch (args[0]) {
@@ -602,6 +713,9 @@ public final class ItCoreDriver {
                         throw new IllegalArgumentException("place <aeronDir> <ingress> <user> <tag>");
                     }
                     place(args[1], args[2], Long.parseLong(args[3]), Long.parseLong(args[4]));
+                    break;
+                case "shell":
+                    shell(args[1], args[2], Long.decode(args[3]));
                     break;
                 case "names":
                     names();

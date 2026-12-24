@@ -61,6 +61,8 @@
 #                   CREATE is pending because no forwarder runs, are quarantined and their exits accepted. While no
 #                   forwarder runs both stay in the core's book, one cancel is pending and the other exit waits; once fwdA
 #                   is back both leave it CANCELLED, neither rests at the ME, and the oracle holds
+#   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 s: a
+#                   MARKET, an IOC and a FOK never execute late, a fired stop order and a LIMIT GTC do
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
 set -uo pipefail
 
@@ -1288,6 +1290,9 @@ gate_quarantine_exit() {
     [ $ok -eq 0 ] && result quarantine-exit ok "$detail" || result quarantine-exit fail "$detail"
 }
 
+# shellcheck source=SCRIPTDIR/late-orders.sh
+. "$HERE/late-orders.sh"
+
 gate_scenario() {
     local s=$1
     case "$s" in
@@ -1305,6 +1310,7 @@ gate_scenario() {
     quarantine-exit)
         [ -f "${IT_CORE_BRIDGE:-}" ] || { result quarantine-exit fail "NOT RUN: IT_CORE_BRIDGE (core-bridge.jar) is not set"; return 0; }
         gate_quarantine_exit ;;
+    late-orders) late_scenario ;;
     t1-names) # ItCoreDriver events prints UNKNOWN_<raw> for an unnamed enum value, no cluster
         local out rc; out=$(core_driver names 2>&1); rc=$?; out=$(tr '\n' ' ' <<< "$out")
         if [ $rc -eq 0 ] && [[ "$out" == *"NAMES PASS"* ]]; then result t1-names ok "$out"
