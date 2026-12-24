@@ -258,6 +258,29 @@ TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
     CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0)), ORDER_WIRE_LOWEST) == 0);
 }
 
+TEST_CASE("ForwarderCodecTest.aCommandLeavesNothingOfTheOneBeforeItInTheBuffer")
+{
+    const std::size_t executeBeforeUs = codec::MESSAGE_HEADER_LENGTH + 80;
+    DurableCommand limited = verbatimCommand(e2e(0));
+    limited.executeBeforeUs = 0x5152535455565758LL;
+    DurableCommand unlimited = verbatimCommand(e2e(0));
+    unlimited.executeBeforeUs = 0;
+    Bytes out(codec::DURABLE_COMMAND_FRAME_LENGTH, 0xFF);
+    const auto written = [&] {
+        std::int64_t v;
+        std::memcpy(&v, out.data() + executeBeforeUs, sizeof(v));
+        return v;
+    };
+    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), limited, ORDER_WIRE_LOWEST) == out.size());
+    CHECK(written() == 0x5152535455565758LL);
+    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), unlimited, ORDER_WIRE_LOWEST) == out.size());
+    CHECK(written() == 0);
+    // the whole frame, so every other field and any gap between two fields too
+    Bytes clean(codec::DURABLE_COMMAND_FRAME_LENGTH, 0);
+    REQUIRE(codec::encodeDurableCommand(clean.data(), clean.size(), unlimited, ORDER_WIRE_LOWEST) == clean.size());
+    CHECK(out == clean);
+}
+
 TEST_CASE("ForwarderCodecTest.template10EncodesByteEqualToJava")
 {
     CHECK(encode(504, { releaseEntry(e2e(3)) }) == JAVA_RELEASE_COMMAND_IDS_V12_1);
