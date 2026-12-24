@@ -38,6 +38,8 @@
 #                   nothing sent; the forwarder starts, and the same core_genesis on the same plan and the same members goes
 #                   on to the end: balances as funded, verify DONE, open_gate opens
 #   late-forwarder-ext-engines  the same with the engines on the external driver, as in full-external-engines
+#   late-forwarder-open  the same with a genesis that opens the gate itself (OPEN_AT_GENESIS): refused without a forwarder,
+#                   then core_genesis goes on and opens the gate; open_gate is not needed
 #
 # Engine driver modes: every topology above except the two -engines ones runs the engines on their embedded driver.
 # Both need IT_DRIVER_PROPERTIES: the driver.properties dependencies.lock pins (its sha256 is
@@ -56,7 +58,7 @@ CORE_JAR=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 ME_JAR=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 shift 3
 TOPOLOGIES=("$@")
-[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines held-open late-forwarder late-forwarder-ext-engines)
+[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines held-open late-forwarder late-forwarder-ext-engines late-forwarder-open)
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
@@ -368,8 +370,8 @@ pinned_properties() { # IT_DRIVER_PROPERTIES is the file dependencies.lock pins,
     return 1
 }
 
-late_forwarder() { # label -> result lines
-    local label=$1 k began waited funded
+late_forwarder() { # label [the gate mode] -> result lines
+    local label=$1 mode=${2:-HELD_FOR_GO_LIVE} k began waited funded
     for k in 0 1; do phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }; done
     start_bridge
     began=$SECONDS
@@ -390,6 +392,12 @@ late_forwarder() { # label -> result lines
     phase_step 6 "$TOOL" || { result "$label" fail "after the forwarder started: $WHY"; return 1; }
     g "$TOOL" verify
     if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    if [ "$mode" = OPEN_AT_GENESIS ]; then
+        g "$TOOL" status
+        if [ $RC -ne 0 ] || ! has "genesisId $GENESIS_ID, gate OPEN"; then result "$label" fail "the gate after the genesis: $(grep 'config:' <<< "$OUT")"; return 1; fi
+        result "$label" ok "core_genesis refused after $waited s without a forwarder, nothing sent; the same genesis $GENESIS_ID went on to its end and opened the gate: ${funded#ct-genesis: }"
+        return 0
+    fi
     g "$TOOL" open_gate
     if [ $RC -ne 0 ] || ! has "open_gate: global gate OPEN (ACCEPTED)"; then result "$label" fail "open_gate exit $RC: $(tail -3 <<< "$OUT")"; return 1; fi
     result "$label" ok "core_genesis refused after $waited s without a forwarder, nothing sent; the same genesis $GENESIS_ID went on to its end: ${funded#ct-genesis: }; $(grep '^open_gate: before' <<< "$OUT")"
@@ -516,6 +524,10 @@ run_topology() {
             local late; late=$(check_engine_drivers) || { result "$1" fail "the engines are not on their external drivers:$late"; return; }
         fi
         late_forwarder "$1" ;;
+    late-forwarder-open)
+        MODE=external
+        topology_up "$1" OPEN_AT_GENESIS || { result "$1" fail "topology did not come up"; return; }
+        late_forwarder "$1" OPEN_AT_GENESIS ;;
     *) result "$1" fail "unknown topology" ;;
     esac
 }
