@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "cluster_tools/adapters/sbe/BridgeCodec.h"
+#include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 
 namespace fc = cluster_tools::sbe_adapter::forwarder_codec;
@@ -157,7 +158,6 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { 14, Kind::NOT_RECEIVED, "WithdrawReject: ORIGIN reply to a Withdraw" },
         { 15, Kind::NOT_RECEIVED, "DepositAck: ORIGIN reply to a Deposit" },
         { 16, Kind::NOT_RECEIVED, "WithdrawAck: ORIGIN reply to a Withdraw" },
-        { 17, Kind::NOT_RECEIVED, "FeedPositionReport: ORIGIN reply to the bridge's QueryFeedPosition / FeedHalt" },
         { 18, Kind::NOT_RECEIVED, "BalanceSnapshotEnd: ORIGIN reply to RequestBalanceSnapshot" },
         { 19, Kind::NOT_RECEIVED, "HoldSnapshotEntry: ORIGIN reply to RequestHoldSnapshot" },
         { 20, Kind::NOT_RECEIVED, "HoldSnapshotEnd: ORIGIN reply to RequestHoldSnapshot" },
@@ -179,6 +179,7 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { fc::T_ME_DISPATCH, Kind::READ, "" },
         { fc::T_ME_DISPATCH_BATCH, Kind::READ, "" },
         { fc::T_PENDING_DISPATCH_END, Kind::READ, "" },
+        { fc::T_FEED_POSITION_REPORT, Kind::READ, "" },
         { fc::T_ADMISSION_STATE, Kind::READ, "" },
         { fc::T_ADMIN_ACK, Kind::READ_OR_IGNORED, "" },
         // known-ignored: BALANCES / SETTLEMENTS broadcasts before the RegisterSession mask, CONTROL frames not acted on

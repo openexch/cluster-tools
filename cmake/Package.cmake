@@ -104,6 +104,7 @@ if(WITH_AERON)
         FILES_MATCHING PATTERN "*.h")
     # Only the two exported codecs' headers: BridgeCodec.h and EngineConfigCodec.h belong to the binaries.
     install(FILES "${PROJECT_SOURCE_DIR}/adapters/sbe/include/cluster_tools/adapters/sbe/ForwarderCodec.h"
+        "${PROJECT_SOURCE_DIR}/adapters/sbe/include/cluster_tools/adapters/sbe/FeedPositionCodec.h"
         "${PROJECT_SOURCE_DIR}/adapters/sbe/include/cluster_tools/adapters/sbe/JournalTradeCodec.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/cluster_tools/adapters/sbe")
     install(DIRECTORY "${CT_SBE_GEN_DIR}/cluster/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/cluster_tools/sbe/cluster"

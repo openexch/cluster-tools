@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 
+#include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 
 #include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
@@ -1133,4 +1134,30 @@ TEST_CASE("ForwarderCodecTest.everyEncoderStampsTheVersionItIsGiven")
     t.lastTradeId = 0x1112131415161718LL;
     t.meEpoch = 0x2122232425262728LL;
     check(codec::encodeMarketTick(out.data(), out.size(), t, money), JAVA_MARKET_TICK_V7);
+}
+
+TEST_CASE("ForwarderCodecTest.theFeedPositionQuestionAndItsAnswer")
+{
+    Bytes out(64, 0xEE);
+    const std::size_t n = codec::encodeQueryFeedPosition(out.data(), out.size(), 0x5152535455565758LL, MONEY_WIRE_LOWEST);
+    CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_QUERY_FEED_POSITION);
+    CHECK(codec::encodeQueryFeedPosition(out.data(), n - 1, 1, MONEY_WIRE_LOWEST) == 0);
+
+    for (const Bytes &frame : { JAVA_FEED_POSITION_REPORT_V7, JAVA_FEED_POSITION_REPORT_CORE_BEHIND }) // a halted feed answers too
+    {
+        codec::FeedPositionView v;
+        REQUIRE(codec::decodeFeedPositionReport(frame.data(), frame.size(), headerOf(frame), v));
+        CHECK(v.correlationId == 0x0102030405060708LL);
+        CHECK(v.meEpoch == 0x3132333435363738LL);
+        CHECK(v.lastAppliedJournalSeq == 0x4142434445464748LL);
+        Bytes longer = frame;
+        longer.push_back(0);
+        CHECK_FALSE(codec::decodeFeedPositionReport(longer.data(), longer.size(), headerOf(longer), v));
+        CHECK_FALSE(codec::decodeFeedPositionReport(frame.data(), frame.size() - 1, headerOf(frame), v));
+        const Bytes block = rootBlockPlusOne(frame);
+        CHECK_FALSE(codec::decodeFeedPositionReport(block.data(), block.size(), headerOf(block), v));
+    }
+    codec::FeedPositionView v;
+    CHECK_FALSE(codec::decodeFeedPositionReport(JAVA_QUERY_FEED_POSITION.data(), JAVA_QUERY_FEED_POSITION.size(),
+        headerOf(JAVA_QUERY_FEED_POSITION), v));
 }

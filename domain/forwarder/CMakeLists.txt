@@ -43,6 +43,7 @@ if(BUILD_TESTING)
         tests/EpochBinderTest.cpp
         tests/AdmissionWatcherTest.cpp
         tests/StartCheckTest.cpp
+        tests/MatchProofTest.cpp
         tests/ResyncMachineTest.cpp
         tests/ResyncPropertyTest.cpp
         tests/BookLadderTest.cpp

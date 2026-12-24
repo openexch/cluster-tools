@@ -107,6 +107,12 @@ const char *ruleName(Rule rule) noexcept
         case Rule::AGENT_BOOK_STALE: return "AGENT_BOOK_STALE";
         case Rule::AGENT_TICK_BEFORE_REQUEST: return "AGENT_TICK_BEFORE_REQUEST";
         case Rule::AGENT_TICK_REJECT_HANDLED: return "AGENT_TICK_REJECT_HANDLED";
+        case Rule::MATCH_PROOF_HOLDS: return "MATCH_PROOF_HOLDS";
+        case Rule::MATCH_PROOF_COMPARES: return "MATCH_PROOF_COMPARES";
+        case Rule::MATCH_PROOF_PER_LEADER: return "MATCH_PROOF_PER_LEADER";
+        case Rule::MATCH_PROOF_CURSOR_FIRST: return "MATCH_PROOF_CURSOR_FIRST";
+        case Rule::MATCH_PROOF_NUMBERED: return "MATCH_PROOF_NUMBERED";
+        case Rule::MATCH_PROOF_STAYS_FOR_CHECK: return "MATCH_PROOF_STAYS_FOR_CHECK";
         case Rule::START_CHECK_NAMED_BY_TIME: return "START_CHECK_NAMED_BY_TIME";
         case Rule::START_CHECK_NEWER_DROPS_ANSWER: return "START_CHECK_NEWER_DROPS_ANSWER";
         case Rule::START_CHECK_MATCH_CHANGE_ASKS: return "START_CHECK_MATCH_CHANGE_ASKS";
@@ -116,6 +122,10 @@ const char *ruleName(Rule rule) noexcept
         case Rule::AGENT_LEAVE_CORE_WITHOUT_MATCH: return "AGENT_LEAVE_CORE_WITHOUT_MATCH";
         case Rule::AGENT_LEAVE_CORE_WAITS: return "AGENT_LEAVE_CORE_WAITS";
         case Rule::AGENT_LEAVE_CORE_ONE_CLOCK: return "AGENT_LEAVE_CORE_ONE_CLOCK";
+        case Rule::AGENT_UNPROVED_HOLDS_RING: return "AGENT_UNPROVED_HOLDS_RING";
+        case Rule::AGENT_UNPROVED_HOLDS_TICKS: return "AGENT_UNPROVED_HOLDS_TICKS";
+        case Rule::AGENT_UNPROVED_LEAVES_CORE: return "AGENT_UNPROVED_LEAVES_CORE";
+        case Rule::AGENT_UNPROVED_REGISTERS: return "AGENT_UNPROVED_REGISTERS";
         case Rule::RESYNC_LEFT_CLEARS_RING: return "RESYNC_LEFT_CLEARS_RING";
         case Rule::COUNT: break;
     }

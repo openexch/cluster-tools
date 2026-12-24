@@ -72,12 +72,12 @@ target_link_libraries(ct_adapter_sbe
     PRIVATE ct_sbe_codecs)
 target_compile_options(ct_adapter_sbe PRIVATE -Wall -Wextra)
 
-# The forwarder's wire (money 104/105/108/109/101/120 decode, 65/83 encode; order 9/10/11 encode, 21/29 decode).
+# The forwarder's wire (money 104/105/108/109/101/120/17 decode, 65/83/7 encode; order 9/10/11 encode, 21/29 decode).
 # The domain value types come from domain/forwarder (headers only): consumers link the domain flavour they
 # want (production or seamed), so the codec never pulls a second copy in.
 # The installed package exports it as cluster_tools::forwarder_codec (cmake/Package.cmake); there its interface links
 # the production cluster_tools::forwarder_domain, the one flavour a package carries.
-add_library(ct_forwarder_codec STATIC src/ForwarderCodec.cpp)
+add_library(ct_forwarder_codec STATIC src/ForwarderCodec.cpp src/FeedPositionCodec.cpp)
 add_library(cluster_tools::forwarder_codec ALIAS ct_forwarder_codec)
 set_target_properties(ct_forwarder_codec PROPERTIES EXPORT_NAME forwarder_codec)
 add_dependencies(ct_forwarder_codec ct_sbe_generate)

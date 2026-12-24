@@ -102,6 +102,16 @@ StitcherPropertyTest.properties|STITCH_CHAIN_CHECK|a delta after a lossy drop is
 StitcherPropertyTest.properties|TICK_BROKEN_HOLD|a BROKEN ladder's discarded state is offered at the trailing edge|S3: a tick was offered while the ladder was BROKEN
 StitcherPropertyTest.properties|TICK_TRAILING_EDGE|a change inside the window is dropped: the core waits for the next periodic snapshot|S4: the final top did not reach the core within T_cap
 StitcherPropertyTest.properties|TICK_REOFFER_ON_REGISTER|a tick lost at a core leader change stays lost (no re-offer on re-registration)|S4: the final top did not reach the core within T_cap
+# Proof that the ME is not older than the core
+MatchProofTest.anOlderMatchGetsNothingUntilNewerDisksAnswer|MATCH_PROOF_HOLDS|pending commands go to an older ME and take the lost journal numbers again|CHECK( sent == 0 )
+MatchProofTest.anOlderMatchGetsNothingUntilNewerDisksAnswer|MATCH_PROOF_COMPARES|a head below the cursor opens|CHECK( sent == 0 )
+MatchProofTest.everyMatchSessionAndLeaderIsAskedAgain|MATCH_PROOF_PER_LEADER|an ME that came back older under a new leader is sent to|CHECK_FALSE( openAfterTheChange )
+MatchProofTest.aChangeBetweenTheAnswersStartsAgainAtTheCursor|MATCH_PROOF_CURSOR_FIRST|the cursor of before the change hides what the ME lost since|CHECK_FALSE( provedWithTheOldCursor )
+MatchProofTest.aLateAnswerOfAnOlderQuestionNeverCounts|MATCH_PROOF_NUMBERED|the head of before the loss opens the ME of after it|CHECK_FALSE( lateHeadTaken )
+MatchProofTest.anOpenStartCheckKeepsTheRegistration|MATCH_PROOF_STAYS_FOR_CHECK|the forwarder leaves and the core never says that the ME is older|CHECK_FALSE( leftWithAnOpenCheck )
+MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_PER_LEADER|a proof outlives the ME it was given for|S1: sent to an ME older than the core
+MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_CURSOR_FIRST|an old cursor against a new ME|S1: sent to an ME older than the core
+MatchProofTest.randomOrdersOfEventsNeverSendToAnOlderMatch|MATCH_PROOF_NUMBERED|late answers are taken|S1: sent to an ME older than the core
 # Start check
 StartCheckTest.theSameTermWithAnotherTimeIsAnotherCheck|START_CHECK_NAMED_BY_TIME|the term alone names a check: an answer for the lost term's check passes the new one|CHECK( askedForTheNewOne )
 StartCheckTest.aNewerCheckDropsTheAnswerUnderWayAndTheUnsentReport|START_CHECK_NEWER_DROPS_ANSWER|an unsent answer is reported under the newer check's name|CHECK_FALSE( oldHeadDue )
