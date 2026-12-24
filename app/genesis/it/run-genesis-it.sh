@@ -32,9 +32,15 @@
 #   full-external-engines  the full-external rows with the engines on the external driver: every core and ME node
 #                   runs TRANSPORT_DRIVER_MODE=external on its own aeronmd (driver.properties + driver-dev.properties,
 #                   the console's launch), the tool in external mode on the host aeronmd started the same way
+#   held-open       a held genesis with both services there from the start, and open_gate straight after it: the OPEN is
+#                   repeated until the bridge has bound the ME epoch
+#   late-forwarder  a held genesis without a forwarder: core_genesis waits its whole default time (60 s) and is refused,
+#                   nothing sent; the forwarder starts, and the same core_genesis on the same plan and the same members goes
+#                   on to the end: balances as funded, verify DONE, open_gate opens
+#   late-forwarder-ext-engines  the same with the engines on the external driver, as in full-external-engines
 #
-# Engine driver modes: every topology above except full-external-engines runs the engines on their embedded driver.
-# full-external-engines needs IT_DRIVER_PROPERTIES: the driver.properties dependencies.lock pins (its sha256 is
+# Engine driver modes: every topology above except the two -engines ones runs the engines on their embedded driver.
+# Both need IT_DRIVER_PROPERTIES: the driver.properties dependencies.lock pins (its sha256 is
 # checked against driver_properties_sha256; scripts/stage-driver-properties.sh stages it from a match checkout).
 #
 # Usage: app/genesis/it/run-genesis-it.sh <cmake-build-dir> <core-cluster.jar> <match-cluster.jar> [topology ...]
@@ -50,7 +56,7 @@ CORE_JAR=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 ME_JAR=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 shift 3
 TOPOLOGIES=("$@")
-[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines)
+[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines held-open late-forwarder late-forwarder-ext-engines)
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
@@ -272,15 +278,15 @@ phase_step() { # index binary
     return 0
 }
 
-full_genesis() { # label -> result lines
-    local label=$1
+full_genesis() { # label [the gate status shows at the end] -> result lines
+    local label=$1 gate=${2:-OPEN}
     for k in 0 1 2 3 4 5 6; do
         phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }
     done
     g "$TOOL" verify
     if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
     g "$TOOL" status
-    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 5 genesisId $GENESIS_ID, gate OPEN" ||
+    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 5 genesisId $GENESIS_ID, gate $gate" ||
         ! has "activation record: present, genesis $GENESIS_ID"; then
         result "$label" fail "status after activate: $(grep -E 'state:|limits:|config:|activation' <<< "$OUT" | tr '\n' ';')"; return 1
     fi
@@ -351,6 +357,42 @@ held_genesis() { # label -> result lines
     result "$label" ok "configure_risk, fund and verify_funded under NO_MATCHING; activate, verify and open_gate only with a forwarder; $(grep '^open_gate: before' <<< "$OUT")"
 }
 
+pinned_properties() { # IT_DRIVER_PROPERTIES is the file dependencies.lock pins, else the reason in WHY
+    local want have
+    want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["driver_properties_sha256"])' "$HERE/../../../dependencies.lock")
+    have=$(sha256sum "${IT_DRIVER_PROPERTIES:-/nonexistent}" 2>/dev/null | cut -c1-64)
+    [ -n "$have" ] && [ "$have" = "$want" ] && return 0
+    WHY="IT_DRIVER_PROPERTIES must be the pinned driver.properties (sha256 $want), got '${have:-no file}'"
+    return 1
+}
+
+late_forwarder() { # label -> result lines
+    local label=$1 k began waited funded
+    for k in 0 1; do phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }; done
+    start_bridge
+    began=$SECONDS
+    g "$TOOL" core_genesis
+    waited=$((SECONDS - began))
+    if [ $RC -ne 3 ] || [ "$waited" -lt 60 ] || ! has "core_genesis refused: no FORWARDER registered with the core within 60000 ms"; then
+        result "$label" fail "core_genesis without a forwarder: exit $RC after $waited s: $(tail -2 <<< "$OUT")"; return 1
+    fi
+    g "$TOOL" status
+    if [ $RC -ne 0 ] || ! has "last complete phase: arm_money_journal" || ! grep -qE '^  core_genesis +NOT_STARTED' <<< "$OUT"; then
+        result "$label" fail "status after the refusal: $(grep -E 'core_genesis|last complete|state:' <<< "$OUT" | tr '\n' ';')"; return 1
+    fi
+    start_forwarder
+    for k in 2 3 4 5; do phase_step "$k" "$TOOL" || { result "$label" fail "after the forwarder started: $WHY"; return 1; }; done
+    g "$TOOL" verify_funded
+    funded=$(grep 'balance line(s) equal the funding table' <<< "$OUT")
+    if [ $RC -ne 0 ] || [ -z "$funded" ]; then result "$label" fail "balances: exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    phase_step 6 "$TOOL" || { result "$label" fail "after the forwarder started: $WHY"; return 1; }
+    g "$TOOL" verify
+    if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
+    g "$TOOL" open_gate
+    if [ $RC -ne 0 ] || ! has "open_gate: global gate OPEN (ACCEPTED)"; then result "$label" fail "open_gate exit $RC: $(tail -3 <<< "$OUT")"; return 1; fi
+    result "$label" ok "core_genesis refused after $waited s without a forwarder, nothing sent; the same genesis $GENESIS_ID went on to its end: ${funded#ct-genesis: }; $(grep '^open_gate: before' <<< "$OUT")"
+}
+
 run_topology() {
     case "$1" in
     full-external|full-external-engines)
@@ -358,10 +400,7 @@ run_topology() {
         local sfx=""
         if [ "$1" = full-external-engines ]; then
             sfx="-ext-engines"
-            local want have
-            want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["driver_properties_sha256"])' "$HERE/../../../dependencies.lock")
-            have=$(sha256sum "${IT_DRIVER_PROPERTIES:-/nonexistent}" 2>/dev/null | cut -c1-64)
-            [ -n "$have" ] && [ "$have" = "$want" ] || { result "$1" fail "IT_DRIVER_PROPERTIES must be the pinned driver.properties (sha256 $want), got '${have:-no file}'"; return; }
+            pinned_properties || { result "$1" fail "$WHY"; return; }
             ENGINE_DRIVER=external
         fi
         topology_up "$1" || { ENGINE_DRIVER=embedded; result "$1" fail "topology did not come up"; return; }
@@ -447,6 +486,14 @@ run_topology() {
         MODE=external
         topology_up full-held HELD_FOR_GO_LIVE || { result full-held fail "topology did not come up"; return; }
         held_genesis full-held ;;
+    held-open)
+        MODE=external
+        topology_up held-open HELD_FOR_GO_LIVE || { result held-open fail "topology did not come up"; return; }
+        full_genesis held-open "SUSPENDED reasons 0x20" || return
+        g "$TOOL" open_gate
+        if [ $RC -eq 0 ] && has "open_gate: global gate OPEN (ACCEPTED)"; then
+            result held-open-gate ok "$(grep -E 'the bridge has bound|^open_gate: before' <<< "$OUT" | tr '\n' ';')"
+        else result held-open-gate fail "exit $RC: $(tail -3 <<< "$OUT")"; fi ;;
     full-embedded)
         MODE=embedded
         topology_up full-embedded || { result full-embedded fail "topology did not come up"; return; }
@@ -455,6 +502,18 @@ run_topology() {
         if [ $RC -eq 0 ] && has "state: EMPTY (next: me_genesis)"; then result empty-status-embedded ok "EMPTY over an old record";
         else result empty-status-embedded fail "exit $RC: $(tail -3 <<< "$OUT")"; fi
         full_genesis full-embedded ;;
+    late-forwarder|late-forwarder-ext-engines)
+        MODE=external
+        if [ "$1" = late-forwarder-ext-engines ]; then
+            pinned_properties || { result "$1" fail "$WHY"; return; }
+            ENGINE_DRIVER=external
+        fi
+        topology_up "$1" HELD_FOR_GO_LIVE || { ENGINE_DRIVER=embedded; result "$1" fail "topology did not come up"; return; }
+        if [ "$ENGINE_DRIVER" = external ]; then
+            ENGINE_DRIVER=embedded
+            local late; late=$(check_engine_drivers) || { result "$1" fail "the engines are not on their external drivers:$late"; return; }
+        fi
+        late_forwarder "$1" ;;
     *) result "$1" fail "unknown topology" ;;
     esac
 }
