@@ -128,7 +128,8 @@ enum class Rule : unsigned
     AGENT_START_CHECK_CORE_TERM,       // RED shape: a check read in an ended core term is still asked for
     // No match session (ForwarderAgent.h, ResyncMachine.cpp)
     AGENT_LEAVE_CORE_WITHOUT_MATCH,    // RED shape: the core registration outlives the match session
-    AGENT_LEAVE_CORE_WAITS,            // RED shape: the core session ends with the match session, without the 3 s
+    AGENT_LEAVE_CORE_WAITS,            // RED shape: the core session ends with the match session, without the wait
+    AGENT_LEAVE_CORE_ONE_CLOCK,        // RED shape: the wait starts only when the client has given the session up
     RESYNC_LEFT_CLEARS_RING,           // RED shape: commands of before the absence are sent after it
     COUNT
 };

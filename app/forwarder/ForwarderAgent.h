@@ -109,8 +109,10 @@ public:
     static constexpr int DRAIN_OFFERS_PER_CYCLE = 64;
     static constexpr std::int64_t ME_EGRESS_READY_AGE_NS = 5'000'000'000LL;
     // Without a usable command session at the ME for this long the core session ends: the core takes a registered
-    // forwarder as proof that orders reach the ME. Above an ME leader change (about 2.5 s).
-    static constexpr std::int64_t LEAVE_CORE_NS = 3'000'000'000LL;
+    // forwarder as proof that orders reach the ME. One clock, from the last live ME leader: the client's wait for a new
+    // leader is inside it, so it must be above that wait (and so above an ME leader change, 2.1 to 2.7 s).
+    static constexpr std::int64_t LEAVE_CORE_NS = 6'000'000'000LL;
+    static_assert(LEAVE_CORE_NS > client::RELAY_NEW_LEADER_TIMEOUT_NS);
     static constexpr std::uint32_t CHANNELS = client::core_channel::DISPATCH | client::core_channel::CONTROL;
 
     using Registrar = client::CoreSessionRegistrar<CoreClient>;
@@ -553,12 +555,14 @@ private:
 
     // ------------------------------------------------------------------ 4.1 core link
 
-    // Counted from the moment the command session at the ME (open, its epoch verified) is seen gone; what arrives on it
-    // says nothing, a quiet session is a usable one. Before the first registration there is nothing to end.
+    // Counted from the moment the command session at the ME (open, its epoch verified) has no live leader: the client
+    // waits for a new one, or the session was closed. What arrives on it says nothing, a quiet session is a usable one.
+    // Before the first registration there is nothing to end.
     void superviseMatchAbsence()
     {
         namespace seams = domain::forwarder::test_seams;
-        if ((MeLink::BOUND == m_meLink && m_me.isConnected()) || !m_registrar)
+        const bool live = m_me.isConnected() || seams::disabled(seams::Rule::AGENT_LEAVE_CORE_ONE_CLOCK);
+        if ((MeLink::BOUND == m_meLink && live) || !m_registrar)
         {
             if (m_leftCore)
             {

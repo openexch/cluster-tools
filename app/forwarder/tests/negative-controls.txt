@@ -41,6 +41,7 @@ ForwarderAgentTest.oldTermBookFrameAfterMeNewLeaderIsDropped|AGENT_ME_STALE_TERM
 ForwarderAgentTest.coreRejectOfATickReRegisters|AGENT_TICK_REJECT_HANDLED|a core reject naming 60 is an unknown core template: the lost registration is never repaired|CHECK( registerOffers == 2 )
 ForwarderAgentTest.startCheckAsksTheNewMeLeaderAndDropsTheOldOnesAnswer|AGENT_JOURNAL_HEAD_STALE_TERM|a JournalHead of an ended ME term is reported to the core|CHECK( reportsAfterTheOldAnswer == 0 )
 ForwarderAgentTest.startCheckOfAnEndedCoreTermIsNotAskedAgain|AGENT_START_CHECK_CORE_TERM|a check read in an ended core term is asked for until the next 120|CHECK( asksAfterTheTermEnded == 0 )
-ForwarderAgentTest.noMatchSessionForThreeSecondsEndsTheCoreSession|AGENT_LEAVE_CORE_WITHOUT_MATCH|the forwarder stays registered while the ME is gone: the core goes on taking orders nobody matches|CHECK( closesAfterThreeSeconds == 1 )
+ForwarderAgentTest.noMatchSessionForSixSecondsEndsTheCoreSession|AGENT_LEAVE_CORE_WITHOUT_MATCH|the forwarder stays registered while the ME is gone: the core goes on taking orders nobody matches|CHECK( closesAfterSixSeconds == 1 )
 ForwarderAgentTest.aMatchLeaderChangeKeepsTheCoreSession|AGENT_LEAVE_CORE_WAITS|every ME leader change ends the core session|CHECK( coreCloses(r) == 0 )
+ForwarderAgentTest.noMatchSessionForSixSecondsEndsTheCoreSession|AGENT_LEAVE_CORE_ONE_CLOCK|the 6 s start after the 5 s the client waits for a new leader: 11 s in all|CHECK( closesAfterSixSeconds == 1 )
 ForwarderAgentTest.pendingDispatchesAfterTheReturnComeFromTheCoreOnly|RESYNC_LEFT_CLEARS_RING|commands of before the absence reach the ME before the core says they are still pending|CHECK( beforeTheCoreAnswered == std::vector<std::int64_t>

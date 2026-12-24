@@ -140,6 +140,7 @@ client::ClientSettings coreClientSettings(const ForwarderConfig &config)
     s.ingressChannel = config.ingressChannel;
     s.responseChannel = config.coreResponseChannel;
     s.credentials = config.coreCredentials.encode();
+    s.newLeaderTimeoutNs = client::RELAY_NEW_LEADER_TIMEOUT_NS;
     s.clientName = "ct-forwarder-core identity=" + std::to_string(forwarderIdentity(config));
     return s;
 }
@@ -151,6 +152,7 @@ client::ClientSettings meClientSettings(const ForwarderConfig &config)
     s.ingressChannel = config.ingressChannel;
     s.responseChannel = config.meResponseChannel;
     s.credentials = config.meCredentials.encode();
+    s.newLeaderTimeoutNs = client::RELAY_NEW_LEADER_TIMEOUT_NS;
     s.clientName = "ct-forwarder-me identity=" + std::to_string(forwarderIdentity(config));
     return s;
 }

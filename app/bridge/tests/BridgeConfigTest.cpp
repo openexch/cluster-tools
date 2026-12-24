@@ -438,6 +438,7 @@ TEST_CASE("BridgeConfigTest.channelsAreTheJavaBridgeLiterals")
     CHECK(s.ingressChannel == "aeron:udp?term-length=4m|mtu=8192");
     CHECK(s.responseChannel == "aeron:udp?endpoint=10.0.0.9:0|term-length=4m");
     CHECK(s.keepAliveIntervalNs == 1'000'000'000LL);
+    CHECK(s.newLeaderTimeoutNs == 5'000'000'000LL); // above a leader change (2.1 to 2.7 s)
     CHECK(s.messageTimeoutNs == 5'000'000'000LL);
     CHECK(s.maxConnectAttempts == 10);
     CHECK(s.clientName == "ct-bridge");

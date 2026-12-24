@@ -115,6 +115,7 @@ const char *ruleName(Rule rule) noexcept
         case Rule::AGENT_START_CHECK_CORE_TERM: return "AGENT_START_CHECK_CORE_TERM";
         case Rule::AGENT_LEAVE_CORE_WITHOUT_MATCH: return "AGENT_LEAVE_CORE_WITHOUT_MATCH";
         case Rule::AGENT_LEAVE_CORE_WAITS: return "AGENT_LEAVE_CORE_WAITS";
+        case Rule::AGENT_LEAVE_CORE_ONE_CLOCK: return "AGENT_LEAVE_CORE_ONE_CLOCK";
         case Rule::RESYNC_LEFT_CLEARS_RING: return "RESYNC_LEFT_CLEARS_RING";
         case Rule::COUNT: break;
     }

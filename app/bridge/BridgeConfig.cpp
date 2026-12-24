@@ -227,6 +227,7 @@ client::ClientSettings coreClientSettings(const BridgeConfig &config)
     s.clientName = "ct-bridge";
     s.keepAliveIntervalNs = KEEPALIVE_INTERVAL_NS;
     s.messageTimeoutNs = MESSAGE_TIMEOUT_NS;
+    s.newLeaderTimeoutNs = client::RELAY_NEW_LEADER_TIMEOUT_NS;
     s.maxConnectAttempts = MAX_CONNECT_ATTEMPTS;
     return s;
 }

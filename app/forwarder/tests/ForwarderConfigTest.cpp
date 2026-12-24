@@ -102,6 +102,8 @@ TEST_CASE("ForwarderConfigTest.validEnvironmentParses")
     CHECK(r.config.meCredentials.keyId == 7);
     CHECK(coreClientSettings(r.config).ingressChannel == "aeron:udp?term-length=4m|mtu=8192");
     CHECK(meClientSettings(r.config).credentials.size() == 38);
+    CHECK(coreClientSettings(r.config).newLeaderTimeoutNs == 5'000'000'000LL); // above a leader change (2.1 to 2.7 s)
+    CHECK(meClientSettings(r.config).newLeaderTimeoutNs == 5'000'000'000LL);
 }
 
 TEST_CASE("ForwarderConfigTest.eachVariableMissingRefusesToStart")
