@@ -240,6 +240,8 @@ int main(int argc, char **argv)
         options.prefixCheck = !gn::seams::disabled(gn::seams::Rule::PREFIX_CHECK);
         options.limitsStep = !gn::seams::disabled(gn::seams::Rule::LIMITS_STEP);
         options.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
+        options.servicesCheck = !gn::seams::disabled(gn::seams::Rule::SERVICES_CHECK);
+        options.services = [&s] { return gn::readServices(s.coreNodeEndpoints, s.nodeEndpointTimeoutMs); };
         options.memberBuilds = [&s] {
             std::vector<gn::MemberBuild> all = gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
             std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, true);

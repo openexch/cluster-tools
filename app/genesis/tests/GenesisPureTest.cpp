@@ -1160,3 +1160,32 @@ TEST_CASE("catalog: hash of the recorded ME ladders uses the canonical engine-co
     CHECK(gn::effectiveConfigHash(sample + sample).empty());
     CHECK(gn::effectiveConfigHash(key + " 1e6\n").empty());
 }
+
+TEST_CASE("services: core_sessions is read by class; a member without the class says nothing")
+{
+    const std::string page = "# TYPE core_sessions gauge\ncore_sessions{class=\"BRIDGE\"} 2\ncore_sessions{class=\"FORWARDER\"} 0\n";
+    CHECK(2.0 == gn::coreSessions(page, "BRIDGE").value());
+    CHECK(0.0 == gn::coreSessions(page, "FORWARDER").value());
+    CHECK_FALSE(gn::coreSessions(page, "PROJECTOR").has_value());
+    CHECK_FALSE(gn::coreSessions("core_sessions{class=\"BRIDGE\"} x\n", "BRIDGE").has_value());
+    CHECK(gn::missingServices({ true, true, "" }).empty());
+    CHECK("BRIDGE" == gn::missingServices({ true, false, "" }));
+    CHECK("FORWARDER" == gn::missingServices({ false, true, "" }));
+    CHECK("FORWARDER and BRIDGE" == gn::missingServices({ true, true, "core member 1: cannot read /metrics: 503" }));
+}
+
+TEST_CASE("services: the gate rules with NO_MATCHING")
+{
+    gn::CoreObserved c;
+    c.gateState = gn::GATE_SUSPENDED;
+    c.gateReasons = 0x2020;
+    CHECK(gn::heldGate(c));
+    CHECK_FALSE(gn::openedGate(c));
+    CHECK("SUSPENDED (reasons 0x2020: GENESIS, NO_MATCHING)" == gn::gateNamed(c));
+    c.gateReasons = 0x2000;
+    CHECK_FALSE(gn::heldGate(c));
+    CHECK(gn::openedGate(c));
+    c.gateReasons = 0x2004; // a bridge halt beside it does not lift by itself
+    CHECK_FALSE(gn::heldGate(c));
+    CHECK_FALSE(gn::openedGate(c));
+}

@@ -2,6 +2,7 @@
 #define CLUSTER_TOOLS_APP_GENESIS_MEMBER_HEALTH_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,12 @@ HttpReply httpGet(const std::string &hostPort, const std::string &path, std::int
 // 200 with a build token carries a problem.
 std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std::string &endpoints,
     std::int64_t timeoutMs, bool readMeConfig = false);
+
+// Whether a forwarder and a bridge are registered with the core: core_sessions on the /metrics of every core member. A
+// class counts once every member shows a session of it, so a member that still applies the log is waited for.
+Services readServices(const std::string &coreEndpoints, std::int64_t timeoutMs);
+// The sessions of one class on a /metrics body; nothing when the member does not report the class.
+std::optional<double> coreSessions(const std::string &metrics, const std::string &sessionClass);
 
 // EngineConfigState.canonicalHash: compare unsigned decimal text directly, never through a floating point metric.
 std::string engineConfigHash(const domain::EngineConfig &normalized);

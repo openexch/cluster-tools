@@ -10,6 +10,7 @@
 #include <chrono>
 #include <sstream>
 #include <string_view>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 
@@ -311,6 +312,56 @@ std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std:
         out.push_back(m);
     }
     return out;
+}
+
+std::optional<double> coreSessions(const std::string &metrics, const std::string &sessionClass)
+{
+    const std::string prefix = "core_sessions{class=\"" + sessionClass + "\"} ";
+    std::istringstream input(metrics);
+    std::string line;
+    while (std::getline(input, line))
+    {
+        if (!line.starts_with(prefix)) continue;
+        const char *from = line.c_str() + prefix.size();
+        char *end = nullptr;
+        const double value = std::strtod(from, &end);
+        if (end == from) return {};
+        return value;
+    }
+    return {};
+}
+
+Services readServices(const std::string &coreEndpoints, std::int64_t timeoutMs)
+{
+    Services s;
+    const client::ParsedEndpoints parsed = client::parseIngressEndpoints(coreEndpoints);
+    if (!parsed.ok() || parsed.members.empty())
+    {
+        s.problem = "the core node endpoint list does not parse: " + parsed.error;
+        return s;
+    }
+    s.forwarder = s.bridge = true;
+    for (const client::IngressMember &member : parsed.members)
+    {
+        const std::string who = "core member " + std::to_string(member.id);
+        const HttpReply reply = httpGet(member.endpoint, "/metrics", timeoutMs);
+        if (!reply.error.empty() || 200 != reply.status)
+        {
+            s.problem = who + ": cannot read /metrics: " +
+                (reply.error.empty() ? std::to_string(reply.status) : reply.error);
+            return s;
+        }
+        const auto forwarders = coreSessions(reply.body, "FORWARDER");
+        const auto bridges = coreSessions(reply.body, "BRIDGE");
+        if (!forwarders || !bridges)
+        {
+            s.problem = who + ": /metrics has no core_sessions of FORWARDER and BRIDGE";
+            return s;
+        }
+        s.forwarder = s.forwarder && *forwarders > 0;
+        s.bridge = s.bridge && *bridges > 0;
+    }
+    return s;
 }
 
 std::string engineConfigHash(const domain::EngineConfig &config)

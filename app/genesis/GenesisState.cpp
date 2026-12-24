@@ -88,7 +88,14 @@ std::string gateText(const CoreObserved &c)
 
 std::string gateReasonNames(std::uint32_t reasons)
 {
-    return domain::core_names::gateReasons(reasons);
+    // the pinned money schema may not know NO_MATCHING yet
+    std::string names = domain::core_names::gateReasons(reasons);
+    const std::string unknown = domain::core_names::unknownCode(13);
+    if (const std::size_t at = names.find(unknown); std::string::npos != at)
+    {
+        names.replace(at, unknown.size(), "NO_MATCHING");
+    }
+    return names;
 }
 
 std::string gateNamed(const CoreObserved &c)
@@ -132,12 +139,29 @@ std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
 
 bool heldGate(const CoreObserved &c)
 {
-    return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == c.gateReasons;
+    return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == (c.gateReasons & ~GATE_REASON_NO_MATCHING_BIT);
+}
+
+bool noMatching(const CoreObserved &c)
+{
+    return 0 != (c.gateReasons & GATE_REASON_NO_MATCHING_BIT);
+}
+
+bool openedGate(const CoreObserved &c)
+{
+    return GATE_OPEN == c.gateState || (GATE_SUSPENDED == c.gateState && GATE_REASON_NO_MATCHING_BIT == c.gateReasons);
+}
+
+std::string missingServices(const Services &s)
+{
+    if (s.both()) return {};
+    if (!s.problem.empty() || (!s.forwarder && !s.bridge)) return "FORWARDER and BRIDGE";
+    return s.forwarder ? "BRIDGE" : "FORWARDER";
 }
 
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &c)
 {
-    if (GATE_OPEN == c.gateState)
+    if (openedGate(c))
     {
         return {};
     }
@@ -285,7 +309,7 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
     }
     // A held catalog may open only after its activation was recorded.
     const bool awaitingActivation = GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
-    if (activated || (!awaitingActivation && GATE_OPEN == c.gateState))
+    if (activated || (!awaitingActivation && openedGate(c)))
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
@@ -312,7 +336,7 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
 {
     const CoreObserved &c = o.core;
     // A held catalog must still have exactly the planned risk rows and limits when it goes live.
-    const bool allowNewer = activated && GATE_OPEN == c.gateState;
+    const bool allowNewer = activated && openedGate(c);
     PhaseLine l{ Phase::CONFIGURE_RISK, PhaseStatus::NOT_STARTED, "" };
     std::size_t touched = 0;
     std::size_t matching = 0;

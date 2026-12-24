@@ -17,6 +17,7 @@ const char *ruleName(Rule rule) noexcept
         case Rule::PREFIX_CHECK: return "PREFIX_CHECK";
         case Rule::LIMITS_STEP: return "LIMITS_STEP";
         case Rule::BUILD_CHECK: return "BUILD_CHECK";
+        case Rule::SERVICES_CHECK: return "SERVICES_CHECK";
         case Rule::COUNT: break;
     }
     return "?";

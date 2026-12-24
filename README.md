@@ -419,7 +419,7 @@ has one epoch and one cursor, so the plan cannot split markets between MEs.
 |---|---|---|
 | `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 14 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1 at behaviour 5 (ADOPTed directly on the virgin ledger, wire ceiling 14), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 5, the input's `genesisId`, gate OPEN (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED with exactly the GENESIS reason, or OPEN) |
+| `core_genesis` | `CoreConfig` 1 at behaviour 5 (ADOPTed directly on the virgin ledger, wire ceiling 14), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 5, the input's `genesisId`, gate OPEN with a forwarder and a bridge registered (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED for GENESIS) |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (the input's `limits` block: required, every key) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN (or held) |
@@ -432,8 +432,8 @@ The input's required `"gate"` key says who opens the core's global order-entry g
 `core_genesis` opens it, and the pair trades once the gateway set runs. `"HELD_FOR_GO_LIVE"`: nothing in the
 genesis opens it (orders are refused, deposits, withdrawals and queries flow), and `open_gate` sends the one ADMIN
 OPEN later, at a go-live. `open_gate` runs only on a complete genesis of a held input (else exit 3, nothing sent);
-it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS
-holds it (exit 3); after the OPEN it reads the gate back and prints both readings
+it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS and
+NO_MATCHING holds it (exit 3); after the OPEN it reads the gate back and prints both readings
 (`open_gate: before <gate>, after <gate>`); a refused OPEN, an OPEN not answered, or an answer without the gate
 reading OPEN is exit 1 (a refusal keeps the core's reason, an AdminAck or an OrderReject), and a rerun reads the
 gate first, so it never opens twice. A refusal for another reason names the reason bits (`SUSPENDED (reasons
@@ -443,9 +443,21 @@ read as `OPEN_AT_GENESIS`). A held `core_genesis` judged with an `OPEN_AT_GENESI
 one killed between its CoreConfig and its OPEN: no verb continues from it, so a recomposed input never opens a held
 gate.
 
-The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector and the bridges,
-`core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
-gateway set.
+The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector, the bridges and the
+forwarders, `core_genesis`, `configure_risk`, `fund`, `verify_funded`, `activate`, then the gateway set.
+
+The core opens its order entry only with a forwarder and a bridge registered. From 5 s after `core_genesis` on, a
+missing one closes the gate with NO_MATCHING (reason bit 0x2000) and an ADMIN OPEN is refused with reason 50; once both
+are registered the core lifts that reason by itself. So `core_genesis` (before it sends anything), `activate` and
+`open_gate` wait until every core member's `/metrics` shows a FORWARDER and a BRIDGE session (`core_sessions`), and name
+what is missing: `ct-genesis: <verb>: waiting for FORWARDER to register with the core (up to 60000 ms)`. The limit is
+`GENESIS_SERVICES_TIMEOUT_MS`; when it ends before anything was sent the exit is 3
+(`ct-genesis: <verb> refused: no FORWARDER registered with the core within 60000 ms ...`) and the same verb can be run
+again, no wipe. The tool holds no cluster session while it waits, so a bridge or a forwarder on the same media driver
+can connect. An OPEN refused with reason 50 is sent once more, after the core lifted the reason; when that does not
+happen the exit is 1. `verify` does not wait: with one missing it is exit 1, NOT DONE. NO_MATCHING beside GENESIS is still
+a held gate, and NO_MATCHING alone is a gate that was opened: both services can stop between two phases and the genesis
+goes on from the next one.
 
 Every online verb first reads the replicated state (never a log position): the ME epoch, the core's feed report,
 config report and balance, hold and order snapshots. `me_genesis` runs only on an empty pair, else
@@ -471,7 +483,7 @@ of the ingress lists), `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIA
 `GENESIS_CORE_TOOL_CREDENTIAL` (only for deposits during `fund`), `GENESIS_ME_ADMIN_CREDENTIAL`, `GENESIS_ACTIVATION_RECORD` (all
 required); waits with defaults: `GENESIS_CONNECT_TIMEOUT_MS` 60000, `GENESIS_REPLY_TIMEOUT_MS` 30000,
 `GENESIS_ME_EPOCH_TIMEOUT_MS` 30000, `GENESIS_JOURNAL_ARM_TIMEOUT_MS` 30000, `GENESIS_GATE_OPEN_RETRIES` 600,
-`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
+`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_SERVICES_TIMEOUT_MS` 60000, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
 10000, `GENESIS_INGRESS_CHANNEL` `aeron:udp`. Any other `GENESIS_` variable is refused (78), naming it. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
 was sent, 64 usage, 78 configuration or input, 70 a fatal Aeron error.
 

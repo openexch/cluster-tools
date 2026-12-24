@@ -160,6 +160,7 @@ const std::vector<std::string> &genesisSettingKeys()
         "GENESIS_ME_EPOCH_TIMEOUT_MS",
         "GENESIS_GATE_OPEN_RETRIES",
         "GENESIS_GATE_OPEN_RETRY_INTERVAL_MS",
+        "GENESIS_SERVICES_TIMEOUT_MS",
         "GENESIS_JOURNAL_ARM_TIMEOUT_MS",
     };
     return keys;
@@ -302,6 +303,7 @@ SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, c
     t.gateOpenRetries = integer(getenv, "GENESIS_GATE_OPEN_RETRIES", DEFAULT_GATE_OPEN_RETRIES, 1, 1'000'000, e);
     t.gateOpenRetryIntervalMs = integer(getenv, "GENESIS_GATE_OPEN_RETRY_INTERVAL_MS",
         DEFAULT_GATE_OPEN_RETRY_INTERVAL_MS, 0, 60'000, e);
+    t.servicesMs = integer(getenv, "GENESIS_SERVICES_TIMEOUT_MS", DEFAULT_SERVICES_TIMEOUT_MS, 100, HOUR_MS, e);
     t.journalArmMs = integer(getenv, "GENESIS_JOURNAL_ARM_TIMEOUT_MS", DEFAULT_JOURNAL_ARM_TIMEOUT_MS, 100, HOUR_MS, e);
 
     if (e.empty())

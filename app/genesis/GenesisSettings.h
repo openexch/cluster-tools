@@ -38,6 +38,8 @@
 //   GENESIS_GATE_OPEN_RETRIES          default 600 (the fixture's bound): ADMIN OPEN tries until the bridge bind is in
 //                                      the log
 //   GENESIS_GATE_OPEN_RETRY_INTERVAL_MS default 100: the pause between two OPEN tries
+//   GENESIS_SERVICES_TIMEOUT_MS        default 60000: core_genesis, activate and open_gate wait this long until a forwarder
+//                                      and a bridge are registered with the core
 //   GENESIS_JOURNAL_ARM_TIMEOUT_MS     default 30000: SetMoneyJournal has no reply; the feed report must say armed
 
 namespace cluster_tools { namespace app { namespace genesis {
@@ -58,6 +60,7 @@ inline constexpr std::int64_t DEFAULT_REPLY_TIMEOUT_MS = 30'000;
 inline constexpr std::int64_t DEFAULT_ME_EPOCH_TIMEOUT_MS = 30'000;
 inline constexpr std::int64_t DEFAULT_GATE_OPEN_RETRIES = 600;
 inline constexpr std::int64_t DEFAULT_GATE_OPEN_RETRY_INTERVAL_MS = 100;
+inline constexpr std::int64_t DEFAULT_SERVICES_TIMEOUT_MS = 60'000;
 inline constexpr std::int64_t DEFAULT_JOURNAL_ARM_TIMEOUT_MS = 30'000;
 inline constexpr std::int64_t DEFAULT_NODE_ENDPOINT_TIMEOUT_MS = 5'000;
 inline constexpr const char *DEFAULT_INGRESS_CHANNEL = "aeron:udp";
@@ -70,6 +73,7 @@ struct Timeouts
     std::int64_t meEpochMs = DEFAULT_ME_EPOCH_TIMEOUT_MS;
     std::int64_t gateOpenRetries = DEFAULT_GATE_OPEN_RETRIES;
     std::int64_t gateOpenRetryIntervalMs = DEFAULT_GATE_OPEN_RETRY_INTERVAL_MS;
+    std::int64_t servicesMs = DEFAULT_SERVICES_TIMEOUT_MS;
     std::int64_t journalArmMs = DEFAULT_JOURNAL_ARM_TIMEOUT_MS;
 };
 

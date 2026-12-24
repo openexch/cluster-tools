@@ -66,6 +66,10 @@ std::optional<Phase> phaseByName(const std::string &name);
 inline constexpr std::uint8_t GATE_OPEN = 0;
 inline constexpr std::uint8_t GATE_SUSPENDED = 1;
 inline constexpr std::uint32_t GATE_REASON_GENESIS_BIT = 1u << 5;
+// The core has no forwarder or no bridge registered, 5 s after the genesis or after it lost one. It clears this reason
+// by itself once both are registered; an ADMIN OPEN meanwhile is refused with the reject reason below.
+inline constexpr std::uint32_t GATE_REASON_NO_MATCHING_BIT = 1u << 13;
+inline constexpr std::uint8_t REJECT_NO_MATCHING = 50;
 
 struct MarketReport
 {
@@ -198,6 +202,19 @@ struct MemberBuild
     std::string meConfigHash{};   // unsigned decimal from the ME's /metrics for a catalog plan
 };
 
+// The two services without which the core keeps its order entry closed (NO_MATCHING), as every core member's session
+// table shows them.
+struct Services
+{
+    bool forwarder = false;
+    bool bridge = false;
+    std::string problem; // a member that could not be read: neither service counts as registered
+    bool both() const { return forwarder && bridge && problem.empty(); }
+};
+
+// What is missing: "FORWARDER", "BRIDGE", "FORWARDER and BRIDGE"; empty when both are registered.
+std::string missingServices(const Services &services);
+
 // The value of the build= token of a node endpoint body; empty when the body has none.
 std::string buildToken(const std::string &body);
 
@@ -209,9 +226,15 @@ std::string buildRefusal(const std::vector<MemberBuild> &members);
 std::string gateText(const CoreObserved &core);
 // The same with the reasons by name, for a refusal: "SUSPENDED (reasons 0x24: BRIDGE_HALT, GENESIS)".
 std::string gateNamed(const CoreObserved &core);
-// The gate a HELD_FOR_GO_LIVE genesis leaves: SUSPENDED with exactly the GENESIS reason (0x20), nothing else.
+// The gate a HELD_FOR_GO_LIVE genesis leaves: SUSPENDED with the GENESIS reason (0x20). NO_MATCHING beside it is no other
+// state: it comes and goes with the forwarder and the bridge.
 bool heldGate(const CoreObserved &core);
-// The gate rule of the plan's mode once core_genesis is done: OPEN; with HELD_FOR_GO_LIVE also held. Empty = holds,
+// The core closed the gate, or keeps it closed, because a forwarder or a bridge is missing.
+bool noMatching(const CoreObserved &core);
+// The gate was opened: OPEN, or closed by the core for NO_MATCHING alone (it opens again without a command).
+bool openedGate(const CoreObserved &core);
+// The gate rule of the plan's mode once core_genesis is done: opened (openedGate); with HELD_FOR_GO_LIVE also held. A
+// verb that needs both services asks noMatching beside it. Empty = holds,
 // otherwise the reason.
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
 

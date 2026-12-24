@@ -42,8 +42,9 @@ bool adminOk(std::uint8_t result, bool adoptedOk)
 
 std::string ackText(const CoreFrame &ack)
 {
+    // the pinned money schema may not know NO_MATCHING yet
     return wire::adminResultName(ack.result) + " reason " + str(ack.reason) + " " +
-        wire::coreReasonName(ack.reason);
+        (REJECT_NO_MATCHING == ack.reason ? std::string("NO_MATCHING") : wire::coreReasonName(ack.reason));
 }
 
 void noteMalformed(const CoreFrame &f, std::string &malformed)
@@ -506,7 +507,7 @@ bool GenesisRunner::readState(Observed &o, std::string &error)
     // CoreLimitsSet follows all the risk rows. Once this genesis is activated and open, later risk changes are allowed;
     // a record left by an earlier genesis activates nothing.
     const bool activated = o.activation.present && o.activation.genesisId == m_plan.genesisId;
-    if (o.core.limitsVersion != 0 && !(activated && GATE_OPEN == o.core.gateState))
+    if (o.core.limitsVersion != 0 && !(activated && openedGate(o.core)))
     {
         return readCatalogRisk(o.core, error);
     }
@@ -606,6 +607,108 @@ int GenesisRunner::runPhase(Phase phase)
     return rc;
 }
 
+bool GenesisRunner::readGate(CoreObserved &core, std::string &error)
+{
+    CoreFrame end;
+    const std::int64_t corr = nextCorrelation();
+    if (!coreRequest(wire::requestCoreConfig(corr, MONEY_WIRE), corr, CoreFrame::Kind::CORE_CONFIG_REPORT, nullptr, end, error))
+    {
+        error = "RequestCoreConfig: " + error;
+        return false;
+    }
+    core = end.report;
+    return true;
+}
+
+std::string GenesisRunner::waitForServices(const char *verb, CoreObserved *gate)
+{
+    if (!m_options.servicesCheck)
+    {
+        std::string error;
+        return nullptr == gate || readGate(*gate, error) ? std::string() : error;
+    }
+    if (!m_options.services)
+    {
+        return "no reader of the core's session table";
+    }
+    using namespace std::chrono;
+    const std::int64_t limit = m_options.timeouts.servicesMs;
+    const auto deadline = steady_clock::now() + milliseconds(limit);
+    std::string said;
+    for (;;)
+    {
+        const Services s = m_options.services();
+        const std::string missing = missingServices(s);
+        std::string wait;
+        if (!missing.empty())
+        {
+            wait = missing + " to register with the core";
+        }
+        else if (nullptr != gate)
+        {
+            std::string error;
+            if (!readGate(*gate, error))
+            {
+                return "the gate cannot be read: " + error;
+            }
+            if (noMatching(*gate))
+            {
+                wait = "the core to lift NO_MATCHING (FORWARDER and BRIDGE are registered)";
+            }
+        }
+        if (wait.empty())
+        {
+            m_out << "ct-genesis: " << verb << ": FORWARDER and BRIDGE are registered with the core\n";
+            return {};
+        }
+        if (steady_clock::now() >= deadline)
+        {
+            return (missing.empty() ? std::string("the core did not lift NO_MATCHING") :
+                                      "no " + missing + " registered with the core") +
+                " within " + str(limit) + " ms (GENESIS_SERVICES_TIMEOUT_MS)" + (s.problem.empty() ? "" : ": " + s.problem);
+        }
+        if (wait != said)
+        {
+            m_out << "ct-genesis: " << verb << ": waiting for " << wait << " (up to " << limit << " ms)" << std::endl;
+            said = wait;
+        }
+        if (!missing.empty())
+        {
+            // The missing ones may run on this tool's media driver, which refuses a publication to the same members with
+            // another MTU or term length while ours is there: a wait that keeps its sessions could wait for ever.
+            releaseSessions();
+            m_options.sleepMs(200);
+            continue;
+        }
+        std::string error;
+        Link *core = coreAdmin(error);
+        if (nullptr == core)
+        {
+            return error;
+        }
+        core->pause(200);
+    }
+}
+
+void GenesisRunner::releaseSessions()
+{
+    for (std::unique_ptr<Link> *link : { &m_sessions->coreAdmin, &m_sessions->coreTool, &m_sessions->meAdmin })
+    {
+        if (*link)
+        {
+            (*link)->close();
+            link->reset();
+        }
+    }
+}
+
+int GenesisRunner::refuseWithoutServices(const char *verb, const std::string &why)
+{
+    m_out << "ct-genesis: " << verb << " refused: " << why << "\n"
+          << "recovery: nothing was sent; start what is missing and run " << verb << " again\n";
+    return EXIT_REFUSED;
+}
+
 int GenesisRunner::phaseMeGenesis()
 {
     std::string error;
@@ -670,6 +773,11 @@ int GenesisRunner::phaseArmMoneyJournal()
 int GenesisRunner::phaseCoreGenesis()
 {
     std::string error;
+    // The core gives a forwarder and a bridge 5 s from its genesis on, then it closes: both are registered before it.
+    if (const std::string why = waitForServices(phaseName(Phase::CORE_GENESIS), nullptr); !why.empty())
+    {
+        return refuseWithoutServices(phaseName(Phase::CORE_GENESIS), why);
+    }
     {
         // the genesis record: behaviour 5 ADOPTed directly on the virgin ledger
         CoreFrame ack;
@@ -714,7 +822,9 @@ int GenesisRunner::phaseCoreGenesis()
     }
     // The global gate opens only once a bridge's bind of the ME epoch is in the log: retried, bounded by the setting
     CoreFrame last;
+    CoreObserved gate;
     bool opened = false;
+    bool waited = false;
     std::int64_t tries = 0;
     Link *admin = coreAdmin(error);
     if (nullptr == admin)
@@ -731,7 +841,20 @@ int GenesisRunner::phaseCoreGenesis()
             return fail(Phase::CORE_GENESIS, error);
         }
         opened = adminOk(last.result, false);
-        if (!opened)
+        if (!opened && REJECT_NO_MATCHING == last.reason)
+        {
+            // the core does not keep a refused OPEN: one more, once it says that both are back
+            if (waited)
+            {
+                return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was refused again: " + ackText(last));
+            }
+            waited = true;
+            if (const std::string why = waitForServices(phaseName(Phase::CORE_GENESIS), &gate); !why.empty())
+            {
+                return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was " + ackText(last) + ": " + why);
+            }
+        }
+        else if (!opened)
         {
             admin->pause(m_options.timeouts.gateOpenRetryIntervalMs);
         }
@@ -740,6 +863,15 @@ int GenesisRunner::phaseCoreGenesis()
     {
         return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was never accepted in " + str(tries) +
             " tries (GENESIS_GATE_OPEN_RETRIES): last " + ackText(last) + " (is a bridge running and bound to the ME?)");
+    }
+    // An OPEN inside the core's first 5 s is accepted without the two: done is a gate that is open with both there.
+    if (const std::string why = waitForServices(phaseName(Phase::CORE_GENESIS), &gate); !why.empty())
+    {
+        return fail(Phase::CORE_GENESIS, "the global gate was opened, but " + why);
+    }
+    if (GATE_OPEN != gate.gateState || 0 != gate.gateReasons)
+    {
+        return fail(Phase::CORE_GENESIS, "the global gate was opened and reads " + gateNamed(gate));
     }
     m_out << "ct-genesis: global gate OPEN after " << tries << " tr" << (1 == tries ? "y" : "ies") << "\n";
     if (!expectDone(Phase::CORE_GENESIS, error))
@@ -869,6 +1001,11 @@ int GenesisRunner::phaseVerifyFunded(const Observed &o)
 int GenesisRunner::phaseActivate()
 {
     std::string error;
+    CoreObserved gate;
+    if (const std::string why = waitForServices(phaseName(Phase::ACTIVATE), &gate); !why.empty())
+    {
+        return refuseWithoutServices(phaseName(Phase::ACTIVATE), why);
+    }
     Observed o;
     if (!readState(o, error))
     {
@@ -891,6 +1028,10 @@ int GenesisRunner::phaseActivate()
     {
         const Refusal refusal = admit(Phase::ACTIVATE, assess(m_plan, o));
         if (refusal.refused()) return fail(Phase::ACTIVATE, refusal.line);
+    }
+    if (m_options.servicesCheck && noMatching(o.core))
+    {
+        return fail(Phase::ACTIVATE, "the global gate is " + gateNamed(o.core) + ": a forwarder or a bridge was lost");
     }
     if (!m_store.write(activationRecord(o), error))
     {
@@ -1021,6 +1162,18 @@ int GenesisRunner::verify()
         why = "the request cap is " + str(o.core.requestPerUserCap) + ", the plan sets " +
             str(m_plan.limits.requestPerUserCap);
     }
+    if (why.empty() && m_options.servicesCheck)
+    {
+        const Services s = m_options.services ? m_options.services() : Services{ false, false, "no reader of the core's session table" };
+        if (const std::string missing = missingServices(s); !missing.empty())
+        {
+            why = "no " + missing + " registered with the core" + (s.problem.empty() ? "" : ": " + s.problem);
+        }
+        else if (noMatching(o.core))
+        {
+            why = "the global gate is " + gateNamed(o.core);
+        }
+    }
     if (!why.empty())
     {
         m_out << "verify: genesis " << m_plan.genesisId << " NOT DONE: " << why << "\n";
@@ -1068,9 +1221,17 @@ int GenesisRunner::openGate()
         return EXIT_REFUSED;
     }
     const std::string was = gateText(before.core);
+    if (heldGate(before.core) || (openedGate(before.core) && noMatching(before.core)))
+    {
+        // the second: opened earlier and closed again without the two; the core opens it by itself
+        if (const std::string why = waitForServices("open_gate", &before.core); !why.empty())
+        {
+            return refuseWithoutServices("open_gate", why);
+        }
+    }
     if (GATE_OPEN == before.core.gateState)
     {
-        m_out << "open_gate: before " << was << ", after " << was << "\n";
+        m_out << "open_gate: before " << was << ", after " << gateText(before.core) << "\n";
         m_out << "open_gate: the global gate is already OPEN (nothing sent)\n";
         m_out << "open_gate: global gate OPEN (already OPEN)\n";
         return EXIT_OK;
@@ -1083,12 +1244,30 @@ int GenesisRunner::openGate()
         return EXIT_REFUSED;
     }
     CoreFrame ack;
-    const std::int64_t corr = nextCorrelation();
-    if (!adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE, wire::orderEntryGateOpen(corr, 0, MONEY_WIRE), corr, ack,
-            error))
+    bool refusedByCore = false;
+    const auto open = [&] {
+        const std::int64_t corr = nextCorrelation();
+        const bool answered = adminCommand("OrderEntryGate OPEN", wire::T_ORDER_ENTRY_GATE,
+            wire::orderEntryGateOpen(corr, 0, MONEY_WIRE), corr, ack, error);
+        refusedByCore = !answered && CoreFrame::Kind::ORDER_REJECT == ack.kind && corr == ack.correlationId;
+        return answered;
+    };
+    bool answered = open();
+    if (answered && wire::ADMIN_REJECTED == ack.result && REJECT_NO_MATCHING == ack.reason)
+    {
+        // one of the two left between the wait and the OPEN; the core does not keep a refused OPEN
+        if (const std::string why = waitForServices("open_gate", &before.core); !why.empty())
+        {
+            m_out << "open_gate: before " << was << ", after not read\n";
+            m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ": " << why << "\n";
+            return EXIT_FAILED;
+        }
+        answered = open();
+    }
+    if (!answered)
     {
         m_out << "open_gate: before " << was << ", after not read\n";
-        if (CoreFrame::Kind::ORDER_REJECT == ack.kind && corr == ack.correlationId)
+        if (refusedByCore)
         {
             // an answer: the core refused the command itself (not an AdminAck)
             m_out << "open_gate: the OPEN was refused: OrderReject reason " << str(ack.reason) << " "

@@ -1,9 +1,10 @@
 #!/bin/bash
 # The ct-genesis integration run on real processes, one host, serial. Each topology starts from wiped state:
 #   - the C media driver built from the verified Aeron tree (the tool's external mode and the bridge),
-#   - a 3-node core (core-cluster.jar), the key table of the runner (ADMIN 1, TOOL 2, BRIDGE 3),
+#   - a 3-node core (core-cluster.jar), the key table of the runner (ADMIN 1, TOOL 2, BRIDGE 3, FORWARDER 5),
 #   - a 3-node ME (match-cluster.jar, config mode, the settlement journal and its archive), ADMIN key 4,
-#   - ct-bridge (this build) in external mode, started after arm_money_journal as the cut's order does,
+#   - ct-bridge and ct-forwarder (this build) in external mode, started after arm_money_journal: core_genesis waits for
+#     both,
 #   - ct-genesis (this build) and ct_genesis_tc (the seams and CT_GENESIS_TC_EXIT_AFTER_SENDS) for the controls.
 # The genesis input is the repo's genesis.example.json with a random genesisId per topology.
 #
@@ -50,8 +51,9 @@ EXAMPLE="$HERE/../genesis.example.json"
 TOOL=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct-genesis -type f -perm -u+x | head -1)
 TC=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct_genesis_tc -type f -perm -u+x | head -1)
 BRIDGE=$(find "$BUILD/app/bridge" -maxdepth 1 -name ct-bridge -type f -perm -u+x | head -1)
+FORWARDER=$(find "$BUILD/app/forwarder" -maxdepth 1 -name ct-forwarder -type f -perm -u+x | head -1)
 AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
-for f in TOOL TC BRIDGE AERONMD; do [ -x "${!f}" ] || { echo "FATAL: $f not built" >&2; exit 1; }; done
+for f in TOOL TC BRIDGE FORWARDER AERONMD; do [ -x "${!f}" ] || { echo "FATAL: $f not built" >&2; exit 1; }; done
 
 W=${IT_WORK:-$(mktemp -d -t ct-genesis-it.XXXXXX)}
 mkdir -p "$W"
@@ -75,8 +77,8 @@ trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
 
 hex() { printf "$1%.0s" $(seq 1 32); }
-CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;$MEMBER_KEY_ENTRY"
-ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*;$MEMBER_KEY_ENTRY"
+CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:FORWARDER:$(hex 55)::users=*;$MEMBER_KEY_ENTRY"
+ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*;13:FORWARDER:$(hex c3)::users=*;$MEMBER_KEY_ENTRY"
 # The bridge's ME journal reader key (GATEWAY 12): the members name its id in SETTLEMENT_JOURNAL_READER_KEY_IDS and in
 # SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
@@ -88,6 +90,7 @@ ME_BASE=33000
 NODE_ENDPOINT_OFFSET=6
 node_port() { echo $(($1 + KIT_PORT_STRIDE * $2 + NODE_ENDPOINT_OFFSET)); }
 BRIDGE_PORT=34009
+FORWARDER_PORT=34010
 CORE_INGRESS="0=localhost:$((CORE_BASE + 2)),1=localhost:$((CORE_BASE + 102)),2=localhost:$((CORE_BASE + 202))"
 ME_INGRESS="0=localhost:$((ME_BASE + 2)),1=localhost:$((ME_BASE + 102)),2=localhost:$((ME_BASE + 202))"
 CORE_NODES="0=localhost:$(node_port $CORE_BASE 0),1=localhost:$(node_port $CORE_BASE 1),2=localhost:$(node_port $CORE_BASE 2)"
@@ -174,6 +177,16 @@ start_bridge() {
         taskset -c 0-11 "$BRIDGE" >> "$D/bridge.log" 2>&1 &
     PID[bridge]=$!
 }
+start_forwarder() {
+    env -i PATH="$PATH" FWD_CORE_INGRESS="$CORE_INGRESS" FWD_CORE_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" \
+        CORE_AUTH_CREDENTIAL="5:FORWARDER:$(hex 55)" FWD_ME_INGRESS="$ME_INGRESS" \
+        FWD_ME_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" ME_AUTH_CREDENTIAL="13:FORWARDER:$(hex c3)" \
+        FWD_INGRESS_CHANNEL="aeron:udp?term-length=4m|mtu=8192" FWD_DRIVER_MODE=external AERON_DIR="$DRIVER_DIR" \
+        FWD_DRIVER_TIMEOUT_MS=5000 FWD_INSTANCE_ID=101 FWD_HTTP_BIND="127.0.0.1:$FORWARDER_PORT" \
+        "$FORWARDER" >> "$D/forwarder.log" 2>&1 &
+    PID[forwarder]=$!
+}
+start_services() { start_bridge; start_forwarder; }
 
 GENESIS_ID=0
 PLAN=""
@@ -227,13 +240,13 @@ has() { grep -qF -- "$1" <<< "$OUT"; }
 PHASES=(me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate)
 LAST_STATE=(me_genesis arm_money_journal core_genesis configure_risk fund fund activate)
 
-# One phase (the bridge started before core_genesis, as the cut's order does), then status names it as the last
+# One phase (the bridge and the forwarder started before core_genesis, as the cut's order does), then status names it as the last
 # complete phase and the previous verb is refused. Called in this shell (it starts the bridge): the reason is in WHY.
 WHY=""
 phase_step() { # index binary
     local k=$1 bin=$2
     local verb=${PHASES[$k]}
-    [ "$verb" = core_genesis ] && [ -z "${PID[bridge]:-}" ] && { start_bridge; sleep 2; }
+    [ "$verb" = core_genesis ] && [ -z "${PID[bridge]:-}" ] && start_services
     g "$bin" "$verb"
     if [ $RC -ne 0 ]; then WHY="$verb exit $RC: $(tail -3 <<< "$OUT")"; return 1; fi
     g "$TOOL" status
@@ -322,7 +335,7 @@ run_topology() {
         for k in 0 1; do
             phase_step "$k" "$TOOL" || { result killed-core fail "$WHY"; return; }
         done
-        start_bridge; sleep 2
+        start_services
         g CT_GENESIS_TC_EXIT_AFTER_SENDS=6 "$TC" core_genesis
         [ $RC -eq 137 ] || { result killed-core fail "the killed core_genesis exited $RC"; return; }
         g "$TOOL" status
@@ -337,7 +350,7 @@ run_topology() {
         MODE=external
         topology_up limits-red || { result limits-red fail "topology did not come up"; return; }
         for k in 0 1 2 3 4 5 6; do
-            [ "${PHASES[$k]}" = core_genesis ] && { start_bridge; sleep 2; }
+            [ "${PHASES[$k]}" = core_genesis ] && start_services
             g CT_TEST_DISABLE_LIMITS_STEP=1 "$TC" "${PHASES[$k]}"
             [ $RC -eq 0 ] || { result limits-red fail "${PHASES[$k]} with LIMITS_STEP off: exit $RC: $(tail -2 <<< "$OUT")"; return; }
         done

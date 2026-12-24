@@ -84,6 +84,10 @@ struct Harness
         o.prefixCheck = !gn::seams::disabled(gn::seams::Rule::PREFIX_CHECK);
         o.limitsStep = !gn::seams::disabled(gn::seams::Rule::LIMITS_STEP);
         o.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
+        o.servicesCheck = !gn::seams::disabled(gn::seams::Rule::SERVICES_CHECK);
+        o.timeouts.servicesMs = 40;
+        o.sleepMs = [](std::int64_t) {};
+        o.services = [this] { return clusters.look(); };
         o.memberBuilds = [this] {
             buildReads++;
             // Read the rows actually accepted by the fake, independent of the current input plan.
@@ -1240,5 +1244,261 @@ TEST_CASE("catalog: OPEN_AT_GENESIS reads the catalog back before sending the fi
         CHECK(1 == h.sentOf(gn::wire::T_DEPOSIT));
         CHECK(1 == h.clusters.openTries);
         CHECK(gn::EXIT_OK == h.verify());
+    }
+}
+
+// ---- the forwarder and the bridge the core needs before it opens (NO_MATCHING)
+
+namespace {
+
+void upTo(Harness &h, std::size_t phases)
+{
+    for (std::size_t i = 0; i < phases; ++i)
+    {
+        REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+    }
+}
+
+constexpr std::uint32_t NO_MATCHING = 1u << 13;
+
+}
+
+TEST_CASE("services: a genesis is not called open while the core has no forwarder")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.forwarderAfter = -1;
+    h.clusters.graceLooks = 1'000'000; // inside the core's first 5 s the OPEN is accepted without it
+    upTo(h, 2);
+    h.out.str("");
+    const int rc = h.run(gn::Phase::CORE_GENESIS);
+    if (gn::EXIT_OK == rc)
+    {
+        FAIL_CHECK("genesis called the gate open without a forwarder");
+    }
+}
+
+TEST_CASE("services: core_genesis names what is missing, sends nothing and can be run again")
+{
+    struct Row
+    {
+        int forwarder;
+        int bridge;
+        const char *missing;
+    };
+    for (const auto mode : { gn::GateMode::OPEN_AT_GENESIS, gn::GateMode::HELD_FOR_GO_LIVE })
+    {
+        for (const Row &row : { Row{ -1, 0, "FORWARDER" }, Row{ 0, -1, "BRIDGE" }, Row{ -1, -1, "FORWARDER and BRIDGE" } })
+        {
+            CAPTURE(row.missing);
+            gn::seams::resetForTest();
+            Harness h;
+            h.p.gate = mode;
+            upTo(h, 2);
+            h.clusters.forwarderAfter = row.forwarder;
+            h.clusters.bridgeAfter = row.bridge;
+            h.out.str("");
+            CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::CORE_GENESIS));
+            CHECK(contains(h.out.str(), std::string("ct-genesis: core_genesis: waiting for ") + row.missing +
+                " to register with the core (up to 40 ms)\n"));
+            CHECK(contains(h.out.str(), std::string("ct-genesis: core_genesis refused: no ") + row.missing +
+                " registered with the core within 40 ms (GENESIS_SERVICES_TIMEOUT_MS)\n"
+                "recovery: nothing was sent; start what is missing and run core_genesis again\n"));
+            CHECK(0 == h.sentOf(gn::wire::T_CORE_CONFIG));
+            CHECK(contains(h.statusText(), "state: PREFIX, started, not done (next: core_genesis)"));
+            h.clusters.forwarderAfter = h.clusters.bridgeAfter = 0;
+            CHECK_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::CORE_GENESIS), h.out.str());
+        }
+    }
+}
+
+TEST_CASE("services: both late, one after the other: core_genesis waits, says each step once and sends one CoreConfig")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.bindAfterOpenTries = 0;
+    upTo(h, 2);
+    h.clusters.bridgeAfter = h.clusters.serviceLooks + 3;
+    h.clusters.forwarderAfter = h.clusters.serviceLooks + 6;
+    h.out.str("");
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::CORE_GENESIS), h.out.str());
+    const std::string text = h.out.str();
+    const auto count = [&](const std::string &what) {
+        int n = 0;
+        for (std::size_t at = 0; std::string::npos != (at = text.find(what, at)); at += what.size()) n++;
+        return n;
+    };
+    CHECK(1 == count("waiting for FORWARDER and BRIDGE to register"));
+    CHECK(1 == count("waiting for FORWARDER to register"));
+    CHECK(h.clusters.linksClosed >= 2); // no session is held while it waits: it could keep the missing ones out
+    CHECK(1 == h.sentOf(gn::wire::T_CORE_CONFIG));
+    CHECK(1 == h.clusters.openTries);
+    CHECK(0 == h.clusters.gate);
+}
+
+TEST_CASE("services: an OPEN refused with reason 50 is sent once more, after the core lifted NO_MATCHING")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.bindAfterOpenTries = 0;
+    upTo(h, 2);
+    h.clusters.afterConfig = [](fk::Clusters &c) { c.forwarderAfter = c.serviceLooks + 4; }; // it goes and comes back
+    h.out.str("");
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::CORE_GENESIS), h.out.str());
+    CHECK(2 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(contains(h.out.str(), "waiting for FORWARDER to register with the core"));
+    CHECK(0 == h.clusters.gate);
+
+    Harness never;
+    never.clusters.bindAfterOpenTries = 0;
+    upTo(never, 2);
+    never.clusters.afterConfig = [](fk::Clusters &c) { c.forwarderAfter = -1; };
+    never.out.str("");
+    CHECK(gn::EXIT_FAILED == never.run(gn::Phase::CORE_GENESIS));
+    CHECK(1 == never.sentOf(gn::wire::T_ORDER_ENTRY_GATE)); // not once per retry
+    CHECK(contains(never.out.str(), "ct-genesis: core_genesis FAILED: the ADMIN OPEN of the global gate was REJECTED reason 50 "
+                                    "NO_MATCHING: no FORWARDER registered with the core within 40 ms"));
+}
+
+TEST_CASE("services: an OPEN accepted inside the first 5 s is no finished genesis before both are there")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.bindAfterOpenTries = 0;
+    upTo(h, 2);
+    h.clusters.afterConfig = [](fk::Clusters &c) {
+        c.forwarderAfter = c.serviceLooks + 5;
+        c.graceLooks = c.serviceLooks + 2; // the OPEN is accepted, the core closes, then opens again by itself
+    };
+    h.out.str("");
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::CORE_GENESIS), h.out.str());
+    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(0 == h.clusters.gate);
+
+    // it never comes: failed, and the state goes on once it is there, without a second OPEN and without a wipe
+    Harness late;
+    late.clusters.bindAfterOpenTries = 0;
+    upTo(late, 2);
+    late.clusters.afterConfig = [](fk::Clusters &c) {
+        c.forwarderAfter = -1;
+        c.graceLooks = c.serviceLooks + 2;
+    };
+    late.out.str("");
+    CHECK(gn::EXIT_FAILED == late.run(gn::Phase::CORE_GENESIS));
+    CHECK(contains(late.out.str(), "core_genesis FAILED: the global gate was opened, but no FORWARDER registered"));
+    REQUIRE(NO_MATCHING == late.clusters.gateReasons);
+    CHECK(contains(late.statusText(), "state: PREFIX, started, not done (next: configure_risk)"));
+    CHECK(contains(late.statusText(), "gate reasons: NO_MATCHING\n"));
+    late.clusters.forwarderAfter = 0;
+    for (std::size_t i = 3; i < std::size(ORDER); ++i)
+    {
+        REQUIRE_MESSAGE(gn::EXIT_OK == late.run(ORDER[i]), late.out.str());
+    }
+    CHECK(gn::EXIT_OK == late.verify());
+    CHECK(1 == late.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+}
+
+TEST_CASE("services: activate writes no record and verify passes nothing while one is missing, also inside the 5 s")
+{
+    for (const bool held : { false, true })
+    {
+        for (const bool window : { false, true })
+        {
+            CAPTURE(held);
+            CAPTURE(window);
+            gn::seams::resetForTest();
+            Harness h;
+            h.p.gate = held ? gn::GateMode::HELD_FOR_GO_LIVE : gn::GateMode::OPEN_AT_GENESIS;
+            upTo(h, 6);
+            h.clusters.bridgeAfter = -1;
+            h.clusters.graceLooks = window ? 1'000'000 : 0;
+            h.out.str("");
+            CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+            CHECK(contains(h.out.str(), "ct-genesis: activate refused: no BRIDGE registered with the core within 40 ms"));
+            CHECK(h.store.text.empty());
+            h.clusters.bridgeAfter = h.clusters.serviceLooks + 3;
+            CHECK_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::ACTIVATE), h.out.str());
+            CHECK_MESSAGE(gn::EXIT_OK == h.verify(), h.out.str());
+            h.clusters.bridgeAfter = -1;
+            h.out.str("");
+            CHECK(gn::EXIT_FAILED == h.verify());
+            CHECK(contains(h.out.str(), "NOT DONE: no BRIDGE registered with the core\n"));
+            CHECK(contains(h.out.str(), "state: COMPLETE"));
+        }
+    }
+}
+
+TEST_CASE("services: a held genesis with NO_MATCHING beside GENESIS stays a prefix and goes on")
+{
+    // both services were stopped between two phases (a resume does that), or an earlier order started them last
+    gn::seams::resetForTest();
+    HeldHarness h;
+    upTo(h, 3);
+    h.clusters.forwarderAfter = h.clusters.bridgeAfter = -1;
+    h.clusters.matching();
+    REQUIRE((0x20u | NO_MATCHING) == h.clusters.gateReasons);
+    CHECK(contains(h.statusText(), "state: PREFIX, started, not done (next: configure_risk)"));
+    CHECK(contains(h.statusText(), "gate reasons: GENESIS, NO_MATCHING\n"));
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::CONFIGURE_RISK), h.out.str());
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::FUND), h.out.str());
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::VERIFY_FUNDED), h.out.str());
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+    h.clusters.forwarderAfter = h.clusters.bridgeAfter = 0;
+    REQUIRE_MESSAGE(gn::EXIT_OK == h.run(gn::Phase::ACTIVATE), h.out.str());
+    CHECK(0x20u == h.clusters.gateReasons);
+    CHECK(gn::EXIT_OK == h.verify());
+    CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+
+    // another reason beside the two is still no held gate, and an OPEN_AT_GENESIS input still cannot open a held one
+    h.store.text.clear();
+    h.clusters.gateReasons = 0x20u | NO_MATCHING | 0x4u;
+    h.clusters.forwarderAfter = -1;
+    CHECK(contains(h.statusText(), "state: NOT_A_PREFIX"));
+    h.clusters.gateReasons = 0x20u | NO_MATCHING;
+    h.p.gate = gn::GateMode::OPEN_AT_GENESIS;
+    CHECK(contains(h.statusText(), line("core_genesis", "PARTIAL")));
+}
+
+TEST_CASE("services: open_gate waits for both before it sends the OPEN, and once more after a refusal with 50")
+{
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.clusters.forwarderAfter = -1;
+    h.clusters.matching();
+    h.out.str("");
+    CHECK(gn::EXIT_REFUSED == h.openGate());
+    CHECK(contains(h.out.str(), "ct-genesis: open_gate refused: no FORWARDER registered with the core within 40 ms "
+                                "(GENESIS_SERVICES_TIMEOUT_MS)\n"));
+    CHECK(0 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+
+    h.clusters.forwarderAfter = h.clusters.serviceLooks + 3;
+    h.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == h.openGate(), h.out.str());
+    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(contains(h.out.str(), "open_gate: before SUSPENDED (reasons 0x2020), after OPEN (reasons 0x0)\n"));
+
+    // opened, then one was lost: the core opens again by itself, no second OPEN
+    h.clusters.forwarderAfter = h.clusters.serviceLooks + 4;
+    h.clusters.matching();
+    REQUIRE(NO_MATCHING == h.clusters.gateReasons);
+    h.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == h.openGate(), h.out.str());
+    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(contains(h.out.str(), "open_gate: before SUSPENDED (reasons 0x2000), after OPEN (reasons 0x0)\n"));
+
+    // refused with 50 although both were there a moment before
+    for (const bool back : { true, false })
+    {
+        CAPTURE(back);
+        gn::seams::resetForTest();
+        HeldHarness r;
+        heldGenesis(r);
+        r.clusters.onOpen = [back](fk::Clusters &c) { c.forwarderAfter = back ? c.serviceLooks + 3 : -1; };
+        r.out.str("");
+        CHECK((back ? gn::EXIT_OK : gn::EXIT_FAILED) == r.openGate());
+        CHECK((back ? 2u : 1u) == r.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+        CHECK(back == contains(r.out.str(), "open_gate: global gate OPEN (ACCEPTED)\n"));
+        CHECK(back != contains(r.out.str(), "open_gate: the OPEN was refused: REJECTED reason 50 NO_MATCHING: no FORWARDER registered "));
     }
 }
