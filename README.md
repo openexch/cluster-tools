@@ -438,7 +438,7 @@ has one epoch and one cursor, so the plan cannot split markets between MEs.
 | `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 5) and a record naming this `genesisId` |
 | `status` | nothing | prints every phase, the last complete one and the next, the gate's reasons and the input's gate mode |
 | `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 5, the request cap, the gate OPEN (or held), the record |
-| `open_gate` | at most one ADMIN OPEN of the global gate, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
+| `open_gate` | the ADMIN OPEN of the global gate, repeated only while the core refuses it, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
 
 The input's required `"gate"` key says who opens the core's global order-entry gate. `"OPEN_AT_GENESIS"`:
 `core_genesis` opens it, and the pair trades once the gateway set runs. `"HELD_FOR_GO_LIVE"`: nothing in the
@@ -467,7 +467,10 @@ what is missing: `ct-genesis: <verb>: waiting for FORWARDER to register with the
 (`ct-genesis: <verb> refused: no FORWARDER registered with the core within 60000 ms ...`) and the same verb can be run
 again, no wipe. The tool holds no cluster session while it waits, so a bridge or a forwarder on the same media driver
 can connect. An OPEN refused with reason 50 is sent once more, after the core lifted the reason; when that does not
-happen the exit is 1. An OPEN clears every reason, so none is sent again once another reason than GENESIS and NO_MATCHING
+happen the exit is 1. The core also refuses the first OPEN with reason 41 until the bridge has bound the Match epoch in its
+log, which takes some seconds after both are registered. `core_genesis` and `open_gate` repeat the OPEN for that, up to
+`GENESIS_GATE_OPEN_RETRIES` times, and `open_gate` reads the gate again before each try; at the end of the tries the exit
+is 1 and the same verb can be run again. An OPEN clears every reason, so none is sent again once another reason than GENESIS and NO_MATCHING
 holds the gate: it is named and stays. `verify` does not wait: with one missing it is exit 1, NOT DONE. NO_MATCHING beside GENESIS is still
 a held gate, and NO_MATCHING alone is a gate that was opened: both services can stop between two phases and the genesis
 goes on from the next one.

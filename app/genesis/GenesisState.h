@@ -69,6 +69,7 @@ inline constexpr std::uint32_t GATE_REASON_GENESIS_BIT = 1u << 5;
 // The core has no forwarder or no bridge registered, 5 s after the genesis or after it lost one. It clears this reason
 // by itself once both are registered; an ADMIN OPEN meanwhile is refused with the reject reason below.
 inline constexpr std::uint32_t GATE_REASON_NO_MATCHING_BIT = 1u << 13;
+inline constexpr std::uint8_t REJECT_ME_LANE_INACTIVE = 41; // no bridge has bound the ME epoch in the core's log yet
 inline constexpr std::uint8_t REJECT_NO_MATCHING = 50;
 
 struct MarketReport

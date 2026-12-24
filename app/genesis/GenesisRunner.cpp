@@ -1267,15 +1267,53 @@ int GenesisRunner::openGate()
         refusedByCore = !answered && CoreFrame::Kind::ORDER_REJECT == ack.kind && corr == ack.correlationId;
         return answered;
     };
-    bool answered = open();
-    if (answered && wire::ADMIN_REJECTED == ack.result && REJECT_NO_MATCHING == ack.reason)
+    using std::chrono::steady_clock;
+    const std::int64_t limit = m_options.timeouts.gateOpenRetries;
+    std::int64_t tries = 0;
+    bool answered = false;
+    bool servicesWaited = false;
+    steady_clock::time_point unbound{}; // the first refusal for the bridge's bind; the core does not keep a refused OPEN
+    for (;;)
     {
-        // one of the two left between the wait and the OPEN; the core does not keep a refused OPEN
-        if (const std::string why = waitForServices("open_gate", &before.core); !why.empty())
+        answered = open();
+        ++tries;
+        const bool refused = answered && wire::ADMIN_REJECTED == ack.result;
+        if (refused && REJECT_NO_MATCHING == ack.reason && !servicesWaited)
         {
-            m_out << "open_gate: before " << was << ", after not read\n";
-            m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ": " << why << "\n";
-            return EXIT_FAILED;
+            // one of the two left between the wait and the OPEN
+            servicesWaited = true;
+            if (const std::string why = waitForServices("open_gate", &before.core); !why.empty())
+            {
+                m_out << "open_gate: before " << was << ", after not read\n";
+                m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ": " << why << "\n";
+                return EXIT_FAILED;
+            }
+        }
+        else if (refused && REJECT_ME_LANE_INACTIVE == ack.reason && tries < limit)
+        {
+            const std::int64_t pauseMs = m_options.timeouts.gateOpenRetryIntervalMs;
+            if (steady_clock::time_point{} == unbound)
+            {
+                unbound = steady_clock::now();
+                m_out << "ct-genesis: open_gate: waiting for the bridge to bind the Match epoch in the core (up to " << limit
+                      << " tries, " << pauseMs << " ms apart)" << std::endl;
+            }
+            Link *admin = coreAdmin(error); // a wait for the services has closed the earlier one
+            if (nullptr != admin)
+            {
+                admin->pause(pauseMs);
+            }
+            if (nullptr == admin || !readGate(before.core, error))
+            {
+                m_out << "open_gate: before " << was << ", after not read\n";
+                m_out << "open_gate: the OPEN was refused: " << ackText(ack) << ", and is not sent again: the gate cannot be read: "
+                      << error << "\n";
+                return EXIT_FAILED;
+            }
+        }
+        else
+        {
+            break;
         }
         if (!heldGate(before.core))
         {
@@ -1285,7 +1323,6 @@ int GenesisRunner::openGate()
                   << gateNamed(before.core) << "; go-live opens only a gate held for it (0x20: GENESIS)\n";
             return EXIT_REFUSED;
         }
-        answered = open();
     }
     if (!answered)
     {
@@ -1305,7 +1342,18 @@ int GenesisRunner::openGate()
     {
         m_out << "open_gate: before " << was << ", after not read\n";
         m_out << "open_gate: the OPEN was refused: " << ackText(ack) << "\n";
+        if (REJECT_ME_LANE_INACTIVE == ack.reason)
+        {
+            m_out << "recovery: the bridge has not bound the Match epoch in the core after " << tries
+                  << (1 == tries ? " try" : " tries") << " (GENESIS_GATE_OPEN_RETRIES); run open_gate again\n";
+        }
         return EXIT_FAILED;
+    }
+    if (steady_clock::time_point{} != unbound)
+    {
+        m_out << "ct-genesis: open_gate: the bridge has bound the Match epoch: accepted at try " << tries << ", "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(steady_clock::now() - unbound).count()
+              << " ms after the first refusal\n";
     }
     const std::string answer = wire::adminResultName(ack.result);
     Observed after;

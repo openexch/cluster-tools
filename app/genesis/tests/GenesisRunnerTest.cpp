@@ -782,19 +782,6 @@ TEST_CASE("open_gate: a DUPLICATE counts only when the gate reads OPEN after it"
     }
 }
 
-TEST_CASE("open_gate: a refused OPEN keeps the core's reason")
-{
-    gn::seams::resetForTest();
-    HeldHarness h;
-    heldGenesis(h);
-    h.clusters.bridgeRunning = false; // no bridge bound the ME epoch: ME_LANE_INACTIVE
-    h.out.str("");
-    CHECK(gn::EXIT_FAILED == h.openGate());
-    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
-    CHECK(1 == h.clusters.gate);
-    CHECK(contains(h.out.str(), "open_gate: the OPEN was refused: REJECTED reason 41 ME_LANE_INACTIVE\n"));
-}
-
 TEST_CASE("open_gate: an OPEN refused by the start check is named and is never read as OPEN")
 {
     gn::seams::resetForTest();
@@ -814,6 +801,74 @@ TEST_CASE("open_gate: an OPEN refused by the start check is named and is never r
         CHECK(contains(h.out.str(), "open_gate: the OPEN was refused: REJECTED reason " + std::to_string(reason) + " " + name + "\n"));
         CHECK_FALSE(contains(h.out.str(), "global gate OPEN"));
     }
+}
+
+TEST_CASE("open_gate: an OPEN refused because the bridge has not bound the ME epoch is repeated until it has")
+{
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.clusters.bindAfterOpenTries = 2; // two answers with reason 41, then the bind
+    h.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == h.openGate(), h.out.str());
+    CHECK(3 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(0 == h.clusters.gate);
+    const std::string said = h.out.str();
+    const std::string waits = "ct-genesis: open_gate: waiting for the bridge to bind the Match epoch in the core";
+    CHECK(contains(said, waits + " (up to 600 tries, 100 ms apart)\n"));
+    CHECK(said.find(waits) == said.rfind(waits)); // said once
+    CHECK(contains(said, "ct-genesis: open_gate: the bridge has bound the Match epoch: accepted at try 3, "));
+    CHECK(contains(said, "open_gate: before SUSPENDED (reasons 0x20), after OPEN (reasons 0x0)\n"));
+    CHECK(contains(said, "open_gate: global gate OPEN (ACCEPTED)\n"));
+}
+
+TEST_CASE("open_gate: a bridge that never binds the ME epoch ends the tries with exit 1 and the way out")
+{
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.clusters.bindAfterOpenTries = 1000;
+    h.out.str("");
+    gn::GenesisRunner runner(h.p, h.links, h.store, h.options(5), h.out);
+    CHECK(gn::EXIT_FAILED == runner.openGate());
+    CHECK(5 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(1 == h.clusters.gate);
+    CHECK_MESSAGE(contains(h.out.str(), "open_gate: before SUSPENDED (reasons 0x20), after not read\n"
+                                        "open_gate: the OPEN was refused: REJECTED reason 41 ME_LANE_INACTIVE\n"
+                                        "recovery: the bridge has not bound the Match epoch in the core after 5 tries (GENESIS_GATE_OPEN_RETRIES); run open_gate again\n"),
+        h.out.str());
+
+    // the same verb again, once the bridge has bound it
+    h.clusters.bindAfterOpenTries = 0;
+    h.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == h.openGate(), h.out.str());
+    CHECK(6 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+}
+
+TEST_CASE("open_gate: the gate is read again before each try for the bridge's bind")
+{
+    // another reason came between two tries: nothing more is sent
+    gn::seams::resetForTest();
+    HeldHarness h;
+    heldGenesis(h);
+    h.clusters.bindAfterOpenTries = 2;
+    h.clusters.onOpen = [](fk::Clusters &c) { c.gateReasons |= 1u << 0; };
+    h.out.str("");
+    CHECK(gn::EXIT_REFUSED == h.openGate());
+    CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
+    CHECK(0x21u == h.clusters.gateReasons);
+    CHECK_MESSAGE(contains(h.out.str(), "REJECTED reason 41 ME_LANE_INACTIVE, and is not sent again: the global gate is SUSPENDED (reasons "
+                                        "0x21: ADMIN, GENESIS)"), h.out.str());
+
+    // the forwarder left between two tries: that is waited for, and the OPEN goes on with a new session
+    HeldHarness r;
+    heldGenesis(r);
+    r.clusters.bindAfterOpenTries = 1;
+    r.clusters.onOpen = [](fk::Clusters &c) { c.forwarderAfter = c.serviceLooks + 3; };
+    r.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == r.openGate(), r.out.str());
+    CHECK(3 == r.sentOf(gn::wire::T_ORDER_ENTRY_GATE)); // 41, 50, accepted
+    CHECK(0 == r.clusters.gate);
 }
 
 TEST_CASE("status names who halted a market")
