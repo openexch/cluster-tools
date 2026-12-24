@@ -288,14 +288,31 @@ public:
         if ((ClientState::CONNECTED == m_state || ClientState::AWAIT_NEW_LEADER_CONNECTION == m_state) &&
             NO_PUBLICATION != m_publication)
         {
-            std::uint8_t frame[KEEPALIVE_LENGTH] = {};
-            io::aeron::cluster::codecs::SessionCloseRequest request;
-            request.wrapAndApplyHeader(reinterpret_cast<char *>(frame), 0, sizeof(frame))
-                .leadershipTermId(m_term)
-                .clusterSessionId(m_sessionId);
-            m_transport.offer(m_publication, frame, sizeof(frame), nullptr, 0);
+            offerCloseRequest();
         }
         closeSession(CloseReason::CLIENT_CLOSE);
+    }
+
+    // close() for an owner that goes on running and needs the cluster to see the end now, not at its session timeout.
+    // False: the leader has not taken the request (back pressure, or a new leader is awaited); the session is kept, call
+    // again. The deadlines of doWork() still end a session whose leader never comes. Not from inside a poll handler.
+    bool tryClose()
+    {
+        if (ClientState::CONNECTED == m_state)
+        {
+            const std::int64_t result = offerCloseRequest();
+            if (result <= 0)
+            {
+                trackIngressResult(result, m_transport.nanoTime());
+                return !isActive();
+            }
+        }
+        else if (isSessionLive())
+        {
+            return false;
+        }
+        closeSession(CloseReason::CLIENT_CLOSE);
+        return true;
     }
 
     ClientState state() const { return m_state; }
@@ -1108,6 +1125,17 @@ private:
             return 1;
         }
         return 0;
+    }
+
+    std::int64_t offerCloseRequest()
+    {
+        std::uint8_t frame[KEEPALIVE_LENGTH] = {};
+        io::aeron::cluster::codecs::SessionCloseRequest request;
+        request.wrapAndApplyHeader(reinterpret_cast<char *>(frame), 0, sizeof(frame))
+            .leadershipTermId(m_term)
+            .clusterSessionId(m_sessionId);
+        return NO_PUBLICATION == m_publication ? OFFER_NOT_CONNECTED :
+            m_transport.offer(m_publication, frame, sizeof(frame), nullptr, 0);
     }
 
     void closeSession(CloseReason reason)

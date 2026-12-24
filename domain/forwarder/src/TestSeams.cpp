@@ -113,6 +113,9 @@ const char *ruleName(Rule rule) noexcept
         case Rule::START_CHECK_FRESH_HEAD: return "START_CHECK_FRESH_HEAD";
         case Rule::AGENT_JOURNAL_HEAD_STALE_TERM: return "AGENT_JOURNAL_HEAD_STALE_TERM";
         case Rule::AGENT_START_CHECK_CORE_TERM: return "AGENT_START_CHECK_CORE_TERM";
+        case Rule::AGENT_LEAVE_CORE_WITHOUT_MATCH: return "AGENT_LEAVE_CORE_WITHOUT_MATCH";
+        case Rule::AGENT_LEAVE_CORE_WAITS: return "AGENT_LEAVE_CORE_WAITS";
+        case Rule::RESYNC_LEFT_CLEARS_RING: return "RESYNC_LEFT_CLEARS_RING";
         case Rule::COUNT: break;
     }
     return "?";

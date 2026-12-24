@@ -133,6 +133,9 @@ public:
     // Every exit from C3: D0. hold cleared, the outstanding request abandoned. The ring is kept (its
     // entries are valid commands; the RESYNC(0) at the next C3 clears it).
     void onUnregistered() noexcept;
+    // D0 for longer than a session change: the ring goes too. By the time the forwarder registers again the other
+    // forwarder may have settled these entries; the RESYNC(0) at the next C3 brings every one still pending.
+    void onLeft() noexcept;
 
     // ---- triggers
     // T2, T3, T4, T6 (and T1 internally): clears ring and hold, cursor 0, starts at once (D0: waits for C3).

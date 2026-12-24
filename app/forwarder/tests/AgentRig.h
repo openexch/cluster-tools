@@ -464,6 +464,7 @@ struct Rig
     std::set<std::int64_t> answered;
     bool autoAnswerCore = true;
     bool autoAnswerMe = true;
+    std::int64_t meHeartbeatTimeoutNs = SECOND; // the ME client waits twice this for a new leader
     std::size_t corePolls = 0;
 
     explicit Rig(AgentSettings settings = agentSettings()) : agent(core, me, settings, &log)
@@ -487,7 +488,7 @@ struct Rig
         const std::int64_t m = meT.lastConnectCorrelation();
         if (autoAnswerMe && m > 0 && answered.insert(m).second)
         {
-            meT.pushSessionEvent(m, ++meSession, meTerm, 0, cc::EventCode::OK, "", ME_IMAGE);
+            meT.pushSessionEvent(m, ++meSession, meTerm, 0, cc::EventCode::OK, "", ME_IMAGE, meHeartbeatTimeoutNs);
         }
     }
 

@@ -252,6 +252,8 @@ ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core 
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.
+Without a usable command session at the ME for 3 s (longer than an ME leader change) it ends its core session, and
+registers again once it has one: a registered forwarder tells the core that orders reach the ME.
 It also answers the ME's part of the core's start check, which keeps order entry closed after a leader change:
 while `StartCheckState` shows an open check, it asks the ME for its journal head (`RequestJournalHead`) and
 reports the answer to the core (`StartCheckReport`), every second. Only an answer to a question asked for the

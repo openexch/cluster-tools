@@ -108,6 +108,9 @@ public:
     static constexpr int ME_POLL_LIMIT = 256;
     static constexpr int DRAIN_OFFERS_PER_CYCLE = 64;
     static constexpr std::int64_t ME_EGRESS_READY_AGE_NS = 5'000'000'000LL;
+    // Without a usable command session at the ME for this long the core session ends: the core takes a registered
+    // forwarder as proof that orders reach the ME. Above an ME leader change (about 2.5 s).
+    static constexpr std::int64_t LEAVE_CORE_NS = 3'000'000'000LL;
     static constexpr std::uint32_t CHANNELS = client::core_channel::DISPATCH | client::core_channel::CONTROL;
 
     using Registrar = client::CoreSessionRegistrar<CoreClient>;
@@ -192,6 +195,7 @@ public:
         work += mePolled;
 
         m_now = m_core.nanoTime();
+        superviseMatchAbsence();
         superviseCore();
         superviseMe();
         superviseStorage();
@@ -549,10 +553,71 @@ private:
 
     // ------------------------------------------------------------------ 4.1 core link
 
+    // Counted from the moment the command session at the ME (open, its epoch verified) is seen gone; what arrives on it
+    // says nothing, a quiet session is a usable one. Before the first registration there is nothing to end.
+    void superviseMatchAbsence()
+    {
+        namespace seams = domain::forwarder::test_seams;
+        if ((MeLink::BOUND == m_meLink && m_me.isConnected()) || !m_registrar)
+        {
+            if (m_leftCore)
+            {
+                log(LogLevel::INFO, "the ME session is back: registering at the core again");
+            }
+            m_matchAbsent = false;
+            m_leftCore = false;
+            return;
+        }
+        if (!m_matchAbsent)
+        {
+            m_matchAbsent = true;
+            m_matchAbsentSinceNs = m_now;
+        }
+        if (m_leftCore || seams::disabled(seams::Rule::AGENT_LEAVE_CORE_WITHOUT_MATCH) ||
+            (m_now - m_matchAbsentSinceNs < LEAVE_CORE_NS && !seams::disabled(seams::Rule::AGENT_LEAVE_CORE_WAITS)))
+        {
+            return;
+        }
+        m_leftCore = true;
+        log(LogLevel::WARN, "no ME session for %lld ms: ending the core session until there is one",
+            static_cast<long long>((m_now - m_matchAbsentSinceNs) / 1'000'000));
+        leaveC3();
+        m_resync.onLeft();
+    }
+
+    // True while the absence of the ME decides the core link. A session the client itself has lost or failed to open is
+    // left to superviseCore(), which knows the terminal refusals.
+    bool stayOutOfCore(client::ClientState st)
+    {
+        using client::ClientState;
+        if (!m_leftCore)
+        {
+            return false;
+        }
+        if (CoreLink::DOWN == m_coreLink)
+        {
+            return true;
+        }
+        if (ClientState::CLOSED == st || ClientState::FAILED == st || ClientState::IDLE == st)
+        {
+            return false;
+        }
+        if (m_core.tryClose())
+        {
+            coreDown();
+            m_coreNextConnectNs = m_now; // our own close is no failure: no wait once the ME is back
+        }
+        return true;
+    }
+
     void superviseCore()
     {
         using client::ClientState;
         const ClientState st = m_core.state();
+        if (stayOutOfCore(st))
+        {
+            return;
+        }
         switch (m_coreLink)
         {
             case CoreLink::DOWN:
@@ -1588,6 +1653,9 @@ private:
     std::int64_t m_meTerm = -1;
     bool m_expectOrigin = false;
     bool m_registrationLost = false;
+    bool m_matchAbsent = false; // no usable command session at the ME, since m_matchAbsentSinceNs
+    bool m_leftCore = false;    // ... for LEAVE_CORE_NS: no core session until there is one
+    std::int64_t m_matchAbsentSinceNs = 0;
 
     std::int64_t m_now = 0;
     std::int64_t m_lastMeFrameNs = 0;

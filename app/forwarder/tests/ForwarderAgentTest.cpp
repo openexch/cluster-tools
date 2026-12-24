@@ -1940,3 +1940,289 @@ TEST_CASE("ForwarderAgentTest.eachLinkStampsTheVersionItsEngineWrites")
     CHECK(version(r.coreOffers(80).back()) == lowest);
     CHECK_FALSE(r.agent.stopReason().set());
 }
+
+// ---- no session for the commands at the ME: the core session ends after 3 s
+
+namespace {
+
+std::size_t coreCloses(const Rig &r) { return countFrames(r.coreT, cc::SessionCloseRequest::sbeTemplateId()); }
+
+// Every ME member stops: the session's image closes, no member answers a connect.
+void matchGoes(Rig &r)
+{
+    r.meT.deadEndpoints = { "10.0.1.1", "10.0.1.2", "10.0.1.3" };
+    for (auto &p : r.meT.publications)
+    {
+        p.connected = false;
+    }
+    r.meT.closedImages[ME_IMAGE] = true;
+    r.cycle();
+    REQUIRE_FALSE(r.me.isConnected());
+}
+
+// The ME serves again: runs until the forwarder's session on it is open. Its epoch is not known yet.
+void matchAnswers(Rig &r)
+{
+    r.meT.deadEndpoints.clear();
+    r.meT.closedImages.clear();
+    for (auto &p : r.meT.publications)
+    {
+        p.connected = true;
+    }
+    for (int i = 0; i < 20'000 && !r.me.isConnected(); i++)
+    {
+        r.cycle();
+    }
+    REQUIRE(r.me.isConnected());
+}
+
+void matchReturns(Rig &r)
+{
+    matchAnswers(r);
+    r.me_(heartbeat(EPOCH));
+    r.cycles(2);
+    REQUIRE(r.agent.meLink() == MeLink::BOUND);
+}
+
+std::vector<std::int64_t> commandIds(const Rig &r)
+{
+    std::vector<std::int64_t> ids;
+    for (const Offered &o : ofTemplate(r.meOffers(), 9))
+    {
+        ids.push_back(commandIdHighOf(o.payload));
+    }
+    return ids;
+}
+
+}
+
+TEST_CASE("ForwarderAgentTest.noMatchSessionForThreeSecondsEndsTheCoreSession")
+{
+    Rig r;
+    r.bringUp();
+    matchGoes(r);
+    r.runFor(2900 * MS);
+    CHECK(r.agent.coreLink() == CoreLink::REGISTERED);
+    CHECK(coreCloses(r) == 0);
+    r.runFor(150 * MS);
+    const std::size_t closesAfterThreeSeconds = coreCloses(r);
+    CHECK(closesAfterThreeSeconds == 1);
+    CHECK(r.agent.coreLink() == CoreLink::DOWN);
+    CHECK_FALSE(r.core.isConnected());
+    const std::uint64_t cycles = r.core.counters().connectCycles;
+    const std::size_t registers = r.coreOffers(80).size();
+    r.runFor(20 * SECOND);
+    CHECK_FALSE(r.agent.stopped());
+    CHECK(r.core.counters().connectCycles == cycles); // no core session without a match session
+    CHECK(coreCloses(r) == 1);
+    CHECK((r.agent.notReadyMask() & not_ready::CORE_NOT_REGISTERED) != 0);
+
+    matchReturns(r);
+    r.cycles(50);
+    REQUIRE(r.core.isConnected());
+    REQUIRE(r.coreOffers(80).size() == registers + 1);
+    CHECK(decode80(r.coreOffers(80).back().payload).sourceEpoch == EPOCH);
+    r.acceptRegistration();
+    r.goLive();
+    CHECK_FALSE(r.agent.stopReason().set());
+}
+
+TEST_CASE("ForwarderAgentTest.aMatchSessionWithoutItsEpochDoesNotBringTheCoreSessionBack")
+{
+    Rig r;
+    r.bringUp();
+    matchGoes(r);
+    r.runFor(3100 * MS);
+    REQUIRE(r.agent.coreLink() == CoreLink::DOWN);
+    const std::uint64_t cycles = r.core.counters().connectCycles;
+    matchAnswers(r);
+    r.cycles(500);
+    CHECK(r.agent.meLink() == MeLink::UNVERIFIED);
+    CHECK(r.core.counters().connectCycles == cycles);
+    r.me_(heartbeat(EPOCH));
+    r.cycles(50);
+    CHECK(r.core.isConnected());
+}
+
+TEST_CASE("ForwarderAgentTest.aQuietMatchSessionKeepsTheCoreSession")
+{
+    Rig r;
+    r.bringUp();
+    const std::int64_t end = r.coreT.now + 60 * SECOND;
+    while (r.coreT.now < end) // not one frame from the ME: the session's own state decides, never what arrives on it
+    {
+        r.runFor(100 * MS);
+        r.answerProbes();
+    }
+    CHECK(r.me.isConnected());
+    CHECK(coreCloses(r) == 0);
+    CHECK(r.agent.coreLink() == CoreLink::REGISTERED);
+    CHECK(r.core.counters().sessionsOpened == 1);
+    CHECK(r.coreOffers(80).size() == 1);
+}
+
+TEST_CASE("ForwarderAgentTest.aMatchLeaderChangeKeepsTheCoreSession")
+{
+    Rig r;
+    r.meHeartbeatTimeoutNs = 10 * SECOND;
+    r.bringUp();
+    std::int32_t image = ME_IMAGE;
+    for (int change = 1; change <= 3; change++) // a rolling update: one leader change after another
+    {
+        r.meT.closedImages[image] = true;
+        r.runFor(2500 * MS);
+        REQUIRE_FALSE(r.me.isConnected());
+        image++;
+        r.meT.pushNewLeader(r.meSession, ++r.meTerm, change % 3, ME_ENDPOINTS, image);
+        r.cycles(5);
+        REQUIRE(r.me.isConnected());
+        CHECK(coreCloses(r) == 0);
+        CHECK(r.agent.coreLink() == CoreLink::REGISTERED);
+        CHECK(r.agent.resync().counters().resyncs[2] == static_cast<std::uint64_t>(change)); // T2
+        r.runFor(SECOND);
+        CHECK(coreCloses(r) == 0);
+    }
+    CHECK(r.core.counters().sessionsOpened == 1);
+}
+
+TEST_CASE("ForwarderAgentTest.aFlappingMatchSessionEndsAndReturnsTheCoreSessionEachTime")
+{
+    Rig r;
+    r.meHeartbeatTimeoutNs = 10 * SECOND;
+    r.bringUp();
+    for (int i = 1; i <= 6; i++)
+    {
+        const std::size_t closes = coreCloses(r);
+        for (int shortAbsence = 0; shortAbsence < 3; shortAbsence++) // 7.5 s in all: every absence starts at 0
+        {
+            r.meT.closedImages[ME_IMAGE] = true;
+            r.runFor(2500 * MS);
+            REQUIRE_FALSE(r.me.isConnected());
+            r.meT.closedImages.clear();
+            r.meT.pushNewLeader(r.meSession, ++r.meTerm, 0, ME_ENDPOINTS, ME_IMAGE);
+            r.cycles(5);
+            REQUIRE(r.me.isConnected());
+        }
+        CHECK(coreCloses(r) == closes);
+        matchGoes(r);
+        r.runFor(3500 * MS);
+        CHECK(coreCloses(r) == closes + 1);
+        CHECK(r.agent.coreLink() == CoreLink::DOWN);
+        matchReturns(r);
+        r.cycles(50);
+        r.acceptRegistration();
+        r.goLive();
+        REQUIRE_FALSE(r.agent.stopped());
+        CHECK(r.core.counters().sessionsOpened == r.core.counters().sessionsClosed + 1);
+    }
+    CHECK(r.agent.registrar()->counters().closesWhilePending == 0);
+}
+
+TEST_CASE("ForwarderAgentTest.pendingDispatchesAfterTheReturnComeFromTheCoreOnly")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(batchFrame({ create(1, 101), create(2, 102) }));
+    r.cycles(5);
+    REQUIRE(commandIds(r) == std::vector<std::int64_t>{ 101, 102 }); // under way when the match session ends
+    matchGoes(r);
+    r.core_(batchFrame({ create(3, 103), create(4, 104) }));
+    r.runFor(SECOND);
+    REQUIRE(r.agent.ring().depth() == 2); // never offered
+    r.runFor(2200 * MS);
+    CHECK(r.agent.ring().depth() == 0);
+    // the other forwarder settles 101 and 103 while this one is away: only the core knows
+    r.runFor(5 * SECOND);
+    matchReturns(r);
+    r.cycles(20);
+    const std::vector<std::int64_t> beforeTheCoreAnswered = commandIds(r);
+    CHECK(beforeTheCoreAnswered == std::vector<std::int64_t>{ 101, 102 });
+    r.acceptRegistration();
+    r.goLive(4, { create(2, 102), create(4, 104) });
+    r.cycles(5);
+    CHECK(commandIds(r) == std::vector<std::int64_t>{ 101, 102, 102, 104 });
+    r.core_(dispatchFrame(create(5, 105)));
+    r.cycles(5);
+    CHECK(commandIds(r).back() == 105);
+}
+
+TEST_CASE("ForwarderAgentTest.startCheckIsAnsweredAfterAnAbsenceOfMatch")
+{
+    Rig r;
+    r.bringUp();
+    r.core_(startCheckState({ CHECK_A })); // opens while match is there, unanswered
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 1);
+    matchGoes(r);
+    r.runFor(3200 * MS);
+    CHECK_FALSE(r.agent.startCheck().open());
+    matchReturns(r);
+    r.cycles(50);
+    r.acceptRegistration(1, 1u << 9); // the core still waits for the check
+    CHECK(asksOf(r).size() == 1);
+    r.core_(startCheckState({ CHECK_A, CHECK_B })); // the reply to the registration: another check came meanwhile
+    r.cycles(2);
+    REQUIRE(asksOf(r).size() == 2);
+    r.me_(journalHead(CHECK_B, 40));
+    r.cycles(2);
+    REQUIRE(reportsOf(r).size() == 1);
+    CHECK(reportsOf(r)[0].check == CHECK_B);
+    CHECK(reportsOf(r)[0].value == 40);
+}
+
+TEST_CASE("ForwarderAgentTest.theEndOfTheCoreSessionIsRetriedUntilTheCoreTakesIt")
+{
+    Rig r;
+    r.bringUp();
+    matchGoes(r);
+    r.runFor(2950 * MS);
+    REQUIRE(coreCloses(r) == 0);
+    corePublication(r).p->scriptedResults.assign(100, client::OFFER_BACK_PRESSURED);
+    r.runFor(80 * MS);
+    CHECK(r.core.isConnected()); // refused: the session is kept and the request offered again
+    r.runFor(200 * MS);
+    CHECK(coreCloses(r) == 1);
+    CHECK(r.agent.coreLink() == CoreLink::DOWN);
+}
+
+TEST_CASE("ForwarderAgentTest.theCoreSessionEndsAtTheNewCoreLeader")
+{
+    Rig r;
+    r.bringUp();
+    matchGoes(r);
+    r.runFor(2900 * MS);
+    r.coreT.closedImages[CORE_IMAGE] = true; // the core elects a leader while the 3 s run out
+    r.runFor(500 * MS);
+    CHECK(coreCloses(r) == 0);
+    r.coreT.pushNewLeader(r.coreSession, 4, 1, CORE_ENDPOINTS, CORE_IMAGE + 1);
+    r.coreTerm = 4;
+    r.cycles(10);
+    CHECK(coreCloses(r) == 1);
+    CHECK(r.agent.coreLink() == CoreLink::DOWN);
+    CHECK(r.core.leadershipTermId() == 4);
+}
+
+TEST_CASE("ForwarderAgentTest.aCoreSessionLostWithoutMatchIsNotReplaced")
+{
+    Rig r;
+    r.bringUp();
+    matchGoes(r);
+    r.core_(batchFrame({ create(1, 101) }));
+    r.runFor(500 * MS);
+    REQUIRE(r.agent.ring().depth() == 1);
+    r.autoAnswerCore = false;
+    r.coreT.pushSessionEvent(0, r.coreSession, r.coreTerm, 0, cc::EventCode::CLOSED, "closed", CORE_IMAGE);
+    r.runFor(2700 * MS);
+    CHECK(r.agent.coreLink() == CoreLink::DOWN);
+    CHECK(r.agent.ring().depth() == 0);
+    const std::uint64_t cycles = r.core.counters().connectCycles;
+    r.runFor(10 * SECOND);
+    CHECK(r.core.counters().connectCycles == cycles);
+    r.autoAnswerCore = true;
+    matchReturns(r);
+    r.cycles(50);
+    r.acceptRegistration();
+    r.goLive(1, { create(1, 101) });
+    r.cycles(5);
+    CHECK(commandIds(r) == std::vector<std::int64_t>{ 101 });
+}

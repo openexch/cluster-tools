@@ -126,6 +126,10 @@ enum class Rule : unsigned
     START_CHECK_FRESH_HEAD,            // RED shape: the last answered head is reported again without asking
     AGENT_JOURNAL_HEAD_STALE_TERM,     // RED shape: a JournalHead of an ended ME term is taken
     AGENT_START_CHECK_CORE_TERM,       // RED shape: a check read in an ended core term is still asked for
+    // No match session (ForwarderAgent.h, ResyncMachine.cpp)
+    AGENT_LEAVE_CORE_WITHOUT_MATCH,    // RED shape: the core registration outlives the match session
+    AGENT_LEAVE_CORE_WAITS,            // RED shape: the core session ends with the match session, without the 3 s
+    RESYNC_LEFT_CLEARS_RING,           // RED shape: commands of before the absence are sent after it
     COUNT
 };
 
