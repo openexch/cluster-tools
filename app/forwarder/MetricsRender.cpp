@@ -233,6 +233,15 @@ std::string renderPrometheus(const ForwarderSnapshot &s)
     counter(out, "forwarder_start_check_asked_total", s.counters.startCheckAsked);
     counter(out, "forwarder_start_check_reported_total", s.counters.startCheckReported);
     counter(out, "forwarder_start_check_answers_dropped_total", s.counters.startCheckAnswersDropped);
+    gauge(out, "forwarder_match_proved", s.matchProved ? 1 : 0);
+    gauge(out, "forwarder_match_older", s.matchOlder ? 1 : 0);
+    gauge(out, "forwarder_match_older_age_ms", s.matchOlderAgeMs);
+    gauge(out, "forwarder_match_older_core_cursor", s.matchOlderCoreCursor);
+    gauge(out, "forwarder_match_older_match_head", s.matchOlderMatchHead);
+    counter(out, "forwarder_match_proofs_total", s.matchProofs);
+    counter(out, "forwarder_match_proof_unanswered_total", s.matchProofUnanswered);
+    counter(out, "forwarder_match_proof_answers_dropped_total", s.matchProofAnswersDropped);
+    gauge(out, "forwarder_match_proof_last_us", s.matchProofLastUs);
     gauge(out, "forwarder_me_egress_age_ms", s.meEgressAgeMs);
     gauge(out, "forwarder_mode", s.mode);
     type(out, "forwarder_dispatch_seq", "gauge");

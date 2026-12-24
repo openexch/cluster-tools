@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
@@ -450,6 +452,24 @@ inline Report83 decode83(const Bytes &payload)
     return r;
 }
 
+inline Bytes feedPosition(std::int64_t correlationId, std::int64_t cursor, std::int64_t meEpoch)
+{
+    Bytes b(64);
+    money::FeedPositionReport e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .correlationId(correlationId).consumePosition(0).lastAppliedTradeId(0).journalEnabled(money::BoolFlag::TRUE)
+        .meEpoch(meEpoch).lastAppliedJournalSeq(cursor).feedHalted(money::BoolFlag::FALSE);
+    b[8 + 42] = 0; // haltReason
+    b.resize(8 + 43);
+    return b;
+}
+
+// Is the ME as new as the core? The forwarder's own 11, apart from those of the start check.
+inline bool isProofQuestion(const Offered &o)
+{
+    return 11 == o.templateId && domain::forwarder::MatchProof::HEAD_QUESTION_TERM == decode11(o.payload).term;
+}
+
 struct Rig
 {
     FakeTransport coreT;
@@ -466,6 +486,13 @@ struct Rig
     bool autoAnswerCore = true;
     bool autoAnswerMe = true;
     std::size_t corePolls = 0;
+
+    // The core's feed cursor and the ME's journal head, answered an iteration after the question.
+    std::int64_t coreCursor = 0;
+    std::int64_t matchHead = 0;
+    bool answerCursor = true;
+    bool answerHead = true;
+    std::map<const FakeTransport *, std::vector<std::size_t>> seenOffers;
 
     explicit Rig(AgentSettings settings = agentSettings()) : agent(core, me, settings, &log)
     {
@@ -492,10 +519,51 @@ struct Rig
         }
     }
 
+    // Calls `each` with the app payload of every frame offered since the last call.
+    template<typename Each>
+    void newOffers(const FakeTransport &t, Each &&each)
+    {
+        std::vector<std::size_t> &seen = seenOffers[&t];
+        seen.resize(t.publications.size(), 0);
+        for (std::size_t i = 0; i < t.publications.size(); i++)
+        {
+            const std::vector<Bytes> &offered = t.publications[i].offered;
+            for (; seen[i] < offered.size(); seen[i]++)
+            {
+                const Bytes &frame = offered[seen[i]];
+                std::uint16_t id = 0;
+                std::memcpy(&id, frame.data() + 2, 2);
+                if (frame.size() >= 40 && cc::SessionMessageHeader::sbeTemplateId() == id)
+                {
+                    each(Bytes(frame.begin() + 32, frame.end()));
+                }
+            }
+        }
+    }
+
+    void answerProof()
+    {
+        newOffers(coreT, [this](const Bytes &payload) {
+            if (7 == payload[2] && answerCursor)
+            {
+                std::int64_t question = 0;
+                std::memcpy(&question, payload.data() + 8, 8);
+                core_(feedPosition(question, coreCursor, agent.epochBinder().epoch()));
+            }
+        });
+        newOffers(meT, [this](const Bytes &payload) {
+            if (11 == payload[2] && answerHead && domain::forwarder::MatchProof::HEAD_QUESTION_TERM == decode11(payload).term)
+            {
+                me_(journalHead(decode11(payload), matchHead));
+            }
+        });
+    }
+
     int cycle(std::int64_t stepNs = MS)
     {
         advance(stepNs);
         answerConnects();
+        answerProof();
         return agent.doWork();
     }
 
@@ -536,7 +604,19 @@ struct Rig
         }
         return out;
     }
-    std::vector<Offered> meOffers() const { return appOffers(meT); }
+    // Everything offered to the ME but the proof's own questions.
+    std::vector<Offered> meOffers() const
+    {
+        std::vector<Offered> out;
+        for (Offered &o : appOffers(meT))
+        {
+            if (!isProofQuestion(o))
+            {
+                out.push_back(std::move(o));
+            }
+        }
+        return out;
+    }
 
     // Both sessions open, the ME epoch bound (M3).
     void connectBoth(std::int64_t meEpoch = EPOCH)

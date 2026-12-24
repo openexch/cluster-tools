@@ -10,6 +10,13 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "forwarder relayed an anomalous dispatch (rule {{ $labels.rule }}, action {{ $labels.action }})"
+      - alert: ForwarderMatchOlderThanCore
+        # the forwarder sends nothing until the match engine's journal reaches what the core has read
+        expr: forwarder_match_older == 1
+        labels: { severity: page }
+        annotations:
+          summary: "Match is older than Core: no order, cancel or release goes to Match, and order entry closes"
+          description: "Match's journal ends below what Core has already read (forwarder_match_older_match_head, forwarder_match_older_core_cursor). Put the newer Match disks back; trading goes on by itself."
       - alert: ForwarderRingOverflow
         expr: increase(forwarder_ring_overflow_total[5m]) > 0
         labels: { severity: warning }

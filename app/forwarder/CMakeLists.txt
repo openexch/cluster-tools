@@ -91,7 +91,7 @@ if(WITH_AERON)
     ct_forwarder_binary(ct-forwarder ct_forwarder_domain)
 
     if(BUILD_TESTING)
-        add_executable(ct_forwarder_app_tests tests/AppTestMain.cpp tests/ForwarderAgentTest.cpp tests/ZeroAllocTest.cpp
+        add_executable(ct_forwarder_app_tests tests/AppTestMain.cpp tests/ForwarderAgentTest.cpp tests/MatchOlderTest.cpp tests/ZeroAllocTest.cpp
             tests/IdentityTest.cpp tests/StorageStarvationTest.cpp)
         target_link_libraries(ct_forwarder_app_tests PRIVATE ct_forwarder_pure_seamed ct_forwarder_codec ct_forwarder_domain_seamed
             ct_client ct_sbe_codecs)

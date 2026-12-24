@@ -237,7 +237,7 @@ TEST_CASE("ForwarderAgentTest.meNewLeaderResyncsFromZero")
     {
         std::uint16_t smh;
         std::memcpy(&smh, frame.data() + 2, 2);
-        if (smh == cc::SessionMessageHeader::sbeTemplateId())
+        if (smh == cc::SessionMessageHeader::sbeTemplateId() && 9 == frame[32 + 2])
         {
             ids.push_back(commandIdHighOf(Bytes(frame.begin() + 32, frame.end())));
         }
@@ -1049,9 +1049,14 @@ TEST_CASE("ForwarderAgentTest.meNewLeaderKeepsLaddersAndTheNextSnapshotRepairs")
         const std::size_t before = r.coreOffers(60).size();
         r.meT.pushAppMessage(r.meSession, oneLevel(1, 140, 1005), 951, 8); // Snapshot
         r.cycle();
+        if (1 == lateBy)
+        {
+            CHECK(r.coreOffers(60).size() == before); // the new ME leader is not proved yet
+            r.cycles(4);
+        }
         CHECK(r.agent.stitcher().ladder(1).state() == fd::LadderState::OK);
         const auto ticks = ticksOf(r);
-        REQUIRE(ticks.size() == before + 1); // a tick in the same iteration as the snapshot
+        REQUIRE(ticks.size() == before + 1); // in the same iteration as the snapshot, or as the proof
         CHECK(ticks.back().version == 140);
         CHECK(ticks.back().bid == 1005);
         CHECK(ticks.back().term == r.coreTerm);

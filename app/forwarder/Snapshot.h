@@ -28,7 +28,8 @@ inline constexpr std::uint32_t STOPPING = 1u << 6;
 inline constexpr std::uint32_t RING_HEAD_STALE = 1u << 7; // The head waited 30 s for the ME
 inline constexpr std::uint32_t CORE_NO_LEADER = 1u << 8;  // The core client awaits a new leader
 inline constexpr std::uint32_t STORAGE_STARVED = 1u << 9; // An ingress publication refused for storage space
-inline constexpr unsigned COUNT = 10;
+inline constexpr std::uint32_t MATCH_UNPROVED = 1u << 10; // The ME is older than the core, or not proved not to be
+inline constexpr unsigned COUNT = 11;
 }
 
 inline const char *notReadyName(unsigned bit) noexcept
@@ -45,6 +46,7 @@ inline const char *notReadyName(unsigned bit) noexcept
         case 7: return "ring_head_unsent_30s";
         case 8: return "core_no_leader";
         case 9: return "storage_starved";
+        case 10: return "match_not_proved";
     }
     return "?";
 }
@@ -67,7 +69,7 @@ enum class MeLink : std::uint8_t
 };
 
 // BOOK_STALE is a TICK-readiness condition: it drives forwarder_ticks_ready, /health.ticksReady
-// and ForwarderTicksNotReady, never a bit of the dispatch /ready mask above (COUNT stays 10).
+// and ForwarderTicksNotReady, never a bit of the dispatch /ready mask above.
 namespace ticks_not_ready {
 inline constexpr std::uint8_t NONE = 0;
 inline constexpr std::uint8_t BROKEN_30S = 1;        // a ladder BROKEN for >= 30 s
@@ -145,6 +147,15 @@ struct ForwarderSnapshot
     std::uint64_t meEpochReconnects = 0;
     bool startCheckOpen = false;          // the core's last StartCheckState shows an open check
     std::int64_t startCheckOpenAgeMs = 0; // how long, as seen by this forwarder on this core session
+    bool matchProved = false;             // the ME is proved not older than the core: commands may go
+    bool matchOlder = false;              // the last answers: its journal ends below the core's cursor
+    std::int64_t matchOlderAgeMs = 0;
+    std::int64_t matchOlderCoreCursor = 0; // the two numbers compared last
+    std::int64_t matchOlderMatchHead = 0;
+    std::uint64_t matchProofs = 0;
+    std::uint64_t matchProofUnanswered = 0;
+    std::uint64_t matchProofAnswersDropped = 0;
+    std::int64_t matchProofLastUs = 0;    // from an ME leader seen to its proof
     std::int64_t meEgressAgeMs = -1;
 
     std::uint8_t mode = 0;

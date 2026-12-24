@@ -45,3 +45,11 @@ ForwarderAgentTest.noMatchSessionForSixSecondsEndsTheCoreSession|AGENT_LEAVE_COR
 ForwarderAgentTest.aMatchLeaderChangeKeepsTheCoreSession|AGENT_LEAVE_CORE_WAITS|every ME leader change ends the core session|CHECK( coreCloses(r) == 0 )
 ForwarderAgentTest.noMatchSessionForSixSecondsEndsTheCoreSession|AGENT_LEAVE_CORE_ONE_CLOCK|the 6 s start after the 5 s the client waits for a new leader: 11 s in all|CHECK( closesAfterSixSeconds == 1 )
 ForwarderAgentTest.pendingDispatchesAfterTheReturnComeFromTheCoreOnly|RESYNC_LEFT_CLEARS_RING|commands of before the absence reach the ME before the core says they are still pending|CHECK( beforeTheCoreAnswered == std::vector<std::int64_t>
+# An ME that is older than the core gets nothing, and the core's order entry closes
+MatchOlderTest.anOlderMatchGetsNothingAndTheCoreSessionEnds|MATCH_PROOF_HOLDS|pending commands fill the journal numbers the ME has lost|CHECK( sentToTheOlderMatch == 0 )
+MatchOlderTest.anOlderMatchGetsNothingAndTheCoreSessionEnds|AGENT_UNPROVED_LEAVES_CORE|the forwarder stays registered: the core goes on taking orders|CHECK( closesAfterSixSeconds == 1 )
+MatchOlderTest.anOlderMatchGetsNothingAndTheCoreSessionEnds|AGENT_UNPROVED_REGISTERS|the registration outlives the clock: the core goes on taking orders|CHECK( closesAfterSixSeconds == 1 )
+MatchOlderTest.anOlderMatchGetsNothingAndTheCoreSessionEnds|AGENT_UNPROVED_HOLDS_TICKS|ticks of an older book go to the core|CHECK( ticksWhileOlder == 0 )
+MatchOlderTest.theRingKeptOverALostCoreSessionIsHeldBack|AGENT_UNPROVED_HOLDS_RING|the ring of before the change goes to the older ME while the core is away|CHECK( sentWithoutTheCore == 0 )
+MatchOlderTest.anOpenStartCheckKeepsTheForwarderReporting|MATCH_PROOF_STAYS_FOR_CHECK|the forwarder leaves and the core never says that the ME is older|CHECK( closesWithAnOpenCheck == 0 )
+MatchOlderTest.aStartCheckAnswerIsNoProof|MATCH_PROOF_HOLDS|sent before the proof's own answer|CHECK( sentOnTheStartChecksAnswer == 0 )

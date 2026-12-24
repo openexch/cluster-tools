@@ -254,6 +254,12 @@ would drop unjournaled travels as the INVALID carrier, so only the ME ends an or
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.
 Without a usable command session at the ME for 6 s (an ME leader change takes less than 3 s) it ends its core session, and
 registers again once it has one: a registered forwarder tells the core that orders reach the ME.
+Before the first command to an ME session or a new ME leader it asks the core how far it has read the ME's journal
+(`QueryFeedPosition`) and then the ME for its journal head (`RequestJournalHead`). While the head is below the core's
+number, Match is older than Core: no command, release or tick is sent, the 6 s above run as if there were no ME, and both
+are asked again every second. While the core has a start check open the forwarder stays registered and goes on reporting
+the head. `forwarder_match_older` and the alert `ForwarderMatchOlderThanCore` show it; putting the newer Match disks
+back ends it without another step.
 It also answers the ME's part of the core's start check, which keeps order entry closed after a leader change:
 while `StartCheckState` shows an open check, it asks the ME for its journal head (`RequestJournalHead`) and
 reports the answer to the core (`StartCheckReport`), every second. Only an answer to a question asked for the
