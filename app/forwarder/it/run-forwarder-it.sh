@@ -61,7 +61,7 @@
 #                   CREATE is pending because no forwarder runs, are quarantined and their exits accepted. While no
 #                   forwarder runs both stay in the core's book, one cancel is pending and the other exit waits; once fwdA
 #                   is back both leave it CANCELLED, neither rests at the ME, and the oracle holds
-#   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 s: a
+#   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 to 22 s: a
 #                   MARKET, an IOC and a FOK never execute late, a fired stop order and a LIMIT GTC do
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
 set -uo pipefail
