@@ -86,23 +86,11 @@ std::string gateText(const CoreObserved &c)
     return domain::core_names::gateState(c.gateState) + " (reasons 0x" + buf + ")";
 }
 
-std::string gateReasonNames(std::uint32_t reasons)
-{
-    // the pinned money schema may not know NO_MATCHING yet
-    std::string names = domain::core_names::gateReasons(reasons);
-    const std::string unknown = domain::core_names::unknownCode(13);
-    if (const std::size_t at = names.find(unknown); std::string::npos != at)
-    {
-        names.replace(at, unknown.size(), "NO_MATCHING");
-    }
-    return names;
-}
-
 std::string gateNamed(const CoreObserved &c)
 {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%x", c.gateReasons);
-    return domain::core_names::gateState(c.gateState) + " (reasons 0x" + buf + ": " + gateReasonNames(c.gateReasons) + ")";
+    return domain::core_names::gateState(c.gateState) + " (reasons 0x" + buf + ": " + domain::core_names::gateReasons(c.gateReasons) + ")";
 }
 
 std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation)

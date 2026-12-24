@@ -42,9 +42,7 @@ bool adminOk(std::uint8_t result, bool adoptedOk)
 
 std::string ackText(const CoreFrame &ack)
 {
-    // the pinned money schema may not know NO_MATCHING yet
-    return wire::adminResultName(ack.result) + " reason " + str(ack.reason) + " " +
-        (REJECT_NO_MATCHING == ack.reason ? std::string("NO_MATCHING") : wire::coreReasonName(ack.reason));
+    return wire::adminResultName(ack.result) + " reason " + str(ack.reason) + " " + wire::coreReasonName(ack.reason);
 }
 
 void noteMalformed(const CoreFrame &f, std::string &malformed)
@@ -1099,7 +1097,7 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
     m_out << "config: version " << o.core.configVersion << " behaviour " << o.core.behaviorVersion << " genesisId "
           << o.core.genesisId << ", gate " << domain::core_names::gateState(o.core.gateState) << " reasons 0x"
           << std::hex << o.core.gateReasons << std::dec << "\n";
-    m_out << "gate reasons: " << gateReasonNames(o.core.gateReasons) << "\n";
+    m_out << "gate reasons: " << domain::core_names::gateReasons(o.core.gateReasons) << "\n";
     std::string halted;
     for (const MarketReport &m : o.core.markets)
     {

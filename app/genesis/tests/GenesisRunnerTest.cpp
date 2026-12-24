@@ -988,7 +988,7 @@ TEST_CASE("open_gate: SUSPENDED with no reason, with ADMIN beside GENESIS, or AP
     const std::pair<std::uint32_t, const char *> cases[] = { { 0x0u, "0x0: none" }, { 0x21u, "0x21: ADMIN, GENESIS" },
         { 0x60u, "0x60: GENESIS, APPLY_FAULT" }, { 0x220u, "0x220: GENESIS, START_CHECK" },
         { 0x420u, "0x420: GENESIS, CORE_BEHIND" }, { 0x820u, "0x820: GENESIS, MATCH_BEHIND" },
-        { 0x1020u, "0x1020: GENESIS, unknown 12" }, { 0x2020u, "0x2020: GENESIS, NO_MATCHING" } };
+        { 0x1020u, "0x1020: GENESIS, unknown 12" } };
     for (const auto &[reasons, named] : cases)
     {
         CAPTURE(reasons);

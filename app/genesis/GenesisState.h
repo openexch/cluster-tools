@@ -239,9 +239,6 @@ bool openedGate(const CoreObserved &core);
 // otherwise the reason.
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
 
-// The core's GateReason names of a reason set, ascending bit order ("ME_CAPACITY, GENESIS"); a bit this build does
-// not know is "unknown <n>".
-std::string gateReasonNames(std::uint32_t reasons);
 // The activation record's gate mode against the input's: empty = the same (or no record); otherwise the reason. A
 // genesis is judged with the mode it ran with, so a recomposed input can never re-judge a held genesis as an open one.
 std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation);
