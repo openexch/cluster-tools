@@ -6,7 +6,7 @@
 #include "cluster_tools/domain/forwarder/Dispatch.h"
 
 // A verbatim C++ port of the ME's own rules, used ONLY as the tests' oracle (CarrierTest):
-// match-common com.match.domain.commands.DurableOrderIntent at match 8fd5fbaa: isValid, isImmediate, validExecuteBefore
+// match-common com.match.domain.commands.DurableOrderIntent at match 204fe771: isValid, isImmediate, validExecuteBefore
 // and behaviourTwoCause (causes 1 to 8), plus the decode ranges of SbeDemuxer (tif > 2, eor < 0).
 // The production classification (DispatchRules) is written from the contract's table independently;
 // the tests check the two agree, and the Java golden JAVA_DURABLE_ORDER_COMMAND_V12_CARRIER is checked in
