@@ -174,6 +174,7 @@ TEST_CASE("DispatchRulesTest.failingRowPerRuleAndKind")
         { "budget", [](Dispatch &d) { d.budget = 1; } },
         { "timeInForce", [](Dispatch &d) { d.timeInForce = 1; } },
         { "expectedOldRemaining", [](Dispatch &d) { d.expectedOldRemaining = 1; } },
+        { "executeBeforeUs", [](Dispatch &d) { d.executeBeforeUs = 1; } },
     };
     for (const auto &[field, mutate] : payload)
     {
@@ -209,6 +210,45 @@ TEST_CASE("DispatchRulesTest.failingRowPerRuleAndKind")
                 CHECK(meReactionOf(r.d) == me_port::MeReaction::DECODE_DROP);
             }
         }
+    }
+}
+
+// The last two causes of the ME are not rules of the forwarder: it sends such a dispatch as it is, and only the ME ends it.
+TEST_CASE("DispatchRulesTest.priceAndTimeLimitAreJudgedByTheMatchEngineAlone")
+{
+    using R = me_port::MeReaction;
+    struct Limit
+    {
+        const char *name;
+        Dispatch base;
+        std::uint8_t type;
+        std::uint8_t tif;
+        std::int64_t price;
+        std::int64_t before;
+        R want;
+    };
+    const std::vector<Limit> rows = {
+        { "MARKET with a worst price and a limit", fx::create(), 1, 0, 5, 9, R::JUDGED },
+        { "MARKET with a worst price 0", fx::create(), 1, 1, 0, 9, R::INVALID },
+        { "LIMIT IOC with a limit", fx::create(), 0, 1, 5, 9, R::JUDGED },
+        { "LIMIT FOK with a limit", fx::create(), 0, 2, 5, 9, R::JUDGED },
+        { "LIMIT IOC with a negative limit", fx::create(), 0, 1, 5, -1, R::INVALID },
+        { "resting LIMIT without a limit", fx::create(), 0, 0, 5, 0, R::JUDGED },
+        { "resting LIMIT with a limit", fx::create(), 0, 0, 5, 9, R::INVALID },
+        { "LIMIT_MAKER with a limit", fx::create(), 2, 0, 5, 9, R::INVALID },
+        { "CANCEL with a limit", fx::cancel(), 0, 0, 5, 9, R::INVALID },
+        { "AMEND with a limit", fx::amend(), 0, 0, 5, 9, R::INVALID },
+    };
+    for (const Limit &r : rows)
+    {
+        INFO(r.name);
+        Dispatch d = r.base;
+        d.orderType = r.type;
+        d.timeInForce = r.tif;
+        d.price = r.price;
+        d.executeBeforeUs = r.before;
+        CHECK(classify(d) == Classification{ DispatchClass::PASS, RuleId::NONE });
+        CHECK(meReactionOf(d) == r.want);
     }
 }
 

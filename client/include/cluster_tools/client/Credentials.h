@@ -23,6 +23,9 @@ enum class SessionClass : std::uint8_t
     ADMIN = 4,
     TOOL = 5,
     TREASURY = 6,
+    // 7 is REPLICA: no program built from this repository opens such a session, so the parser refuses it
+    PRICE = 8,
+    PROJECTOR = 9,
 };
 
 const char *nameOf(SessionClass sessionClass) noexcept;

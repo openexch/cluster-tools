@@ -146,7 +146,7 @@ bool BridgeDomain::handleStep(StepResult r) noexcept
 
 StepResult BridgeDomain::flushStaging() noexcept
 {
-    return m_stager.flush(m_output);
+    return m_stager.flush(m_output, m_core.wire());
 }
 
 void BridgeDomain::dropStaging() noexcept
@@ -266,7 +266,7 @@ BridgeView BridgeDomain::view() const noexcept
     BridgeView v;
     v.state = m_state;
     v.halt = m_halt.active ? m_halt.halt : BridgeHalt::NONE;
-    v.coreMirror = m_coreHaltRaw <= 5 ? static_cast<HaltReason>(m_coreHaltRaw) : HaltReason::NONE;
+    v.coreMirror = m_coreHaltRaw <= static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) ? static_cast<HaltReason>(m_coreHaltRaw) : HaltReason::NONE;
     v.syncEpoch = m_syncEpoch;
     v.cursor = m_C;
     v.last = m_last;
@@ -500,7 +500,7 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         if (disabled(Rule::TERMINAL_INCLUSIVE) && archive::TEMPLATE_TERMINAL == p.templateId && seq == m_last)
         {
             // RED shape: the Java bridge's inclusive terminal boundary re-offers the 63 at the cursor
-            const std::size_t n = m_encoder.encodeRecord(frame.bytes, frame.length, m_frame, sizeof(m_frame));
+            const std::size_t n = m_encoder.encodeRecord(frame.bytes, frame.length, m_frame, sizeof(m_frame), m_core.wire());
             if (n > 0)
             {
                 (void)m_core.tryOffer(m_frame, n);
@@ -555,7 +555,7 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         meta.endPosition = frame.endPosition;
         meta.source = static_cast<std::uint16_t>(frame.sourceIndex);
         meta.keyIndex = keyIndex;
-        const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output);
+        const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output, m_core.wire());
         if (!handleStep(r.step))
         {
             return SinkAction::ABORT; // back-pressure: nothing advanced, the frame is redelivered
@@ -1266,7 +1266,7 @@ void BridgeDomain::offerFeedHalt() noexcept
     }
     const FeedHaltFields &f = m_halt.wire;
     const std::size_t n = m_encoder.encodeFeedHalt(m_halt.correlationId, f.reason, f.meEpochSeen, f.expected, f.seen,
-        m_settings.identity, m_frame, sizeof(m_frame));
+        m_settings.identity, m_frame, sizeof(m_frame), m_core.wire());
     if (0 == n)
     {
         m_fatal = Fatal::ENCODER_OVERFLOW;
@@ -1307,6 +1307,45 @@ void BridgeDomain::enterCoreRefused(std::int64_t refusedSeq) noexcept
     publish();
 }
 
+// The core says it lost a part of its own log (FeedPositionReport haltReason CORE_BEHIND). Its cursor is not the one this bridge streamed to, so nothing may be offered: no entry, no FeedHalt, no
+// re-scan. The bridge stays up and halted and re-reads the core's state at the halted interval; only a report with
+// another state ends the hold (onReport).
+void BridgeDomain::holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexcept
+{
+    m_rescan = false;
+    m_rescanPending = false;
+    m_stormRetryPending = false;
+    m_refusalFenceSinceSync = false;
+    if (m_halt.active && BridgeHalt::CORE_BEHIND == m_halt.halt)
+    {
+        acceptReport(cursor, epoch);
+        m_syncCursor = cursor;
+        m_syncEpoch = epoch;
+        m_last = cursor;
+        m_offeredTail = cursor;
+        m_halt.e = cursor + 1;
+        m_halt.syncEpoch = epoch;
+    }
+    else
+    {
+        m_halt = HaltRecord{}; // a halt of this bridge gives way: its FeedHalt must not be offered again
+        beginNormalSync(cursor, epoch);
+        clearWait();
+        m_command = {};
+        m_storm = StormRecord{};
+        m_stormProbe = false;
+        m_halt.active = true;
+        m_halt.halt = BridgeHalt::CORE_BEHIND;
+        m_halt.e = cursor + 1;
+        m_halt.syncEpoch = epoch;
+        m_halt.correlationId = nextCorrelation(); // never sent: it tells this halt from the one before it
+        m_halt.offeredOnce = true;
+        m_halt.acked = true;
+    }
+    m_state = State::HALTED;
+    m_nextPeriodicAt = m_now + m_settings.reportIntervalHalted;
+}
+
 void BridgeDomain::keepHalt() noexcept
 {
     // a fence or a session loss while HALTING or HALTED: the halt is kept (H1); the resumption rule decides
@@ -1341,6 +1380,7 @@ bool BridgeDomain::rescanReason() const noexcept
         case BridgeHalt::SOURCE_SCHEMA: return !disabled(Rule::SCHEMA_RESCAN_OFF); // R0
         case BridgeHalt::EPOCH_MISMATCH: return disabled(Rule::RELIST_ON_EPOCH_HALT); // never (RED shape: re-scans)
         case BridgeHalt::CORE_REFUSED: // the storm retry has its own cadence (9.6)
+        case BridgeHalt::CORE_BEHIND:  // only the core's report ends it
         case BridgeHalt::NONE: return false;
     }
     return false;
@@ -1510,6 +1550,7 @@ bool BridgeDomain::haltExitReached(std::int64_t cursor) const noexcept
         case BridgeHalt::CORE_REFUSED:
             return !disabled(Rule::SCHEMA_PARK_FOREVER) && cursor >= m_halt.e;
         case BridgeHalt::EPOCH_MISMATCH:
+        case BridgeHalt::CORE_BEHIND: // no cursor ends it: onReport does, when the core reports another state
         case BridgeHalt::NONE:
             return false;
     }
@@ -1587,7 +1628,7 @@ void BridgeDomain::wantQueryNow() noexcept
 
 void BridgeDomain::offerQueryFrame() noexcept
 {
-    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, m_frame, sizeof(m_frame));
+    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, m_frame, sizeof(m_frame), m_core.wire());
     if (0 == n)
     {
         m_fatal = Fatal::ENCODER_OVERFLOW;
@@ -2065,12 +2106,31 @@ void BridgeDomain::onReport(const FeedPositionReport &report, TimePoint now) noe
             publish();
             return; // no feed offer until the new term's registration and a report after it
         }
-        m_reportThisTerm = true;
+    }
+    m_reportThisTerm = true;
+    if (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == report.haltReasonRaw &&
+        !disabled(Rule::CORE_BEHIND_HOLD_OFF))
+    {
+        m_awaitSync = false;
+        holdCoreBehind(cursor, epoch);
+        publish();
+        return;
+    }
+    if (m_halt.active && BridgeHalt::CORE_BEHIND == m_halt.halt)
+    {
+        // the core reports another state: a sync from its cursor, as after a start
+        m_awaitSync = false;
+        leaveHalt(true);
+        beginNormalSync(cursor, epoch);
+        publish();
+        return;
+    }
+    if (m_awaitSync)
+    {
         syncStart(cursor, epoch);
         publish();
         return;
     }
-    m_reportThisTerm = true;
     switch (m_state)
     {
         case State::STREAMING:
@@ -2161,7 +2221,7 @@ void BridgeDomain::onAdminAck(const AdminAck &ack, TimePoint now) noexcept
     }
     if (ADMIN_REJECTED == ack.resultRaw)
     {
-        // a bridge bug (9.2 makes every frame valid): the core did NOT latch, GLOBAL may be open
+        // Any other reason is a bridge bug (9.2 makes every frame valid): the core did NOT latch, GLOBAL may be open
         BridgeMetrics::add(m_metrics.feedHaltRejected);
         if (m_halt.fallback || disabled(Rule::REJECT_EXIT_AT_ONCE))
         {

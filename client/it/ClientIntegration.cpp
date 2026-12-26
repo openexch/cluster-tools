@@ -36,6 +36,9 @@
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::wrapFrame;
+
 using namespace cluster_tools::client;
 using cluster_tools::client::aeron_transport::AeronClientOptions;
 using cluster_tools::client::aeron_transport::AeronFatalMonitor;
@@ -303,7 +306,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
     {
-        Session anonymous(aeron, coreSettings(ingress, host, 41001, ""), false);
+        Session anonymous(aeron, coreSettings(ingress, host, 29001, ""), false);
         check(anonymous.client.connect(), "anonymous connect starts");
         runUntil({ &anonymous }, [&] { return anonymous.client.state() == ClientState::FAILED; }, 20'000);
         check(anonymous.client.connectError() == ConnectError::AUTHENTICATION_REJECTED,
@@ -311,7 +314,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             ": " + anonymous.client.lastDetail() + ")");
     }
     {
-        Session wrong(aeron, coreSettings(ingress, host, 41002, WRONG_CLASS_KEY), false);
+        Session wrong(aeron, coreSettings(ingress, host, 29002, WRONG_CLASS_KEY), false);
         wrong.client.connect();
         runUntil({ &wrong }, [&] { return wrong.client.state() == ClientState::FAILED; }, 20'000);
         check(wrong.client.connectError() == ConnectError::AUTHENTICATION_REJECTED,
@@ -319,7 +322,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             nameOf(wrong.client.connectError()) + ")");
     }
     {
-        Session ok(aeron, coreSettings(ingress, host, 41003, FORWARDER_KEY), true);
+        Session ok(aeron, coreSettings(ingress, host, 29003, FORWARDER_KEY), true);
         ok.client.connect();
         runUntil({ &ok }, [&] { return ok.registrar->isRegistered() || ok.registrar->isRejected() ||
             ok.client.state() == ClientState::FAILED; }, 30'000);
@@ -329,9 +332,9 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             nameOf(ok.registrar->state()) + ")");
         runUntil({ &ok }, [&] { return ok.admissionStates > 0; }, 5'000);
         check(ok.admissionStates > 0, "ORIGIN AdmissionState after registration");
-        check(ok.admissionVersion == 12 && ok.admissionBlock == 27 &&
+        check(ok.admissionVersion == 14 && ok.admissionBlock == 28 &&
                 ok.admissionBlock == money::AdmissionState::sbeBlockLength(),
-            "AdmissionState arrives at money v12, block 27 (got v" + std::to_string(ok.admissionVersion) +
+            "AdmissionState arrives at money v14, block 28 (got v" + std::to_string(ok.admissionVersion) +
             " block " + std::to_string(ok.admissionBlock) + ")");
         printCounters("auth", ok.client);
         std::printf("  redirects on connect: %llu (leader %d)\n",
@@ -357,7 +360,7 @@ int scenarioAuth(const std::string &dir, const std::string &ingress, const std::
             }
         }
         followersFirst += "," + leaderEntry;
-        Session redirected(aeron, coreSettings(followersFirst, host, 41004, FORWARDER_KEY), false);
+        Session redirected(aeron, coreSettings(followersFirst, host, 29004, FORWARDER_KEY), false);
         redirected.client.connect();
         runUntil({ &redirected }, [&] { return redirected.client.isConnected() ||
             redirected.client.state() == ClientState::FAILED; }, 30'000);
@@ -374,10 +377,10 @@ int scenarioKeepAlive(const std::string &dir, const std::string &ingress, const 
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
-    ClientSettings silentSettings = coreSettings(ingress, host, 41011, FORWARDER_KEY);
+    ClientSettings silentSettings = coreSettings(ingress, host, 29011, FORWARDER_KEY);
     silentSettings.disableKeepAliveForTest = true;
     Session silent(aeron, silentSettings, false);
-    Session alive(aeron, coreSettings(ingress, host, 41012, FORWARDER_KEY), false);
+    Session alive(aeron, coreSettings(ingress, host, 29012, FORWARDER_KEY), false);
     silent.client.connect();
     alive.client.connect();
     runUntil({ &silent, &alive }, [&] { return silent.client.isConnected() && alive.client.isConnected(); }, 30'000);
@@ -405,8 +408,8 @@ int scenarioTwoClusters(const std::string &dir, const std::string &aeIngress, co
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor); // ONE client conductor for both sessions
-    Session core(aeron, coreSettings(aeIngress, host, 41021, FORWARDER_KEY), true);
-    ClientSettings meSettings = coreSettings(meIngress, host, 41022, ME_GATEWAY_KEY);
+    Session core(aeron, coreSettings(aeIngress, host, 29021, FORWARDER_KEY), true);
+    ClientSettings meSettings = coreSettings(meIngress, host, 29022, ME_GATEWAY_KEY);
     meSettings.ingressChannel = "aeron:udp";
     Session engine(aeron, meSettings, false);
     core.client.connect();
@@ -418,8 +421,8 @@ int scenarioTwoClusters(const std::string &dir, const std::string &aeIngress, co
         engine.client.lastDetail() + ")");
     check(engine.meHeartbeats > 0, "ME egress flows on the same aeron client: " + std::to_string(engine.meFrames) +
         " ME frames, " + std::to_string(engine.meHeartbeats) + " ClusterHeartbeat");
-    check(engine.heartbeatVersion == 13 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
-        "ClusterHeartbeat arrives at order-schema v13, block 17, and decodes meEpoch (got v" +
+    check(engine.heartbeatVersion == 14 && engine.heartbeatBlock == 17 && engine.heartbeatHasEpoch,
+        "ClusterHeartbeat arrives at order-schema v14, block 17, and decodes meEpoch (got v" +
         std::to_string(engine.heartbeatVersion) + " block " + std::to_string(engine.heartbeatBlock) + ")");
     // Both alive for 12 s: past the session timeout on both clusters.
     runUntil({ &core, &engine }, [&] { return false; }, 12'000);
@@ -436,7 +439,7 @@ int scenarioLeaderKill(const std::string &dir, const std::string &ingress, const
 {
     auto monitor = std::make_shared<AeronFatalMonitor>();
     auto aeron = aeronFor(dir, monitor);
-    Session s(aeron, coreSettings(ingress, host, 41031, FORWARDER_KEY), true);
+    Session s(aeron, coreSettings(ingress, host, 29031, FORWARDER_KEY), true);
     s.client.connect();
     runUntil({ &s }, [&] { return s.registrar->isRegistered(); }, 30'000);
     check(s.registrar->isRegistered(), "registered before the kill");
@@ -449,7 +452,7 @@ int scenarioLeaderKill(const std::string &dir, const std::string &ingress, const
     // are in flight when the leader dies.
     std::uint8_t query[64];
     money::QueryFeedPosition q;
-    q.wrapAndApplyHeader(reinterpret_cast<char *>(query), 0, sizeof(query)).correlationId(1);
+    wrapFrame(q, reinterpret_cast<char *>(query), sizeof(query), MONEY_WIRE_LOWEST).correlationId(1);
     const std::size_t queryLength = money::MessageHeader::encodedLength() + q.encodedLength();
     std::int64_t nextQuery = 0;
     auto offerQueries = [&]

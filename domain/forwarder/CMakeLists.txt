@@ -20,13 +20,15 @@ add_library(ct_forwarder_domain STATIC ${CT_FORWARDER_DOMAIN_SOURCES})
 add_library(cluster_tools::forwarder_domain ALIAS ct_forwarder_domain)
 set_target_properties(ct_forwarder_domain PROPERTIES EXPORT_NAME forwarder_domain) # the package component (cmake/Package.cmake)
 target_include_directories(ct_forwarder_domain PUBLIC
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/domain/include>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_features(ct_forwarder_domain PUBLIC cxx_std_20)
 target_compile_options(ct_forwarder_domain PRIVATE -Wall -Wextra -Wpedantic)
 
 if(BUILD_TESTING OR CT_FORWARDER_TEST_BUILDS)
     add_library(ct_forwarder_domain_seamed STATIC ${CT_FORWARDER_DOMAIN_SOURCES})
-    target_include_directories(ct_forwarder_domain_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_include_directories(ct_forwarder_domain_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${PROJECT_SOURCE_DIR}/domain/include")
     target_compile_definitions(ct_forwarder_domain_seamed PUBLIC CT_TEST_SEAMS=1)
     target_compile_options(ct_forwarder_domain_seamed PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -40,6 +42,8 @@ if(BUILD_TESTING)
         tests/SendRingTest.cpp
         tests/EpochBinderTest.cpp
         tests/AdmissionWatcherTest.cpp
+        tests/StartCheckTest.cpp
+        tests/MatchProofTest.cpp
         tests/ResyncMachineTest.cpp
         tests/ResyncPropertyTest.cpp
         tests/BookLadderTest.cpp

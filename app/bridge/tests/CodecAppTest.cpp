@@ -10,6 +10,8 @@
 
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_app_test;
 using cluster_tools::sbe_adapter::bridge_codec::BridgeCodec;
 
@@ -38,7 +40,7 @@ TEST_CASE("CodecAppTest.forwardLatencyAndAckLatency")
     r.bringUp();
     BridgeCodec codec;
     std::uint8_t frame[8192];
-    const std::size_t n61 = codec.encodeRecord(trade.data(), trade.size(), frame, sizeof(frame));
+    const std::size_t n61 = codec.encodeRecord(trade.data(), trade.size(), frame, sizeof(frame), MONEY_WIRE_LOWEST);
     REQUIRE(n61 > 0);
     // a 61 offered OK 25 ms after the ME stamped it
     r.epochBaseUs = ts + 25'000 - r.t.now / (MS / 1000);
@@ -58,7 +60,7 @@ TEST_CASE("CodecAppTest.forwardLatencyAndAckLatency")
         std::memcpy(staged[i].record, trade.data(), TRADE_RECORD_LENGTH);
     }
     std::uint8_t batch[8192];
-    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), batch, sizeof(batch));
+    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), batch, sizeof(batch), MONEY_WIRE_LOWEST);
     r.agent->onOfferOk(batch, n62);
     CHECK(r.agent->forwardLatency().count == 65);
     // a timestamp in the future of this host's clock: an anomaly, nothing recorded

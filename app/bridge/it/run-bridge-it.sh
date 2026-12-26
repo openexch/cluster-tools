@@ -2105,7 +2105,7 @@ drill_rk12_fill() { # binary
     [ "$(counter_delta core_gate_auto_reopen_total "$REOPEN0")" = 0 ] || FAILS+=("an automatic OPEN after SOURCE_SCHEMA")
     gate_after "$GMARK" | awk '$2=="OPEN"' | has_line && FAILS+=("gate --watch shows an OPEN before the operator's open")
     # The SOURCE_SCHEMA reach-clear keeps NONGAP_AWAITING_OPEN, so the operator's open is the
-    # acknowledgement form (OPEN GLOBAL reason BRIDGE_HALT; OPEN ADMIN is REJECTED 45 HALT_HOLDER_PENDING)
+    # acknowledgement form (OPEN GLOBAL reason BRIDGE_HALT; OPEN ADMIN is REJECTED HALT_HOLDER_PENDING)
     t1core open --ack-halt > "$D/ev/open.txt" 2>&1; grep -q 'result=ACCEPTED' "$D/ev/open.txt" || FAILS+=("open: $(cat "$D/ev/open.txt")")
     run_story --from $((r + 1)) --timeout 120000 > "$D/ev/run-end.txt" 2>&1 || FAILS+=("rounds $((r + 1))..")
     quiescent "$N" 30000 || FAILS+=("quiescence")

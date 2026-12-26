@@ -7,9 +7,12 @@
 #include "doctest/doctest.h"
 
 #include <cstdint>
+#include <exception>
+#include <string>
 #include <vector>
 
 #include "cluster_tools/build_info.h"
+#include "cluster_tools/domain/CoreNames.h"
 
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
@@ -17,6 +20,11 @@
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
+#include "com_openexchange_core_infrastructure_generated/FeedHaltReason.h"
+#include "com_openexchange_core_infrastructure_generated/GateReason.h"
+#include "com_openexchange_core_infrastructure_generated/GateState.h"
+#include "com_openexchange_core_infrastructure_generated/HaltedBy.h"
 #include "com_openexchange_core_infrastructure_generated/MarketTick.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
@@ -59,23 +67,25 @@ TEST_CASE("build info names the schemas this binary speaks")
     CHECK(money::MessageHeader::sbeSchemaId() == 2);
     CHECK(me::MessageHeader::sbeSchemaId() == 1);
     CHECK(journal::MessageHeader::sbeSchemaId() == 4);
-    // The pins of / dependencies.lock: money v12, order v13, ME journal v2.
-    CHECK(money::MessageHeader::sbeSchemaVersion() == 12);
-    CHECK(me::MessageHeader::sbeSchemaVersion() == 13);
+    // The pins of / dependencies.lock: money v14, order v14, ME journal v2.
+    CHECK(money::MessageHeader::sbeSchemaVersion() == 14);
+    CHECK(me::MessageHeader::sbeSchemaVersion() == 14);
     CHECK(journal::MessageHeader::sbeSchemaVersion() == 2);
 }
 
-TEST_CASE("v7/v12 block lengths: the layouts the engines encode")
+TEST_CASE("block lengths: the layouts the engines encode")
 {
-    CHECK(money::AdmissionState::sbeBlockLength() == 27);    // v6 was 23: gateReasons (4) appended
+    CHECK(money::AdmissionState::sbeBlockLength() == 28);    // v7 was 27: haltedBy (1) appended in v14
+    CHECK(money::CoreConfigReport::Markets::sbeBlockLength() == 103); // haltedBy (1) appended in v14
+    CHECK(money::CoreConfigReport::Markets::haltedByEncodingOffset() == 102);
     CHECK(money::RegisterSession::sbeBlockLength() == 31);
-    CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 89); // v6 was 80: releaseScope + expectedOldRemaining
+    CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 97); // v7 was 89: executeBeforeUs appended in v14
     CHECK(me::ClusterHeartbeat::sbeBlockLength() == 17);     // v11 was 9: meEpoch appended
     CHECK(me::EngineConfig::sbeBlockLength() == 35);         // v11 was 17: four v12 root fields
-    CHECK(me::DurableOrderCommand::sbeBlockLength() == 80);  // v11 was 71: timeInForce + expectedOldRemaining
+    CHECK(me::DurableOrderCommand::sbeBlockLength() == 88);  // v12 was 80: executeBeforeUs appended in v14
 }
 
-TEST_CASE("forwarder floors: the templates the forwarder reads and writes exist at their v7/v12 layouts")
+TEST_CASE("forwarder floors: the templates the forwarder reads and writes exist at their layouts")
 {
     // dependencies.lock requires money 65/101 and match 10; the forwarder's fixed frame sizes
     // follow from these block lengths.
@@ -83,15 +93,21 @@ TEST_CASE("forwarder floors: the templates the forwarder reads and writes exist 
     CHECK(money::RequestPendingDispatch::sbeBlockLength() == 20);
     CHECK(money::OrderReject::sbeTemplateId() == 101);
     CHECK(money::MeDispatch::sbeTemplateId() == 104);
-    CHECK(money::MeDispatch::sbeBlockLength() == 89);
+    CHECK(money::MeDispatch::sbeBlockLength() == 97);
     CHECK(money::MeDispatch::releaseScopeSinceVersion() == 7);
     CHECK(money::MeDispatch::expectedOldRemainingSinceVersion() == 7);
+    CHECK(money::MeDispatch::executeBeforeUsId() == 17);
+    CHECK(money::MeDispatch::executeBeforeUsSinceVersion() == 14);
+    CHECK(money::MeDispatchBatch::Dispatches::executeBeforeUsId() == 17);
+    CHECK(money::MeDispatchBatch::Dispatches::executeBeforeUsSinceVersion() == 14);
     CHECK(money::PendingDispatchEnd::sbeBlockLength() == 20);
     CHECK(me::ReleaseCommandIds::sbeTemplateId() == 10);
     CHECK(me::ReleaseCommandIds::sbeBlockLength() == 8);
     CHECK(me::ReleaseCommandIds::Releases::sbeBlockLength() == 17);
     CHECK(me::DurableOrderCommand::timeInForceSinceVersion() == 12);
     CHECK(me::DurableOrderCommand::expectedOldRemainingSinceVersion() == 12);
+    CHECK(me::DurableOrderCommand::executeBeforeUsId() == 15);
+    CHECK(me::DurableOrderCommand::executeBeforeUsSinceVersion() == 14);
 }
 
 TEST_CASE("RegisterSession: Java golden decodes, C++ re-encodes byte-equal")
@@ -173,6 +189,7 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
         CHECK(entries.timeInForce() == 2);
         CHECK(entries.releaseScope() == money::ReleaseScope::ORDER);
         CHECK(entries.expectedOldRemaining() == 1'100'000'000LL + i);
+        CHECK(entries.executeBeforeUs() == 1'200'000'000LL + i);
         i++;
     }
 
@@ -198,7 +215,8 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
             .budget(900'000'000 + k)
             .timeInForce(2)
             .releaseScope(money::ReleaseScope::ORDER)
-            .expectedOldRemaining(1'100'000'000LL + k);
+            .expectedOldRemaining(1'100'000'000LL + k)
+            .executeBeforeUs(1'200'000'000LL + k);
     }
     mine.resize(money::MessageHeader::encodedLength() + encoder.encodedLength());
     CHECK(mine == golden);
@@ -206,8 +224,7 @@ TEST_CASE("MeDispatchBatch: Java golden decodes entry by entry, C++ re-encodes b
 
 TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals match's Java encoder bytes")
 {
-    // At ME v12: the 12 intent fields copied, dispatchSeq dropped,
-    // timeInForce and expectedOldRemaining now carried (closed by the v12 template 9 tail).
+    // every intent field copied, dispatchSeq and releaseScope dropped.
     // Entry 1 of the batch golden is the source.
     std::vector<std::uint8_t> golden = JAVA_ME_DISPATCH_BATCH;
     money::MessageHeader header(bytes(golden), 0, golden.size(), 0);
@@ -232,20 +249,21 @@ TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals m
         .orderType(entries.orderType())
         .orderSide(entries.side())
         .timeInForce(entries.timeInForce())
-        .expectedOldRemaining(entries.expectedOldRemaining());
+        .expectedOldRemaining(entries.expectedOldRemaining())
+        .executeBeforeUs(entries.executeBeforeUs());
     mine.resize(me::MessageHeader::encodedLength() + command.encodedLength());
     CHECK(mine == JAVA_DURABLE_ORDER_COMMAND);
     me::MessageHeader meHeader(bytes(mine), 0, mine.size(), 0);
-    CHECK(meHeader.version() == 13); // this build speaks v13, the ME's wire floor
+    CHECK(meHeader.version() == 14); // this build speaks v14, the ME's wire floor
 }
 
-TEST_CASE("ClusterHeartbeat v13 (block 17, sentAtUs) decodes with the frame's own blockLength and version")
+TEST_CASE("ClusterHeartbeat (block 17, sentAtUs) decodes with the frame's own blockLength and version")
 {
     std::vector<std::uint8_t> golden = JAVA_CLUSTER_HEARTBEAT;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 21);
     CHECK(h.blockLength() == 17);
-    CHECK(h.version() == 13);
+    CHECK(h.version() == 14);
     me::ClusterHeartbeat hb(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(hb.nodeId() == 2);
     CHECK(hb.sentAtUs() == 1'700'000'000'123'456LL);
@@ -267,7 +285,7 @@ TEST_CASE("OrderStatusBatch: Java golden decodes entry by entry through the gene
     std::vector<std::uint8_t> golden = JAVA_ORDER_STATUS_BATCH;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 24);
-    CHECK(h.version() == 13);
+    CHECK(h.version() == 14);
     me::OrderStatusBatch batch(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(batch.marketId() == 7);
     CHECK(batch.sentAtUs() == 1'700'000'000'456'789LL);
@@ -336,7 +354,7 @@ TEST_CASE("market-data floors: ids, block lengths and group headers of 22, 25, 2
     CHECK(money::MarketTick::sbeTemplateId() == 60);
     CHECK(money::MarketTick::sbeBlockLength() == 52);
     CHECK(money::MarketTick::sbeSchemaId() == 2);
-    CHECK(money::MarketTick::sbeSchemaVersion() == 12);
+    CHECK(money::MarketTick::sbeSchemaVersion() == 14);
 }
 
 TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
@@ -345,7 +363,7 @@ TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 22);
     CHECK(h.blockLength() == 44);
-    CHECK(h.version() == 13);
+    CHECK(h.version() == 14);
     me::BookSnapshot s(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(s.marketId() == 3);
     CHECK(s.sentAtUs() == 1'700'000'000'000'000LL + 0x0000010203040506LL);
@@ -382,7 +400,7 @@ TEST_CASE("BookDelta 80 changes: Java golden decodes through the generated codec
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 25);
     CHECK(h.blockLength() == 52);
-    CHECK(h.version() == 13);
+    CHECK(h.version() == 14);
     me::BookDelta d(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(d.marketId() == 3);
     CHECK(d.sentAtUs() == 1'700'000'000'555'000LL);
@@ -458,7 +476,7 @@ TEST_CASE("MarketTick 60: Java golden decodes, C++ re-encodes byte-equal")
     CHECK(h.templateId() == 60);
     CHECK(h.blockLength() == 52);
     CHECK(h.schemaId() == 2);
-    CHECK(h.version() == 12);
+    CHECK(h.version() == 14);
     money::MarketTick t(bytes(golden), money::MessageHeader::encodedLength(), golden.size(), h.blockLength(), h.version());
     CHECK(t.marketId() == 3);
     CHECK(t.bookVersion() == 0x0102030405060708LL);
@@ -480,4 +498,43 @@ TEST_CASE("MarketTick 60: Java golden decodes, C++ re-encodes byte-equal")
         .meEpoch(0x2122232425262728LL);
     mine.resize(money::MessageHeader::encodedLength() + encoder.encodedLength());
     CHECK(mine == golden);
+}
+
+namespace
+{
+
+// The name the generated enum gives a raw byte, or "unknown N" where the schema defines none.
+template <typename Enum>
+std::string schemaName(std::uint8_t raw)
+{
+    try
+    {
+        const std::string name = Enum::c_str(Enum::get(raw));
+        return "NULL_VALUE" == name ? "unknown " + std::to_string(raw) : name;
+    }
+    catch (const std::exception &)
+    {
+        return "unknown " + std::to_string(raw);
+    }
+}
+
+}
+
+TEST_CASE("the printed names of the gate and halt codes are the money schema's, for every byte")
+{
+    namespace names = cluster_tools::domain::core_names;
+    for (int v = 0; v <= 255; v++)
+    {
+        const auto raw = static_cast<std::uint8_t>(v);
+        CAPTURE(v);
+        CHECK(names::gateState(raw) == schemaName<money::GateState>(raw));
+        CHECK(names::haltedBy(raw) == schemaName<money::HaltedBy>(raw));
+        CHECK(names::feedHaltReason(raw) == schemaName<money::FeedHaltReason>(raw));
+        CHECK(names::gateReason(raw) == schemaName<money::GateReason>(raw));
+    }
+    CHECK(names::gateReasons(0) == "none");
+    CHECK(names::gateReasons((1u << 9) | (1u << 10) | (1u << 11)) == "START_CHECK, CORE_BEHIND, MATCH_BEHIND");
+    CHECK(names::gateReasons((1u << 5) | (1u << 13)) == "GENESIS, NO_MATCHING");
+    CHECK(names::gateReasons(1u << 12) == "unknown 12"); // reserved
+    CHECK(names::gateReasons((1u << 5) | (1u << 31)) == "GENESIS, unknown 31");
 }

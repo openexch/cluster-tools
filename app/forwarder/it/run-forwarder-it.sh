@@ -1,42 +1,39 @@
 #!/bin/bash
 # The T1 forwarder integration run, one host, serial. Starts:
 #   - the C media driver built from the verified Aeron tree (shared by the forwarders and the drivers),
-#   - a 3-node core (core-cluster.jar at b05b8e8, the dispatch-anomaly amendments included),
-#   - a 3-node ME (match-cluster.jar at 68a9375 + the epoch hello; config mode, behaviour 2),
+#   - a 3-node core (core-cluster.jar) and ct-bridge,
+#   - a 3-node ME (match-cluster.jar; config mode, behaviour 2),
 #   - fwdA / fwdB (this build's ct-forwarder; the never-published ct_forwarder_nc_noresync for the negative control),
 #   - ItCoreDriver.java / ItMeDriver.java (single-file sources, one per Aeron version).
-# Then genesis (ME FRESH behaviour 2 with a random genesisId; core CoreConfig 1 -> 3 bound to it, OPEN GLOBAL, deposits)
+# Then genesis (ME FRESH behaviour 2 with a random genesisId; core CoreConfig 1 bound to it, OPEN GLOBAL, deposits)
 # and the scenarios below, each ending at a two-sample quiescence barrier and the delivery oracle.
 #
-# NO BRIDGE: the Java bridge at b05b8e8 still speaks the v5 journal, so no ME
-# outcome reaches the behaviour-3 core and every minted CREATE stays pending at the core. The oracle is therefore the
-# delivery half of O-F1..O-F4: every CREATE pending at the core (the tap's RequestPendingDispatch scan) rests at the ME
-# exactly once (ME RequestOpenOrdersSnapshot: one leg per omsOrderId, the two sets equal), and the ME's refusal counters
-# stay 0 (O-F1). The load is non-crossing LIMIT GTC buys, so every applied CREATE rests. T1-A, T1-F, T1-G and the
-# "nothing pending" rows need the C++ bridge (IT_BRIDGE) and are not run without it.
+# The bridge and fwdA start before the core genesis: the core closes its gate (NO_MATCHING) 5 s after its CoreConfig
+# while one of the two is not registered, and refuses the OPEN until both are. The oracle: nothing is pending at the core
+# (the tap's RequestPendingDispatch scan), every order rests at the ME exactly once (ME RequestOpenOrdersSnapshot), the
+# ME's refusal counters stay 0 (O-F1) and the bridge fed every record. The load is non-crossing LIMIT GTC buys, so every
+# applied CREATE rests.
 #
 # Usage: app/forwarder/it/run-forwarder-it.sh <cmake-build-dir> <core-cluster.jar> <match-cluster.jar> [scenario ...]
 # Scenarios (default all, in this order): clean keepalive restart sigterm core-leader me-leader rolling nc-noresync
 #   fatal-aeron epoch-fence
 # Env: IT_WORK (work dir, default mktemp), IT_KEEP=1 keep it, IT_RATE (commands/s, default 200), IT_SECONDS (default 10).
 #
-# (the gate): IT_BRIDGE=<ct-bridge> adds the C++ bridge in external mode on the runner's
-# driver, its sources the three ME nodes' own journal archives (localhost:ME_BASE + 100 i + 10, stream 4001 / control
-# 4010 / replay 9101, MTU 1408), key 3:BRIDGE. The genesis changes: the ME's FRESH record reaches the core through the
-# bridge (ItCoreDriver genesis ... via-bridge, the await-bound shape), the ME ledger capacity is 4096 (IT_ME_LEDGER).
-# The oracle then also requires the "nothing pending" row (O-F4: the tap's 65 {0, 4096} answers 0), no
-# duplicate leg at the ME, and the bridge lines: bridge_halted 0, no FeedHalt, bridge_core_cursor ==
-# match_engine_next_journal_seq - 1 on the ME leader (every record fed). Scenarios added: t1g (ct_forwarder_tc_corrupt:
+# The bridge is ct-bridge of the build (IT_BRIDGE names another binary), in external mode on the runner's driver, its
+# sources the three ME nodes' own journal archives (localhost:ME_BASE + 100 i + 10, stream 4001 / control 4010 / replay
+# 9101, MTU 1408), key 3:BRIDGE. The ME's FRESH record reaches the core through it. The ME ledger capacity is 4096
+# (IT_ME_LEDGER). The oracle's bridge lines: bridge_halted 0, no FeedHalt, bridge_core_cursor ==
+# match_engine_next_journal_seq - 1 on the ME leader (every record fed). More scenarios: t1g (ct_forwarder_tc_corrupt:
 # the INVALID carrier resolved through the ME), of2 (ct-journal-tail over each ME archive), bridge-stop (T1-A's bridge
 # SIGSTOP across a forwarder SIGKILL). IT_BRIDGE_MODE=embedded runs the bridge on its own embedded driver (one T1-K run).
-# Also with the bridge: O-F4's backlog and ledger-size rows in every oracle, T1-A's split of the restarted fwdA's frames
+# Also: O-F4's backlog and ledger-size rows in every oracle, T1-A's split of the restarted fwdA's frames
 # (suppressed + first records), T1-G's core ME_INVALID terminal count, and the REDs nc-refuse (ct_forwarder_nc_refuse_tc
 # on T1-G: must FAIL O-F4) and nc-norelease (ct_forwarder_nc_norelease as fwdA and fwdB on T1-F: must FAIL the backlog and
 # ledger-size rows; the ledger row cannot fail, see the scenario). Both REDs leave the core polluted: run them last,
-# each on its own topology. The load's users hit the core's per-user open-order cap (reject reason 32) after about 12.7k
-# resting orders: a run of every scenario on one topology saturates it before nc-noresync, so split long runs.
+# each on its own topology. The load's 100 users hit the core's per-user open-order cap (reject reason 32) after about
+# 25k resting orders: split a run that places more.
 #
-# (the gate rows; all need IT_BRIDGE): IT_HARNESS=<feed-harness.jar> (the
+# (the gate rows): IT_HARNESS=<feed-harness.jar> (the
 # core harness) runs `t1-core dump --orders` / `invariants` / `probe-cancel` against this core
 # (T1_CORE_INGRESS / T1_AERON_DIR set from the runner's ingress and driver). Rows:
 #   t1f (extended)  fwdA = ct_forwarder_tc_capture (FWD_CAPTURE_DIR), fwdB normal; after the barrier one captured late
@@ -64,6 +61,8 @@
 #                   CREATE is pending because no forwarder runs, are quarantined and their exits accepted. While no
 #                   forwarder runs both stay in the core's book, one cancel is pending and the other exit waits; once fwdA
 #                   is back both leave it CANCELLED, neither rests at the ME, and the oracle holds
+#   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 to 22 s: a
+#                   MARKET, an IOC and a FOK never execute late, a fired stop order and a LIMIT GTC do
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
 set -uo pipefail
 
@@ -86,6 +85,7 @@ AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
 [ -x "$FWD" ] || { echo "FATAL: ct-forwarder not built" >&2; exit 1; }
 [ -x "$AERONMD" ] || { echo "FATAL: aeronmd not built" >&2; exit 1; }
 RATE=${IT_RATE:-200}
+USERS=100
 # IT_ME_MARKETS (default 1) markets configured at the ME genesis (ItMeDriver T1_ME_MARKETS); the rows run
 # 5 so the "markets 2..5" lines judge configured markets that no command touches
 export T1_ME_MARKETS=${IT_ME_MARKETS:-1}
@@ -167,9 +167,8 @@ start_ae() { # node
 start_me() { # node
     local i=$1
     mkdir -p "$W/me$i"
-    # With the bridge the ME journals its settlement records (schema 4) into its journal archive
-    local journalEnv=()
-    [ -n "${IT_BRIDGE:-}" ] && journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true
+    # The ME journals its settlement records (schema 4) into its journal archive, the bridge's source
+    local journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true
         SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
         SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
         SETTLEMENT_JOURNAL_DIR="$W/me-journal")
@@ -294,12 +293,33 @@ result() { # name ok detail
 LOAD_TAG=0
 load_bg() { # seconds -> starts the load in the background (LOAD_PID)
     LOAD_TAG=$((LOAD_TAG + 1))
-    core_driver load "$DRIVER_DIR" "$CORE_INGRESS" "$1" "$RATE" 50 "$LOAD_TAG" > "$W/load$LOAD_TAG.log" 2>&1 &
+    core_driver load "$DRIVER_DIR" "$CORE_INGRESS" "$1" "$RATE" "$USERS" "$LOAD_TAG" > "$W/load$LOAD_TAG.log" 2>&1 &
     LOAD_PID=$!
 }
 
-# The barrier and the delivery oracle. Prints the verdict line; returns 0 when every pending CREATE rests at the ME once.
+# The barrier and the delivery oracle. Prints the verdict line; returns 0 when nothing is pending and every order rests once:
+# the resting legs at the ME are exactly the orders the core accepted from the loads, plus OTHER_LEGS. A scenario states
+# there how many orders it places itself (+) or ends without a leg (-). An order the ME refuses is answered at the core, so
+# it is neither pending nor a second leg: only the count and the ME's own refusal counters show it. A core leader change
+# loses answers: such a scenario passes ORACLE_ANSWERS_LOST=1, and up to the number of unanswered orders may rest on top.
 ORACLE_DETAIL=""
+OTHER_LEGS=0
+ORACLE_LEGS=""
+oracle_legs() { # legs -> ORACLE_LEGS; 1 when an accepted order has no leg, or a leg has no accepted order
+    local want lost extra ended
+    read -r ended want lost < <(cat /dev/null "$W"/load[0-9]*.log 2> /dev/null | awk '/^LOAD sent=/ {
+        for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+        n++; w += v["accepted"]; l += v["sent"] - v["rejects"] - v["accepted"] } END { print n + 0, w + 0, l + 0 }')
+    want=$((want + OTHER_LEGS)); extra=$(($1 - want))
+    ORACLE_LEGS="legs $1 of $want accepted (unanswered $lost, by the scenarios $OTHER_LEGS)"
+    [ "$ended" = "$LOAD_TAG" ] || { ORACLE_LEGS="$ORACLE_LEGS LOADS NOT ENDED: $ended of $LOAD_TAG"; return 1; }
+    [ $extra -eq 0 ] && return 0
+    if [ "${ORACLE_ANSWERS_LOST:-0}" = 1 ] && [ $extra -gt 0 ] && [ $extra -le "$lost" ]; then
+        ORACLE_LEGS="$ORACLE_LEGS, $extra more whose answer was lost"; OTHER_LEGS=$((OTHER_LEGS + extra)); return 0
+    fi
+    ORACLE_LEGS="$ORACLE_LEGS LEGS WRONG by $extra"
+    return 1
+}
 oracle() { # label port...
     local label=$1; shift
     local deadline=$((SECONDS + 90))
@@ -322,7 +342,7 @@ oracle() { # label port...
     legs1=$(wc -l < "$W/open-$label.1" 2>/dev/null || echo -1)
     legs2=$(wc -l < "$W/open-$label.txt" 2>/dev/null || echo -2)
     core_driver pending "$DRIVER_DIR" "$CORE_INGRESS" "$W/pending-$label.txt" "$GENESIS" > "$W/pending-$label.log" 2>&1
-    ORACLE_DETAIL=$(ORACLE_WITH_BRIDGE=$BRIDGE_BIN python3 -I - "$W/pending-$label.txt" "$W/open-$label.txt" "$legs1" "$legs2" <<'PY'
+    ORACLE_DETAIL=$(python3 -I - "$W/pending-$label.txt" "$W/open-$label.txt" "$legs1" "$legs2" <<'PY'
 import sys
 pending_path, open_path, legs1, legs2 = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 try:
@@ -334,35 +354,35 @@ creates = {int(p[1]) for p in pending if int(p[3]) == 0}
 kinds = {int(p[3]) for p in pending}
 oms = [int(l[1]) for l in legs]
 dup = len(oms) - len(set(oms))
-missing = sorted(creates - set(oms))
-extra = sorted(set(oms) - creates)
-import os
-if os.environ.get("ORACLE_WITH_BRIDGE"):
-    # The ME outcomes reach the core through the bridge: O-F4 nothing pending; every order rests once
-    missing, extra = sorted(creates), []
-ok = legs1 == legs2 and dup == 0 and not missing and not extra and kinds <= {0}
-print("%s pending=%d creates=%d legs=%d stable=%s duplicateLegs=%d missing=%d%s extra=%d%s" % (
-    "OK" if ok else "FAIL", len(pending), len(creates), len(oms), legs1 == legs2, dup, len(missing),
-    (" e.g. %s" % missing[:5]) if missing else "", len(extra), (" e.g. %s" % extra[:5]) if extra else ""))
+# The ME outcomes reach the core through the bridge: O-F4 nothing pending; every order rests once
+stuck = sorted(creates)
+ok = legs1 == legs2 and dup == 0 and not stuck and kinds <= {0}
+print("%s pending=%d creates=%d legs=%d stable=%s duplicateLegs=%d%s" % (
+    "OK" if ok else "FAIL", len(pending), len(creates), len(oms), legs1 == legs2, dup,
+    (" stuck e.g. %s" % stuck[:5]) if stuck else ""))
 sys.exit(0 if ok else 1)
 PY
 )
     local rc=$?
-    if [ -n "$BRIDGE_BIN" ]; then bridge_rows || rc=1; fi
+    oracle_legs "$legs2" || rc=1
+    ORACLE_DETAIL="$ORACLE_DETAIL; $ORACLE_LEGS"
+    bridge_rows || rc=1
     local refusals
-    refusals="decode=$(me_counter match_ingress_decode_rejects_total) unauthorized=$(me_counter match_ingress_unauthorized_total) invalidTif=$(me_counter match_durable_invalid_tif_total) invalidSign=$(me_counter match_durable_invalid_sign_total) invalidOwner=$(me_counter match_durable_invalid_owner_id_total) capacity=$(me_counter match_durable_capacity_total) dupSuppressed=$(me_counter match_durable_duplicates_suppressed_total)"
+    refusals="decode=$(me_counter match_ingress_decode_rejects_total) unauthorized=$(me_counter match_ingress_unauthorized_total) invalidTif=$(me_counter match_durable_invalid_tif_total) invalidSign=$(me_counter match_durable_invalid_sign_total) invalidOwner=$(me_counter match_durable_invalid_owner_id_total) capacity=$(me_counter match_durable_capacity_total) invalidExecuteBefore=$(me_counter match_durable_invalid_execute_before_total) tooLate=$(me_counter match_too_late_total) dupSuppressed=$(me_counter match_durable_duplicates_suppressed_total)"
     ORACLE_DETAIL="$ORACLE_DETAIL; ME $refusals"
     log "ORACLE $label: $ORACLE_DETAIL"
     if [ $rc -ne 0 ]; then return 1; fi
-    # T1-G's corrupted commands are journalled INVALID on purpose: they are the declared exception (EXPECT_INVALID_TIF)
+    # The declared exceptions: T1-G's corrupted commands are journalled INVALID on purpose (EXPECT_INVALID_TIF), and
+    # late-orders delivers immediate orders after their time limit (EXPECT_TOO_LATE)
     case "$refusals" in
-        *"decode=0 unauthorized=0 invalidTif=${EXPECT_INVALID_TIF:-0} invalidSign=0 invalidOwner=0 capacity=0 "*) return 0 ;;
+        *"decode=0 unauthorized=0 invalidTif=${EXPECT_INVALID_TIF:-0} invalidSign=0 invalidOwner=0 capacity=0 invalidExecuteBefore=0 tooLate=${EXPECT_TOO_LATE:-0} "*) return 0 ;;
         *) ORACLE_DETAIL="$ORACLE_DETAIL (O-F1 refusal counter non-zero)"; return 1 ;;
     esac
 }
 
 # ---------------------------------------------------------------- the C++ bridge
-BRIDGE_BIN=${IT_BRIDGE:-}
+BRIDGE_BIN=${IT_BRIDGE:-$(find "$BUILD/app/bridge" -maxdepth 1 -name ct-bridge -type f -perm -u+x 2> /dev/null | head -1)}
+[ -x "$BRIDGE_BIN" ] || { echo "FATAL: ct-bridge not built (-DWITH_BRIDGE=ON)" >&2; exit 1; }
 BRIDGE_PORT=24009
 JTAIL=$(find "$BUILD" -name ct-journal-tail -type f -perm -u+x | head -1)
 bridge_metric() { metric "http://127.0.0.1:$BRIDGE_PORT/metrics" "$1"; }
@@ -382,7 +402,6 @@ start_bridge() { # [binary]
 }
 # The bridge rows (appended to ORACLE_DETAIL; 1 when one fails).
 bridge_rows() {
-    [ -z "$BRIDGE_BIN" ] && return 0
     local l next cursor halts halted
     for _ in $(seq 1 60); do
         l=$(leader_of me) || { sleep 1; continue; }
@@ -413,23 +432,18 @@ for _ in $(seq 1 120); do leader_of ae > /dev/null && leader_of me > /dev/null &
 log "core leader $(leader_of ae), ME leader $(leader_of me)"
 GENESIS=$(python3 -I -c 'import secrets; print(hex(secrets.randbits(62) | 1))')
 log "genesis $GENESIS"
-ME_LEDGER=100000
-[ -n "$BRIDGE_BIN" ] && ME_LEDGER=${IT_ME_LEDGER:-4096}
+ME_LEDGER=${IT_ME_LEDGER:-4096}
 me_driver genesis "$DRIVER_DIR" "$ME_INGRESS" "$GENESIS" "$ME_LEDGER" > "$W/me-genesis.log" 2>&1 || { cat "$W/me-genesis.log"; echo "FATAL: ME genesis"; exit 1; }
-if [ -n "$BRIDGE_BIN" ]; then
-    # First: one ct-journal-tail against ME node 0's archive on the T1-FB port and stream (a wrong value costs the run)
-    "$JTAIL" --aeron-dir "$DRIVER_DIR" --archive "localhost:$((ME_BASE + 10))" --control-stream 4010 --journal-stream 4001 \
-        --channel aeron:ipc --replay-stream 9102 --local-host localhost --journal-mtu 1408 --from-seq 1 --to-seq 1 \
-        --timeout-ms 20000 > "$W/note6-journal-tail.txt" 2> "$W/note6-journal-tail.err"
-    rc=$?; log "ct-journal-tail localhost:$((ME_BASE + 10)) stream 4010: exit $rc, $(head -c 200 "$W/note6-journal-tail.txt")"
-    [ $rc -eq 0 ] || { tail -5 "$W/note6-journal-tail.err"; echo "FATAL: the ME journal archive is not where T1-FB expects it"; exit 1; }
-    start_bridge
-    core_driver genesis "$DRIVER_DIR" "$CORE_INGRESS" "$GENESIS" "$ME_LEDGER" 50 via-bridge > "$W/core-genesis.log" 2>&1 || { cat "$W/core-genesis.log"; tail -20 "$W/bridge.log"; echo "FATAL: core genesis through the bridge"; exit 1; }
-else
-core_driver genesis "$DRIVER_DIR" "$CORE_INGRESS" "$GENESIS" 100000 50 > "$W/core-genesis.log" 2>&1 || { cat "$W/core-genesis.log"; echo "FATAL: core genesis"; exit 1; }
-fi
-cat "$W/me-genesis.log" "$W/core-genesis.log" | grep -E "EPOCH|OPEN|DEPOSITED|CoreConfig"
+# First: one ct-journal-tail against ME node 0's archive on the T1-FB port and stream (a wrong value costs the run)
+"$JTAIL" --aeron-dir "$DRIVER_DIR" --archive "localhost:$((ME_BASE + 10))" --control-stream 4010 --journal-stream 4001 \
+    --channel aeron:ipc --replay-stream 9102 --local-host localhost --journal-mtu 1408 --from-seq 1 --to-seq 1 \
+    --timeout-ms 20000 > "$W/note6-journal-tail.txt" 2> "$W/note6-journal-tail.err"
+rc=$?; log "ct-journal-tail localhost:$((ME_BASE + 10)) stream 4010: exit $rc, $(head -c 200 "$W/note6-journal-tail.txt")"
+[ $rc -eq 0 ] || { tail -5 "$W/note6-journal-tail.err"; echo "FATAL: the ME journal archive is not where T1-FB expects it"; exit 1; }
+start_bridge
 start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
+core_driver genesis "$DRIVER_DIR" "$CORE_INGRESS" "$GENESIS" "$USERS" > "$W/core-genesis.log" 2>&1 || { cat "$W/core-genesis.log"; tail -n 20 "$W/bridge.log" "$W/fwdA.log"; echo "FATAL: core genesis through the bridge"; exit 1; }
+cat "$W/me-genesis.log" "$W/core-genesis.log" | grep -E "EPOCH|OPEN|DEPOSITED|CoreConfig"
 wait_ready 24001 60 || { tail -50 "$W/fwdA.log"; echo "FATAL: fwdA never ready"; exit 1; }
 log "fwdA ready: $(curl -s http://127.0.0.1:24001/health)"
 
@@ -451,10 +465,10 @@ run_scenario() {
         c1=$(fwd_metric 24001 'forwarder_session_reconnect_total{cluster="core"}'); m1=$(fwd_metric 24001 'forwarder_session_reconnect_total{cluster="me"}')
         if [ "$c0" = "$c1" ] && [ "$m0" = "$m1" ] && ready 24001; then result keepalive ok "reconnects core $c1 me $m1 unchanged over 15 s, ready";
         else result keepalive fail "reconnects core $c0->$c1 me $m0->$m1"; fi ;;
-    restart) # T1-A: SIGKILL fwdA at 5 s of load, restart; RESYNC(0) re-sends every pending command. With IT_BRIDGE the
+    restart) # T1-A: SIGKILL fwdA at 5 s of load, restart; RESYNC(0) re-sends every pending command. The
         # bridge is SIGSTOPped first and SIGCONTed after the load (its session was closed: it reconnects or exits 70)
         local d0; d0=$(me_counter match_durable_duplicates_suppressed_total)
-        [ -n "$BRIDGE_BIN" ] && kill -STOP "${PID[bridge]}"
+        kill -STOP "${PID[bridge]}"
         load_bg "$SECONDS_LOAD"; sleep 5
         kill -9 "${PID[fwdA]}"; wait_exit fwdA 5
         sleep 1
@@ -463,25 +477,21 @@ run_scenario() {
         local seqR dR; seqR=$(me_counter match_engine_next_journal_seq); dR=$(me_counter match_durable_duplicates_suppressed_total)
         start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
         wait "$LOAD_PID"; grep LOAD "$W/load$LOAD_TAG.log"
-        if [ -n "$BRIDGE_BIN" ]; then
-            kill -CONT "${PID[bridge]}"; sleep 12
-            if ! kill -0 "${PID[bridge]}" 2>/dev/null; then wait "${PID[bridge]}"; log "bridge exited $? after SIGCONT: restarted"; start_bridge;
-            else log "bridge alive after SIGCONT: sessions $(bridge_metric bridge_client_sessions_opened_total)"; fi
-        fi
+        kill -CONT "${PID[bridge]}"; sleep 12
+        if ! kill -0 "${PID[bridge]}" 2>/dev/null; then wait "${PID[bridge]}"; log "bridge exited $? after SIGCONT: restarted"; start_bridge;
+        else log "bridge alive after SIGCONT: sessions $(bridge_metric bridge_client_sessions_opened_total)"; fi
         if oracle restart 24001; then
             local d1; d1=$(me_counter match_durable_duplicates_suppressed_total)
-            local split="" splitOk=0
-            if [ -n "$BRIDGE_BIN" ]; then
-                local l next sent first
-                l=$(leader_of me); next=$(metric "http://127.0.0.1:$(node_port $ME_BASE $l)/metrics" match_engine_next_journal_seq)
-                sent=$(fwd_metric 24001 'forwarder_dispatch_sent_total{template="9"}') # commands; template 10 carries release entries (record 4)
-                "$JTAIL" --aeron-dir "$DRIVER_DIR" --archive "localhost:$((ME_BASE + 100 * l + 10))" --control-stream 4010 \
-                    --journal-stream 4001 --channel aeron:ipc --replay-stream 9130 --local-host localhost --journal-mtu 1408 \
-                    --from-seq "$seqR" --to-seq $((next - 1)) --timeout-ms 120000 > "$W/t1a-me$l.txt" 2> "$W/t1a-me$l.err"
-                first=$(awk '/^FRAME / && / template=3 / { n++ } END { print n + 0 }' "$W/t1a-me$l.txt")
-                split="; T1-A: restarted fwdA sent $sent commands (template 9) = suppressed $((d1 - dR)) + first records $first (journal seq $seqR..$((next - 1)))"
-                [ "$sent" -gt 0 ] && [ "$sent" = $((d1 - dR + first)) ] || splitOk=1
-            fi
+            local split splitOk=0
+            local l next sent first
+            l=$(leader_of me); next=$(metric "http://127.0.0.1:$(node_port $ME_BASE $l)/metrics" match_engine_next_journal_seq)
+            sent=$(fwd_metric 24001 'forwarder_dispatch_sent_total{template="9"}') # commands; template 10 carries release entries (record 4)
+            "$JTAIL" --aeron-dir "$DRIVER_DIR" --archive "localhost:$((ME_BASE + 100 * l + 10))" --control-stream 4010 \
+                --journal-stream 4001 --channel aeron:ipc --replay-stream 9130 --local-host localhost --journal-mtu 1408 \
+                --from-seq "$seqR" --to-seq $((next - 1)) --timeout-ms 120000 > "$W/t1a-me$l.txt" 2> "$W/t1a-me$l.err"
+            first=$(awk '/^FRAME / && / template=3 / { n++ } END { print n + 0 }' "$W/t1a-me$l.txt")
+            split="; T1-A: restarted fwdA sent $sent commands (template 9) = suppressed $((d1 - dR)) + first records $first (journal seq $seqR..$((next - 1)))"
+            [ "$sent" -gt 0 ] && [ "$sent" = $((d1 - dR + first)) ] || splitOk=1
             [ "$d1" -gt "$d0" ] && [ $splitOk -eq 0 ] && result restart ok "$ORACLE_DETAIL; duplicates suppressed $d0 -> $d1 (the restart's resend)$split" \
                 || result restart fail "suppressed $d0 -> $d1$split"
         else result restart fail "$ORACLE_DETAIL"; fi ;;
@@ -500,7 +510,7 @@ run_scenario() {
         for _ in $(seq 1 60); do nl=$(leader_of ae) && [ "$nl" != "$l" ] && break; sleep 0.5; done
         log "new core leader ${nl:-none}"; sleep 2; start_ae "$l"
         wait "$LOAD_PID"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
-        if oracle core-leader 24001; then
+        if ORACLE_ANSWERS_LOST=1 oracle core-leader 24001; then
             local t1b; t1b=$(fwd_metric 24001 'forwarder_resync_total{reason="T1"}')
             [ "$t1b" -gt "$t1a" ] && result core-leader ok "T1 $t1a -> $t1b; $ORACLE_DETAIL" || result core-leader fail "no T1 ($t1a -> $t1b)"
         else result core-leader fail "$ORACLE_DETAIL"; fi ;;
@@ -590,10 +600,12 @@ run_scenario() {
         gate_capture_wait t1g # before the oracle: its `pending` tap uses the same FORWARDER key
         local inv i1 b1; inv=$(curl -s http://127.0.0.1:24001/metrics | awk '$1 ~ /^forwarder_invalid_dispatch_total\{/ { s += $2 } END { print s + 0 }')
         EXPECT_INVALID_TIF=$(( ${i0:-0} + inv ))
+        OTHER_LEGS=$((OTHER_LEGS - inv)) # each corrupted CREATE ends INVALID
         local ok=0; oracle t1g 24001 || ok=1
         i1=$(me_counter match_durable_invalid_tif_total); b1=$(bridge_metric 'bridge_forwarded_records_total{kind="64"}')
         local c1; c1=$(ae_counter core_me_invalid_total)
         local po=0; gate_per_order t1g "$W/capture-t1g/dispatch.map" "$W/events-t1g.txt" 1 || po=1
+        OTHER_LEGS=$((OTHER_LEGS - 1)) # its probe-cancel of one resting order
         gate_events_stop
         kill -TERM "${PID[fwdA]}"; wait_exit fwdA 3; start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001; wait_ready 24001 60
         if [ $ok -eq 0 ] && [ "$inv" -gt 0 ] && [ $((i1 - i0)) = "$inv" ] && [ $((b1 - b0)) -ge "$inv" ] && [ $((c1 - c0)) = "$inv" ] && [ $po -eq 0 ]; then
@@ -1304,14 +1316,15 @@ gate_quarantine_exit() {
     [ $ok -eq 0 ] && result quarantine-exit ok "$detail" || result quarantine-exit fail "$detail"
 }
 
+# shellcheck source=SCRIPTDIR/late-orders.sh
+. "$HERE/late-orders.sh"
+
 gate_scenario() {
     local s=$1
     case "$s" in
     of5)
-        [ -n "$BRIDGE_BIN" ] || { result of5 fail "needs IT_BRIDGE (no outcome reaches the core without it)"; return 0; }
         if gate_first_apply of5 none; then result of5 ok "$GATE_FIRST_APPLY_OUT"; else result of5 fail "$GATE_FIRST_APPLY_OUT"; fi ;;
     of5-meleader)
-        [ -n "$BRIDGE_BIN" ] || { result of5-meleader fail "needs IT_BRIDGE"; return 0; }
         if gate_first_apply of5-meleader me-leader; then result of5-meleader ok "$GATE_FIRST_APPLY_OUT"; else result of5-meleader fail "$GATE_FIRST_APPLY_OUT"; fi
         # the RED half: the same files without the declared window must FAIL "0 inversions" (the window is needed)
         local red rrc
@@ -1321,9 +1334,9 @@ gate_scenario() {
         elif [ $rrc -eq 0 ]; then result of5-meleader-nc fail "INCONCLUSIVE: no inversion inside the window (the ME leader change truncated nothing): $red"
         else result of5-meleader-nc fail "failed for another reason (rc $rrc): $red"; fi ;;
     quarantine-exit)
-        [ -n "$BRIDGE_BIN" ] || { result quarantine-exit fail "needs IT_BRIDGE (no outcome reaches the core without it)"; return 0; }
         [ -f "${IT_CORE_BRIDGE:-}" ] || { result quarantine-exit fail "NOT RUN: IT_CORE_BRIDGE (core-bridge.jar) is not set"; return 0; }
         gate_quarantine_exit ;;
+    late-orders) late_scenario ;;
     t1-names) # ItCoreDriver events prints UNKNOWN_<raw> for an unnamed enum value, no cluster
         local out rc; out=$(core_driver names 2>&1); rc=$?; out=$(tr '\n' ' ' <<< "$out")
         if [ $rc -eq 0 ] && [[ "$out" == *"NAMES PASS"* ]]; then result t1-names ok "$out"
@@ -1355,14 +1368,14 @@ gate_scenario() {
 #                 CONT; when L1 leads STOP it 3 s, CONT; RED when L0 leads again and the TK-C line FAILS, else INCONCLUSIVE
 #   tk-d          tick-broken: fwdA = ct_forwarder_tc_bookdrop, 25 s load at IT_RATE=50: breaks (from_mismatch) > 0,
 #                 recoveries == breaks, max sampled broken age <= 10,600 ms, no tick offered while BROKEN (suppressed{broken} printed, not judged), O-T1
-#   tk-e / tk-e-nc tick-empty (IT_BRIDGE + IT_HARNESS): 3 probe-creates at 10.00, tick seen, 3 probe-cancels; core best
+#   tk-e / tk-e-nc tick-empty (IT_HARNESS): 3 probe-creates at 10.00, tick seen, 3 probe-cancels; core best
 #                 bid and ask 0 within 1.0 s of the last cancel's return; tk-e-nc (ed98477 ME jar) must FAIL "core bestBid
 #                 still <p> 15 s after the book emptied"
 #   tk-f          tick-core-leader: SIGKILL the core leader at 5 s of a 10 s load, restart; a re-offer after the re-registration;
 #                 O-T1 with the core counters of a surviving follower
 #   tk-g          epoch-fence extended: a 3 s load and an applied tick before the epoch-fence row; epoch drops 0 over
 #                 the row; unbound 0 from the first applied tick on
-#   tk-i          tick-trade (IT_BRIDGE + IT_HARNESS, IT_RATE=50 IT_SECONDS=3): one crossing sell; the trade mark equals the
+#   tk-i          tick-trade (IT_HARNESS, IT_RATE=50 IT_SECONDS=3): one crossing sell; the trade mark equals the
 #                 ME's last tradeId (a ItMeDriver listen session opened before the sell), one offer and a
 #                 version rise after the fill, core last trade id equal, invariants PASS, O-T1
 #   tk-r / tk-r-nc tick-me-restored: 5 s load then quiet, ClusterTool snapshot on the ME leader, each follower SIGKILLed and
@@ -1661,7 +1674,7 @@ PY
         mt_delivery_oracle tk-d 24001
         mt_result tk-d ;;
     tk-e|tk-e-nc)
-        [ -n "$HARNESS" ] && [ -n "$BRIDGE_BIN" ] || { result "$s" fail "needs IT_HARNESS and IT_BRIDGE"; return 0; }
+        [ -n "$HARNESS" ] || { result "$s" fail "needs IT_HARNESS"; return 0; }
         mt_row_start "$s" 24001
         local ids=() r id i px=1000000000
         for i in 1 2 3; do
@@ -1714,7 +1727,7 @@ PY
             mt_line fail "no re-offer after the re-registration (log mono $reg): reoffer ${rb:-?} -> ${re:-?}"
         mt_info "fwdA: $(grep -h 'core new leader\|registered (term' "$W/fwdA.log" | tr '\n' ' ')"
         mt_info "recorded: $(mt_breaks 24001)"
-        mt_delivery_oracle tk-f 24001
+        ORACLE_ANSWERS_LOST=1 mt_delivery_oracle tk-f 24001
         mt_result tk-f ;;
     tk-g)
         mt_row_start tk-g 24001
@@ -1757,7 +1770,7 @@ PY
         while read -r v rest; do [ "$v" = PASS ] && mt_line ok "$rest" || mt_line fail "$rest"; done < "$W/tk-g-lines.txt"
         mt_result tk-g ;;
     tk-i)
-        [ -n "$HARNESS" ] && [ -n "$BRIDGE_BIN" ] || { result tk-i fail "needs IT_HARNESS and IT_BRIDGE"; return 0; }
+        [ -n "$HARNESS" ] || { result tk-i fail "needs IT_HARNESS"; return 0; }
         mt_row_start tk-i 24001
         load_bg "$SECONDS_LOAD"; wait "$LOAD_PID"; grep LOAD "$W/load$LOAD_TAG.log"
         me_driver listen "$DRIVER_DIR" "$ME_INGRESS" 15 > "$W/tk-i-listen.txt" 2>&1 &
@@ -1766,6 +1779,7 @@ PY
         sleep 1.5 # the listener's own session-open resnapshot is applied before the baseline
         local o0 v0 o1 v1 d r
         o0=$(fwd_sum 24001 forwarder_tick_offered_total 'market="1"'); v0=$(fwd_metric 24001 'forwarder_tick_last_offered_version{market="1"}')
+        OTHER_LEGS=$((OTHER_LEGS - 1)) # the sell below fills one resting buy whole
         d=$(t1core deposit 1 1 1000000000 2>&1 | tail -1); log "deposit BTC user 1: $d"
         r=$(t1core probe-create 1 1 --side sell --price 1000000000 --qty 100000000 2>&1 | tail -1); log "sell: $r"
         sleep 3
@@ -1838,7 +1852,7 @@ PY
 for s in "${SCENARIOS[@]}"; do run_scenario "$s"; done
 # The bridge's own stop is asserted: SIGTERM = exit 0 (the documented code; a bridge that a
 # scenario ended earlier, e.g. epoch-fence's re-genesis, is restarted by that scenario)
-if [ -n "$BRIDGE_BIN" ] && [ -n "${PID[bridge]:-}" ]; then
+if [ -n "${PID[bridge]:-}" ]; then
     kill -TERM "${PID[bridge]}"; wait_exit bridge 10
     if [ "$WAIT_RC" = 0 ]; then result bridge-sigterm ok "ct-bridge SIGTERM: exit 0"
     else result bridge-sigterm fail "ct-bridge SIGTERM: exit $WAIT_RC (expected 0)"; fi

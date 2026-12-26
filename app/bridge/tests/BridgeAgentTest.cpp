@@ -12,6 +12,8 @@
 
 #include "golden/golden_frames.inc"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_app_test;
 
 namespace {
@@ -335,6 +337,41 @@ TEST_CASE("BridgeAgentTest.wrongMoneyVersionExits78")
     }
 }
 
+TEST_CASE("BridgeAgentTest.stampsTheVersionTheCoreWrites")
+{
+    const std::uint16_t lowest = MONEY_WIRE_LOWEST.value;
+    const auto version = [](const AppFrame &f) { return static_cast<std::uint16_t>(f.payload[6] | (f.payload[7] << 8)); };
+    AppRig r(1, [&](app::AgentSettings &s) {
+        s.newestMoneyWire = cluster_tools::domain::MoneyWire{ static_cast<std::uint16_t>(lowest + 1) };
+    });
+    SimRecording &recording = r.journal(0, 1, 5);
+    r.bringUp();
+    r.runFor(100 * MS);
+    for (const AppFrame &f : r.frames)
+    {
+        CHECK(version(f) == lowest);
+    }
+    // a frame of the next version: what is offered before the core's next frame names it too. The codec reads only this
+    // build's version, so the frame is one the agent counts, not one it halts on.
+    const std::size_t before = r.frames.size();
+    r.holdEgress = true;
+    Bytes next = settlementAppliedFrame(1);
+    next[6]++;
+    r.inject(next, r.term);
+    appendJournal(r.archive(0), recording, 6, 9);
+    REQUIRE(r.runUntil([&] { return r.frames.size() > before; }));
+    CHECK(version(r.frames.back()) == lowest + 1);
+    CHECK_FALSE(r.agent->stopReason().set());
+    // a new session registers with the lowest version
+    r.closeSession();
+    r.holdEgress = false;
+    const std::size_t registrations = r.registerCorrelations.size();
+    REQUIRE(r.runUntil([&] { return r.registerCorrelations.size() > registrations; }, 30 * SECOND));
+    const auto last = std::find_if(r.frames.rbegin(), r.frames.rend(), [](const AppFrame &f) { return f.registerSession; });
+    REQUIRE(last != r.frames.rend());
+    CHECK(version(*last) == lowest);
+}
+
 TEST_CASE("BridgeAgentTest.invalidQueryRejectExits70")
 {
     AppRig r(1);
@@ -364,7 +401,7 @@ TEST_CASE("BridgeAgentTest.registrarRejectedExits78")
 TEST_CASE("BridgeAgentTest.duplicateIdentityRetriesUntilTheOldSessionTimesOut")
 {
     // A restart right after a kill -9 meets the dead session of its identity, still registered at the core
-    // until the core session timeout: REJECTED DUPLICATE_IDENTITY (44) is retried, the bridge registers once it is gone
+    // until the core session timeout: REJECTED DUPLICATE_IDENTITY is retried, the bridge registers once it is gone
     AppRig r(1);
     r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
     r.duplicateUntilNs = r.t.now + 25 * SECOND; // the dead session times out 25 s later (an election restarted its clock)
@@ -399,7 +436,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityPastTheBoundExits78")
 
 TEST_CASE("BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage")
 {
-    // The 60 s bound counts CONNECTED time only. 5 s of REJECTED 44, then the core closes the session and
+    // The 60 s bound counts CONNECTED time only. 5 s of refusals, then the core closes the session and
     // answers no connect for 70 s (a core restart); the restarted core still holds the dead session for 10 s more (its
     // session-timeout clock restarted). The registrar keeps its REJECTED across the outage: the new session must retry
     // at once, not judge the stale refusal against 75 s of wall clock.
@@ -433,7 +470,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage")
 
 TEST_CASE("BridgeAgentTest.duplicateIdentityAfterAnOutageStillExits78")
 {
-    // The other side: a genuine duplicate is not hidden by an outage. 30 s of REJECTED 44, 70 s without a
+    // The other side: a genuine duplicate is not hidden by an outage. 30 s of refusals, 70 s without a
     // session, then the identity is still held: exit 78 after 30 s more CONNECTED time, not before, and only after a
     // REJECTED ack of the new session
     AppRig r(1);
@@ -467,7 +504,7 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityAfterAnOutageStillExits78")
 TEST_CASE("BridgeAgentTest.inferredRefusalDuringDuplicateIdentityExits75")
 {
     // Inside a DUPLICATE_IDENTITY episode the core goes silent and closes three sessions with the retry
-    // pending: the refusal is now INFERRED (F8B, 75), not the earlier ack's 44 (which would retry, then exit 78)
+    // pending: the refusal is now INFERRED (F8B, 75), not the earlier ack's reason (which would retry, then exit 78)
     AppRig r(1);
     r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
     r.duplicateUntilNs = r.t.now + 3600 * SECOND;
@@ -660,6 +697,44 @@ TEST_CASE("BridgeAgentTest.keptHaltReadsHaltedAcrossTheSessionLoss")
     CHECK(alwaysHalted);
     CHECK(r.agent->counters().sessionDowns == 1);
     CHECK(BridgeHalt::GAP == r.agent->domain().view().halt);
+}
+
+TEST_CASE("BridgeAgentTest.coreBehindStaysHaltedWithoutARestartAndResumesWhenTheCoreClearsIt")
+{
+    AppRig r(1);
+    SimRecording &rec = r.journal(0, 1, 40);
+    r.bringUp();
+    REQUIRE(r.runUntil([&] { return r.core.cursor == 40; }, 120 * SECOND));
+    r.core.latch = 6;
+    appendJournal(r.archive(0), rec, 41, 60);
+    REQUIRE(r.runUntil([&] { return BridgeHalt::CORE_BEHIND == r.agent->domain().view().halt; }, 120 * SECOND));
+    const auto sent = [&](std::uint16_t templateId) {
+        std::size_t n = 0;
+        for (const AppFrame &f : r.frames)
+        {
+            n += templateId == f.templateId ? 1 : 0;
+        }
+        return n;
+    };
+    const std::size_t halts = sent(66);
+    const std::uint64_t ups = r.agent->counters().sessionUps;
+    bool held = true;
+    r.runUntil([&] {
+        held = held && !r.agent->stopReason().set() && BridgeHalt::CORE_BEHIND == r.agent->domain().view().halt;
+        return false;
+    }, 600 * SECOND);
+    CHECK(held);
+    CHECK(r.core.cursor == 40);
+    CHECK(sent(66) == halts); // it never sends a FeedHalt for it
+    CHECK(r.agent->counters().sessionUps == ups);
+    app::BridgeSnapshot s;
+    r.agent->fillSnapshot(s);
+    CHECK(app::healthHalted(s));
+    CHECK_FALSE(r.agent->ready());
+
+    r.core.latch = 0;
+    CHECK(r.runUntil([&] { return r.core.cursor == 60; }, 120 * SECOND));
+    CHECK(BridgeHalt::NONE == r.agent->domain().view().halt);
 }
 
 TEST_CASE("BridgeAgentTest.offerStatusMapping")

@@ -9,17 +9,22 @@
 #include <optional>
 #include <string>
 
+#include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/domain/EngineWire.h"
+#include "cluster_tools/domain/CoreNames.h"
 #include "cluster_tools/domain/forwarder/AdmissionWatcher.h"
 #include "cluster_tools/domain/forwarder/BookLadder.h"
 #include "cluster_tools/domain/forwarder/Counters.h"
 #include "cluster_tools/domain/forwarder/DispatchRules.h"
 #include "cluster_tools/domain/forwarder/EpochBinder.h"
+#include "cluster_tools/domain/forwarder/MatchProof.h"
 #include "cluster_tools/domain/forwarder/ResyncMachine.h"
 #include "cluster_tools/domain/forwarder/SendRing.h"
+#include "cluster_tools/domain/forwarder/StartCheck.h"
 #include "cluster_tools/domain/forwarder/TestSeams.h"
 #include "cluster_tools/domain/forwarder/TickEmitter.h"
 
@@ -49,7 +54,8 @@
 // frame could be a skipped dispatch; (5) the resync timers and the RequestPendingDispatch offer; (5a)
 // the tick emitter, after the whole ME poll, for every touched or due market in market order (at most one
 // MarketTick 60 per market on the core publication); (6) up to 64 ME offers from the ring,
-// stopping at the first non-OK result (never retried in place); (7) link supervision (reconnects with an
+// stopping at the first non-OK result (never retried in place); (5a) and (6) only while the ME is proved not older than
+// the core (MatchProof: asked for every ME session and leader, before (5a)); (7) link supervision (reconnects with an
 // exponential 1-30 s backoff, terminal refusals end the agent with a StopReason); main maps the StopReason to
 // the process exit code (0, 70, 75, 78).
 //
@@ -92,6 +98,9 @@ struct AgentSettings
     const char *build = "unknown"; // source_sha, /health.build
     std::int64_t reconnectBackoffInitialNs = 1'000'000'000LL;
     std::int64_t reconnectBackoffMaxNs = 30'000'000'000LL;
+    // The newest schema versions this build reads and encodes; a test names others.
+    domain::MoneyWire newestMoneyWire{ sbe_adapter::forwarder_codec::MONEY_VERSION };
+    domain::OrderWire newestOrderWire{ sbe_adapter::forwarder_codec::MATCH_VERSION };
 };
 
 template<typename CoreClient, typename MeClient>
@@ -102,6 +111,12 @@ public:
     static constexpr int ME_POLL_LIMIT = 256;
     static constexpr int DRAIN_OFFERS_PER_CYCLE = 64;
     static constexpr std::int64_t ME_EGRESS_READY_AGE_NS = 5'000'000'000LL;
+    // Without a usable command session at the ME for this long the core session ends: the core takes a registered
+    // forwarder as proof that orders reach the ME. An ME that is not proved to be as new as the core is not usable, so
+    // the same clock runs for it. One clock, from the last live ME leader: the client's wait for a new
+    // leader is inside it, so it must be above that wait (and so above an ME leader change, 2.1 to 2.7 s).
+    static constexpr std::int64_t LEAVE_CORE_NS = 6'000'000'000LL;
+    static_assert(LEAVE_CORE_NS > client::RELAY_NEW_LEADER_TIMEOUT_NS);
     static constexpr std::uint32_t CHANNELS = client::core_channel::DISPATCH | client::core_channel::CONTROL;
 
     using Registrar = client::CoreSessionRegistrar<CoreClient>;
@@ -111,6 +126,8 @@ public:
         m_me(me),
         m_settings(settings),
         m_log(log),
+        m_coreWire(domain::MONEY_WIRE_LOWEST, settings.newestMoneyWire),
+        m_meWire(domain::ORDER_WIRE_LOWEST, settings.newestOrderWire),
         m_resync(m_ring),
         m_stitcher(settings.marketCount),
         m_tickSink(*this),
@@ -172,7 +189,8 @@ public:
         }
 
         work += m_core.poll([this](const client::EgressMessage &m) { onCoreMessage(m); }, CORE_POLL_LIMIT);
-        if (m_registrar)
+        // On a session that is open only to read the core's cursor nothing registers. A closed one still tells the registrar.
+        if (m_registrar && (!m_core.isConnected() || mayRegister()))
         {
             work += m_registrar->doWork();
         }
@@ -184,6 +202,8 @@ public:
         work += mePolled;
 
         m_now = m_core.nanoTime();
+        observeLinks();
+        superviseMatchAbsence();
         superviseCore();
         superviseMe();
         superviseStorage();
@@ -203,6 +223,8 @@ public:
             work += stepTicks(); // RED shape: ticks ahead of the 65
         }
         work += offerRequest();
+        work += stepStartCheck(); // before the ticks and the drain: a deep ring cannot hold it up
+        work += stepMatchProof();
         if (!ticksFirst)
         {
             work += stepTicks();
@@ -233,6 +255,7 @@ public:
         }
         if (m_stopRequested || m_stopReason.set()) mask |= not_ready::STOPPING;
         if (m_storage[0].active() || m_storage[1].active()) mask |= not_ready::STORAGE_STARVED;
+        if (MeLink::BOUND == m_meLink && !m_matchProof.maySend()) mask |= not_ready::MATCH_UNPROVED;
         return mask;
     }
 
@@ -264,6 +287,17 @@ public:
             s.registrationSends = r.sends;
         }
         s.meEpochReconnects = m_counters.meEpochReconnects;
+        s.startCheckOpen = m_startCheck.open();
+        s.startCheckOpenAgeMs = m_startCheck.openAgeNs(m_now) / 1'000'000;
+        s.matchProved = m_matchProof.maySend();
+        s.matchOlder = m_matchProof.older();
+        s.matchOlderAgeMs = m_matchProof.olderAgeNs(m_now) / 1'000'000;
+        s.matchOlderCoreCursor = m_matchProof.cursor();
+        s.matchOlderMatchHead = m_matchProof.head();
+        s.matchProofs = m_matchProof.proofs();
+        s.matchProofUnanswered = m_matchProof.unanswered();
+        s.matchProofAnswersDropped = m_matchProof.dropped();
+        s.matchProofLastUs = m_matchProof.lastProofNs() / 1'000;
         s.meEgressAgeMs = m_haveMeFrame ? (m_now - m_lastMeFrameNs) / 1'000'000 : -1;
         s.mode = static_cast<std::uint8_t>(m_resync.mode());
         s.cursor = m_resync.cursor();
@@ -316,6 +350,8 @@ public:
     const domain::forwarder::ForwarderCounters &counters() const noexcept { return m_counters; }
     const Registrar *registrar() const noexcept { return m_registrar ? &*m_registrar : nullptr; }
     std::int64_t lastSentSeq() const noexcept { return m_lastSentSeq; }
+    const domain::forwarder::StartCheck &startCheck() const noexcept { return m_startCheck; }
+    const domain::forwarder::MatchProof &matchProof() const noexcept { return m_matchProof; }
     const domain::forwarder::BookStitcher &stitcher() const noexcept { return m_stitcher; }
     const domain::forwarder::TickEmitter &emitter() const noexcept { return m_emitter; }
 
@@ -537,10 +573,131 @@ private:
 
     // ------------------------------------------------------------------ 4.1 core link
 
+    // The command session at the ME: open, its epoch verified, a live leader.
+    bool matchLive() const noexcept
+    {
+        namespace seams = domain::forwarder::test_seams;
+        return MeLink::BOUND == m_meLink && (m_me.isConnected() || seams::disabled(seams::Rule::AGENT_LEAVE_CORE_ONE_CLOCK));
+    }
+
+    // Both links as the polls of this iteration left them, before anything is offered: a proof ends with the ME leader it
+    // was given for.
+    void observeLinks()
+    {
+        m_matchProof.onCore(m_core.isConnected(), m_core.sessionEpoch(), m_core.leadershipTermId(), m_now);
+        if (matchLive())
+        {
+            m_matchProof.onMatch({ m_me.sessionEpoch(), m_me.leadershipTermId(), m_me.counters().newLeaderEvents }, m_now);
+        }
+        else
+        {
+            m_matchProof.onMatchGone();
+        }
+        m_matchProof.tick(m_now);
+        if (!m_matchProof.takeOlderNews())
+        {
+            return;
+        }
+        if (m_matchProof.older())
+        {
+            log(LogLevel::CRITICAL, "Match is older than Core: Match's journal ends at %lld, Core has already read up to %lld",
+                static_cast<long long>(m_matchProof.head()), static_cast<long long>(m_matchProof.cursor()));
+            log(LogLevel::CRITICAL, "Match is older than Core: no order, cancel or release goes to Match, and order entry "
+                "closes. Put the newer Match disks back; trading goes on by itself");
+        }
+        else
+        {
+            log(LogLevel::INFO, "Match is no longer older than Core: its journal ends at %lld, Core has read up to %lld",
+                static_cast<long long>(m_matchProof.head()), static_cast<long long>(m_matchProof.cursor()));
+        }
+    }
+
+    bool mayRegister() const noexcept
+    {
+        namespace seams = domain::forwarder::test_seams;
+        return m_matchProof.mayRegister() || seams::disabled(seams::Rule::AGENT_UNPROVED_REGISTERS);
+    }
+
+    // Counted from the moment the command session at the ME (open, its epoch verified) has no live leader (the client
+    // waits for a new one, or the session was closed), or has one that is not proved to be as new as the core. What
+    // arrives on it says nothing, a quiet session is a usable one. Before the first registration there is nothing to end.
+    void superviseMatchAbsence()
+    {
+        namespace seams = domain::forwarder::test_seams;
+        const bool usable = matchLive() &&
+            (m_matchProof.maySend() || seams::disabled(seams::Rule::AGENT_UNPROVED_LEAVES_CORE));
+        if (usable || !m_registrar)
+        {
+            if (m_leftCore)
+            {
+                log(LogLevel::INFO, "orders reach the ME again: registering at the core");
+            }
+            m_matchAbsent = false;
+            m_leftCore = false;
+            m_matchProof.onUsableAgain();
+            return;
+        }
+        if (!m_matchAbsent)
+        {
+            m_matchAbsent = true;
+            m_matchAbsentSinceNs = m_now;
+        }
+        if (m_leftCore || seams::disabled(seams::Rule::AGENT_LEAVE_CORE_WITHOUT_MATCH) ||
+            (m_now - m_matchAbsentSinceNs < LEAVE_CORE_NS && !seams::disabled(seams::Rule::AGENT_LEAVE_CORE_WAITS)) ||
+            !m_matchProof.mayLeaveCore(m_now))
+        {
+            return;
+        }
+        m_leftCore = true;
+        m_matchProof.onLeftCore();
+        log(LogLevel::WARN, "%s for %lld ms: ending the core registration until orders can reach the ME",
+            !matchLive() ? "no ME session" : m_matchProof.older() ? "Match is older than Core" :
+            "no proof that Match is as new as Core",
+            static_cast<long long>((m_now - m_matchAbsentSinceNs) / 1'000'000));
+        leaveC3();
+        m_resync.onLeft();
+    }
+
+    // True while the absence of the ME, or its missing proof, decides the core link. A session the client itself has lost
+    // or failed to open is left to superviseCore(), which knows the terminal refusals.
+    bool stayOutOfCore(client::ClientState st)
+    {
+        using client::ClientState;
+        if (!m_leftCore)
+        {
+            return false;
+        }
+        const bool wanted = m_matchProof.needsCoreSession();
+        if (wanted && !(m_registrar->isRegistered() && !mayRegister()))
+        {
+            return false; // a session without a registration, to read the core's cursor
+        }
+        if (CoreLink::DOWN == m_coreLink)
+        {
+            return true;
+        }
+        if (ClientState::CLOSED == st || ClientState::FAILED == st || ClientState::IDLE == st)
+        {
+            return false;
+        }
+        if (m_core.tryClose())
+        {
+            leaveC3();
+            m_resync.onLeft();
+            coreDown();
+            m_coreNextConnectNs = m_now; // our own close is no failure: no wait
+        }
+        return true;
+    }
+
     void superviseCore()
     {
         using client::ClientState;
         const ClientState st = m_core.state();
+        if (stayOutOfCore(st))
+        {
+            return;
+        }
         switch (m_coreLink)
         {
             case CoreLink::DOWN:
@@ -660,6 +817,7 @@ private:
         m_coreLink = CoreLink::DOWN;
         m_coreNextConnectNs = m_now + m_coreBackoff.next();
         m_watcher.reset();
+        m_startCheck.onClosed(); // the next session's registration brings the state again
     }
 
     // ------------------------------------------------------------------ 4.2 ME link
@@ -707,12 +865,15 @@ private:
             meDown(false);
             return;
         }
-        if (MeLink::BOUND == m_meLink && m_me.leadershipTermId() != m_meTerm)
+        // Every leader event counts, not only a new number: after a lost log tail a term number can come twice.
+        if (MeLink::BOUND == m_meLink &&
+            (m_me.leadershipTermId() != m_meTerm || m_me.counters().newLeaderEvents != m_meLeaderEvents))
         {
             log(LogLevel::INFO, "ME new leader: term %lld -> %lld: T2 RESYNC(0)", static_cast<long long>(m_meTerm),
                 static_cast<long long>(m_me.leadershipTermId()));
-            m_meTerm = m_me.leadershipTermId();
+            seeMeLeader();
             m_resync.resyncFromZero(domain::forwarder::Trigger::T2, m_now);
+            m_startCheck.onMatchChanged();
         }
         if (MeLink::UNVERIFIED == m_meLink && domain::forwarder::EpochVerdict::RECONNECT == m_binder.tick(m_now))
         {
@@ -727,6 +888,12 @@ private:
         }
     }
 
+    void seeMeLeader() noexcept
+    {
+        m_meTerm = m_me.leadershipTermId();
+        m_meLeaderEvents = m_me.counters().newLeaderEvents;
+    }
+
     void enterMeSessionIfConnected()
     {
         if (MeLink::CONNECTING != m_meLink || client::ClientState::CONNECTED != m_me.state())
@@ -734,7 +901,7 @@ private:
             return;
         }
         m_meLink = MeLink::UNVERIFIED;
-        m_meTerm = m_me.leadershipTermId();
+        seeMeLeader();
         m_binder.onSessionStart(m_now);
         log(LogLevel::INFO, "ME session %lld open, term %lld: waiting for the epoch",
             static_cast<long long>(m_me.clusterSessionId()), static_cast<long long>(m_meTerm));
@@ -753,6 +920,7 @@ private:
             }
         }
         m_binder.onSessionEnd();
+        m_startCheck.onMatchChanged();
         m_meLink = MeLink::DOWN;
         m_meNextConnectNs = immediate ? m_now : m_now + m_meBackoff.next();
     }
@@ -772,7 +940,7 @@ private:
             case EpochVerdict::VERIFIED:
                 m_meLink = MeLink::BOUND;
                 m_meBackoff.reset();
-                m_meTerm = m_me.leadershipTermId();
+                seeMeLeader();
                 m_resync.resyncFromZero(domain::forwarder::Trigger::T2, m_now); // a new ME session reached M3
                 return;
             case EpochVerdict::FATAL_MISMATCH:
@@ -828,11 +996,11 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "not the money schema");
             return;
         }
-        if (codec::MONEY_VERSION != h.version)
+        if (!m_coreWire.onFrame(m_core.sessionEpoch(), h.version)) // a known one stamps what is offered on this connection
         {
             stop(EXIT_CONFIG, "F9_MONEY_VERSION", "core frame template %u has money-schema version %u, this binary speaks %u",
                 static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version),
-                static_cast<unsigned>(codec::MONEY_VERSION));
+                static_cast<unsigned>(m_coreWire.newest().value));
             return;
         }
         m_resync.onCoreFrame(m_now); // T9: every core frame of this term restarts the 108 timer
@@ -891,6 +1059,28 @@ private:
                     return;
                 }
                 onAdmission(a);
+                return;
+            }
+            case codec::T_START_CHECK_STATE:
+            {
+                codec::StartCheckView view;
+                if (!codec::decodeStartCheckState(m.payload, m.length, h, view))
+                {
+                    haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a StartCheckState whose shape is not the schema's");
+                    return;
+                }
+                onStartCheckState(view, m.leadershipTermId);
+                return;
+            }
+            case codec::T_FEED_POSITION_REPORT:
+            {
+                codec::FeedPositionView report;
+                if (!codec::decodeFeedPositionReport(m.payload, m.length, h, report))
+                {
+                    haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a FeedPositionReport whose shape is not the schema's");
+                    return;
+                }
+                m_matchProof.onCursor(report.correlationId, report.lastAppliedJournalSeq, report.meEpoch, m_binder.epoch());
                 return;
             }
             case codec::T_ORDER_REJECT:
@@ -1000,8 +1190,9 @@ private:
         }
         if (trigger)
         {
-            log(LogLevel::INFO, "GLOBAL admission changed (state %u, reasons 0x%x): T3 RESYNC(0)",
-                static_cast<unsigned>(a.gateState), static_cast<unsigned>(a.gateReasons));
+            log(LogLevel::INFO, "GLOBAL admission changed (state %s, reasons 0x%x: %s, halted by %s): T3 RESYNC(0)",
+                domain::core_names::gateState(a.gateState).c_str(), static_cast<unsigned>(a.gateReasons),
+                domain::core_names::gateReasons(a.gateReasons).c_str(), domain::core_names::haltedBy(a.haltedBy).c_str());
             m_resync.resyncFromZero(domain::forwarder::Trigger::T3, m_now);
         }
     }
@@ -1081,11 +1272,11 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "not the order schema");
             return;
         }
-        if (codec::MATCH_VERSION != h.version)
+        if (!m_meWire.onFrame(m_me.sessionEpoch(), h.version))
         {
             stop(EXIT_CONFIG, "F9_ME_VERSION", "ME frame template %u has order-schema version %u, this binary speaks %u",
                 static_cast<unsigned>(h.templateId), static_cast<unsigned>(h.version),
-                static_cast<unsigned>(codec::MATCH_VERSION));
+                static_cast<unsigned>(m_meWire.newest().value));
             return;
         }
         if (codec::T_CLUSTER_HEARTBEAT == h.templateId)
@@ -1098,6 +1289,17 @@ private:
                 return;
             }
             onEpochVerdict(m_binder.onHeartbeat(meEpoch, m_now), meEpoch);
+            return;
+        }
+        if (codec::T_JOURNAL_HEAD == h.templateId)
+        {
+            codec::JournalHeadView answer;
+            if (!codec::decodeJournalHead(m.payload, m.length, h, answer))
+            {
+                haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a JournalHead whose shape is not the schema's");
+                return;
+            }
+            onJournalHead(answer, m.leadershipTermId);
             return;
         }
         onMeMarketData(m, h, ordinal);
@@ -1175,9 +1377,151 @@ private:
         m_counters.meKnownIgnored[known]++; // Known, not used by the forwarder
     }
 
+    // ------------------------------------------------------------------ the start check
+
+    void onStartCheckState(const sbe_adapter::forwarder_codec::StartCheckView &view, std::int64_t term)
+    {
+        m_counters.startCheckStates++;
+        m_startCheckView = view;
+        m_startCheckCoreTerm = term;
+        m_matchProof.onStartChecks(0 != view.checks, term);
+        if (0 != (view.olderParts & sbe_adapter::forwarder_codec::START_CHECK_PART_MATCH))
+        {
+            m_matchProof.onCoreSaysOlder(m_now);
+        }
+        if (0 == view.checks)
+        {
+            m_startCheck.onClosed();
+            return;
+        }
+        m_startCheck.onOpen(view.newest, m_now);
+    }
+
+    // Only the ME's current leader, on a session whose epoch is verified, answers for the ME.
+    void onJournalHead(const sbe_adapter::forwarder_codec::JournalHeadView &answer, std::int64_t term)
+    {
+        if (domain::forwarder::MatchProof::HEAD_QUESTION_TERM == answer.check.term)
+        {
+            m_matchProof.onHead(answer.check, term, answer.journalHead, m_now);
+            return;
+        }
+        const bool currentTerm = term == m_me.leadershipTermId() ||
+            domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_JOURNAL_HEAD_STALE_TERM);
+        if (MeLink::BOUND != m_meLink || !currentTerm || !m_startCheck.onAnswer(answer.check, answer.journalHead))
+        {
+            m_counters.startCheckAnswersDropped++;
+        }
+    }
+
+    // What a frame offered on each link now is stamped with: the two links never share it.
+    domain::MoneyWire coreWire() const noexcept { return m_coreWire.forConnection(m_core.sessionEpoch()); }
+    domain::OrderWire meWire() const noexcept { return m_meWire.forConnection(m_me.sessionEpoch()); }
+
+    // One question to the ME and one report to the core at most per iteration; a refused offer is tried again at the
+    // next one. An ordinary leader change opens and ends a check within milliseconds, so only a long one is logged.
+    int stepStartCheck()
+    {
+        namespace codec = sbe_adapter::forwarder_codec;
+        // A check read in an ended core term is over: the new leader has its own, and its 120 names it.
+        if (m_startCheckCoreTerm != m_core.leadershipTermId() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_START_CHECK_CORE_TERM))
+        {
+            m_startCheck.onClosed();
+        }
+        if (!m_startCheck.open())
+        {
+            return 0;
+        }
+        int work = 0;
+        if (MeLink::BOUND == m_meLink && m_startCheck.askDue(m_now))
+        {
+            const std::size_t length = codec::encodeRequestJournalHead(m_askFrame, sizeof(m_askFrame), m_startCheck.check(), meWire());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_11", "RequestJournalHead did not encode");
+                return work;
+            }
+            if (m_me.tryOffer(m_askFrame, length).ok())
+            {
+                m_startCheck.onAsked(m_now);
+                m_counters.startCheckAsked++;
+            }
+            work++;
+        }
+        if (CoreLink::REGISTERED == m_coreLink && m_startCheck.reportDue(m_now))
+        {
+            const std::size_t length = codec::encodeStartCheckReport(m_reportFrame, sizeof(m_reportFrame),
+                m_startCheckCorrelation + 1, m_startCheck.check(), m_startCheck.head(), coreWire());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_83", "StartCheckReport did not encode");
+                return work;
+            }
+            if (m_core.tryOffer(m_reportFrame, length).ok())
+            {
+                m_startCheckCorrelation++;
+                m_startCheck.onReported(m_now);
+                m_counters.startCheckReported++;
+            }
+            work++;
+        }
+        if (m_startCheck.takeLongOpen(m_now))
+        {
+            char answered[48];
+            std::snprintf(answered, sizeof(answered), m_startCheck.haveHead() ? "answered head %lld" : "has not answered",
+                static_cast<long long>(m_startCheck.head()));
+            log(LogLevel::WARN, "start check of core term %lld (time %lld) open for over 5 s: the ME %s; waiting for%s%s%s%s",
+                static_cast<long long>(m_startCheck.check().term), static_cast<long long>(m_startCheck.check().timeUs), answered,
+                0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MATCH) ? " match" : "",
+                0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MONEY) ? " money" : "",
+                0 != (m_startCheckView.olderParts & codec::START_CHECK_PART_MATCH) ? ", the ME is older than the core" : "",
+                m_startCheckView.checksDropped ? ", too many checks at once: only an operator can pass" : "");
+        }
+        return work;
+    }
+
+    // The next question of the proof: the core's cursor, then the ME's journal head. A refused offer is tried again at the
+    // next iteration.
+    int stepMatchProof()
+    {
+        namespace codec = sbe_adapter::forwarder_codec;
+        if (m_matchProof.cursorDue())
+        {
+            const std::size_t length = codec::encodeQueryFeedPosition(m_cursorFrame, sizeof(m_cursorFrame),
+                m_matchProof.cursorQuestion(), coreWire());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_7", "QueryFeedPosition did not encode");
+                return 0;
+            }
+            if (m_core.tryOffer(m_cursorFrame, length).ok())
+            {
+                m_matchProof.onAsked(m_now);
+            }
+            return 1;
+        }
+        if (m_matchProof.headDue())
+        {
+            const std::size_t length = codec::encodeRequestJournalHead(m_headFrame, sizeof(m_headFrame),
+                m_matchProof.headQuestion(), meWire());
+            if (0 == length)
+            {
+                stop(EXIT_SOFTWARE, "F2_ENCODE_11", "RequestJournalHead did not encode");
+                return 0;
+            }
+            if (m_me.tryOffer(m_headFrame, length).ok())
+            {
+                m_matchProof.onAsked(m_now);
+            }
+            return 1;
+        }
+        return 0;
+    }
+
     // ------------------------------------------------------------------ step 5a: ticks
 
-    // Section 3 gate: REGISTERED, the registration not lost (7.3), MeLink BOUND (E != 0), a core leader, no stop.
+    // Section 3 gate: REGISTERED, the registration not lost (7.3), MeLink BOUND (E != 0) and the ME proved not older than
+    // the core, a core leader, no stop.
     domain::forwarder::TickGate tickGate() const noexcept
     {
         using domain::forwarder::TickGate;
@@ -1185,7 +1529,8 @@ private:
         {
             return TickGate::OPEN; // RED shape: no gate
         }
-        if (MeLink::BOUND != m_meLink)
+        if (MeLink::BOUND != m_meLink || (!m_matchProof.maySend() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_UNPROVED_HOLDS_TICKS)))
         {
             return TickGate::UNBOUND;
         }
@@ -1245,7 +1590,7 @@ private:
         tick.lastTradePrice = c.tradePrice;
         tick.lastTradeId = c.tradeId;
         tick.meEpoch = m_binder.epoch();
-        const std::size_t length = codec::encodeMarketTick(m_tickFrame, sizeof(m_tickFrame), tick);
+        const std::size_t length = codec::encodeMarketTick(m_tickFrame, sizeof(m_tickFrame), tick, coreWire());
         if (0 == length)
         {
             stop(EXIT_SOFTWARE, "F2_ENCODE_60", "MarketTick did not encode (market %d)", market);
@@ -1288,7 +1633,7 @@ private:
         {
             return 0;
         }
-        const std::size_t length = codec::encodeRequestPendingDispatch(m_requestFrame, sizeof(m_requestFrame), *request);
+        const std::size_t length = codec::encodeRequestPendingDispatch(m_requestFrame, sizeof(m_requestFrame), *request, coreWire());
         if (0 == length)
         {
             stop(EXIT_SOFTWARE, "F2_ENCODE_65", "RequestPendingDispatch did not encode");
@@ -1314,6 +1659,11 @@ private:
         {
             return 0; // 4.2: nothing is offered to an ME session whose epoch is not verified (M3)
         }
+        if (!m_matchProof.maySend() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_UNPROVED_HOLDS_RING))
+        {
+            return 0; // whatever is in the ring, also from before the ME changed
+        }
         int offers = 0;
         while (offers < DRAIN_OFFERS_PER_CYCLE)
         {
@@ -1325,7 +1675,7 @@ private:
             std::size_t length = 0;
             if (FrameType::COMMAND == plan.type)
             {
-                length = codec::encodeDurableCommand(m_meFrame, sizeof(m_meFrame), m_ring.at(0).command);
+                length = codec::encodeDurableCommand(m_meFrame, sizeof(m_meFrame), m_ring.at(0).command, meWire());
             }
             else
             {
@@ -1334,7 +1684,7 @@ private:
                 {
                     m_releaseScratch[i] = m_ring.at(i).release;
                 }
-                length = codec::encodeReleaseCommandIds(m_meFrame, sizeof(m_meFrame), plan.firstSeq, m_releaseScratch, n);
+                length = codec::encodeReleaseCommandIds(m_meFrame, sizeof(m_meFrame), plan.firstSeq, m_releaseScratch, n, meWire());
             }
             if (0 == length)
             {
@@ -1419,11 +1769,18 @@ private:
     MeClient &m_me;
     AgentSettings m_settings;
     LogRing *m_log;
+    domain::LinkWire<domain::MoneyWire> m_coreWire; // what the core writes on its connection
+    domain::LinkWire<domain::OrderWire> m_meWire;   // what the ME writes on its connection
 
     domain::forwarder::SendRing m_ring;
     domain::forwarder::ResyncMachine m_resync;
     domain::forwarder::EpochBinder m_binder;
     domain::forwarder::AdmissionWatcher m_watcher;
+    domain::forwarder::StartCheck m_startCheck;
+    domain::forwarder::MatchProof m_matchProof;
+    sbe_adapter::forwarder_codec::StartCheckView m_startCheckView; // the last 120, for the log line
+    std::int64_t m_startCheckCoreTerm = -1;                        // the core term that 120 was sent in
+    std::int64_t m_startCheckCorrelation = 0;
     // Heap only, a restart starts EMPTY: the configured ladders and trade marks, the emitter, the decode scratch
     domain::forwarder::BookStitcher m_stitcher;
     domain::forwarder::TickEmitter m_emitter;
@@ -1449,8 +1806,12 @@ private:
     std::int64_t m_registeredTerm = -1;
     std::uint64_t m_registeredSessionEpoch = 0;
     std::int64_t m_meTerm = -1;
+    std::uint64_t m_meLeaderEvents = 0;
     bool m_expectOrigin = false;
     bool m_registrationLost = false;
+    bool m_matchAbsent = false; // no usable command session at the ME, since m_matchAbsentSinceNs
+    bool m_leftCore = false;    // ... for LEAVE_CORE_NS: no core registration until there is one
+    std::int64_t m_matchAbsentSinceNs = 0;
 
     std::int64_t m_now = 0;
     std::int64_t m_lastMeFrameNs = 0;
@@ -1469,6 +1830,10 @@ private:
     runtime::ClientStorageFeed<MeClient> m_storageFeed1;
 
     std::uint8_t m_requestFrame[64] = {};
+    std::uint8_t m_askFrame[sbe_adapter::forwarder_codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH] = {};
+    std::uint8_t m_cursorFrame[sbe_adapter::forwarder_codec::QUERY_FEED_POSITION_FRAME_LENGTH] = {};
+    std::uint8_t m_headFrame[sbe_adapter::forwarder_codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH] = {};
+    std::uint8_t m_reportFrame[sbe_adapter::forwarder_codec::START_CHECK_REPORT_FRAME_LENGTH] = {};
     std::uint8_t m_tickFrame[sbe_adapter::forwarder_codec::MARKET_TICK_FRAME_LENGTH + 4] = {};
     std::uint8_t m_meFrame[sbe_adapter::forwarder_codec::RELEASE_FRAME_MAX_LENGTH + 64] = {};
     domain::forwarder::ReleaseEntry m_releaseScratch[sbe_adapter::forwarder_codec::RELEASE_FRAME_MAX_ENTRIES] = {};

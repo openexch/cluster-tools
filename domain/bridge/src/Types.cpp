@@ -13,6 +13,7 @@ const char *haltReasonName(HaltReason reason) noexcept
         case HaltReason::SOURCE_SCHEMA: return "SOURCE_SCHEMA";
         case HaltReason::SOURCE_UNBOUND: return "SOURCE_UNBOUND";
         case HaltReason::SETTLE_REFUSED: return "SETTLE_REFUSED";
+        case HaltReason::CORE_BEHIND: return "CORE_BEHIND";
     }
     return "?";
 }
@@ -57,6 +58,7 @@ const char *bridgeHaltName(BridgeHalt halt) noexcept
         case BridgeHalt::EPOCH_MISMATCH: return "EPOCH_MISMATCH";
         case BridgeHalt::SOURCE_SCHEMA: return "SOURCE_SCHEMA";
         case BridgeHalt::CORE_REFUSED: return "CORE_REFUSED";
+        case BridgeHalt::CORE_BEHIND: return "CORE_BEHIND";
     }
     return "?";
 }

@@ -101,6 +101,7 @@ enum class Rule : unsigned
     TAINT_HALTED_EXEMPT, // RED shape: the taint rule skips every read while a halt is active
     TAINT_NEVER_CLEARS, // RED shape (C4): the taint survives a linear read past the bad recording
     GAP_RELATCH_OFF, // RED shape: an acked GAP FeedHalt is never re-offered after a premature 76 {GAP, 0}
+    CORE_BEHIND_HOLD_OFF, // RED shape: a report halted with CORE_BEHIND is treated like any other halt of the core
     //
     FOREIGN_HEAD_WALKS, // RED shape (off): a SCHEMA refusal of the first frame of a read is a bad copy the re-scan walks past
     // adapters/sbe BridgeCodec (13.11-13.16)

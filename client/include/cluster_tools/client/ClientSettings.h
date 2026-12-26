@@ -16,6 +16,12 @@ namespace cluster_tools { namespace client {
 // the steady clock; the bound keeps that addition far from int64 overflow, which is UB.
 inline constexpr std::int64_t MAX_TIMEOUT_NS = 3'600'000'000'000LL;
 
+// newLeaderTimeoutNs of the relays (ct-forwarder on both clusters, ct-bridge). A leader change of the engines takes 2.1 to
+// 2.7 s; the 2 s derived from their heartbeat timeout gives up a session the new leader still holds. The reconnect then
+// costs more than the change itself, and the bridge is refused as its own duplicate until the old session times out.
+// Below that session timeout (10 s).
+inline constexpr std::int64_t RELAY_NEW_LEADER_TIMEOUT_NS = 5'000'000'000LL;
+
 struct ClientSettings
 {
     // "id=host:port,..." one entry per member (operator config). Required.

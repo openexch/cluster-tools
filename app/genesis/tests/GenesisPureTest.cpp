@@ -106,7 +106,10 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
     if (at >= static_cast<int>(gn::Phase::CORE_GENESIS))
     {
         o.core.configVersion = gn::CORE_GENESIS_CONFIG_VERSION;
-        o.core.behaviorVersion = gn::CORE_GENESIS_BEHAVIOR;
+        o.core.behaviorVersion = gn::CORE_BEHAVIOR;
+        o.core.maxWireVersion = gn::CORE_MAX_WIRE_VERSION;
+        o.core.marketDefs = p.markets;
+        o.core.assets = p.assets;
         o.core.genesisId = p.genesisId;
         o.core.gateState = gn::GATE_OPEN;
         o.core.gateReasons = 0;
@@ -129,6 +132,7 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
                 }
             }
         }
+        o.core.riskDigest = gn::catalogRiskDigest(p);
         o.core.limitsVersion = p.limits.configVersion;
         o.core.requestTtlMs = p.limits.requestTtlMs;
         o.core.requestPerUserCap = p.limits.requestPerUserCap;
@@ -379,9 +383,8 @@ TEST_CASE("plan: me and risk values the engines refuse are refused here")
         "risk row of market 1: maxOrdersPerMin below maxOrdersPerSec"));
 }
 
-TEST_CASE("plan: every marketId is in [1, 5], the markets the core runs")
+TEST_CASE("plan: every marketId is in [1, 64], the most markets the core runs")
 {
-    CHECK(5 == gn::CORE_MAX_MARKET_ID);
     // the example's market 5 in each table: the marketId line and what follows it
     struct Table
     {
@@ -396,13 +399,13 @@ TEST_CASE("plan: every marketId is in [1, 5], the markets the core runs")
     for (const Table &t : tables)
     {
         CAPTURE(t.where);
-        for (const char *bad : { "0", "6", "2147483647" })
+        for (const char *bad : { "0", "65", "2147483647" })
         {
             CAPTURE(bad);
             const std::string from = "\"marketId\": 5" + t.rest;
             const std::string to = std::string("\"marketId\": ") + bad + t.rest;
             CHECK(anyContains(gn::parsePlan(replaced(example(), from, to)).errors,
-                std::string(t.where) + ".marketId must be in [1, 5], got " + bad));
+                std::string(t.where) + ".marketId must be in [1, 64], got " + bad));
         }
     }
     // the edges: the example runs markets 1..5 in all three tables
@@ -444,37 +447,14 @@ TEST_CASE("plan: the core section follows the core's CoreConfig rule")
     CHECK(10000000000 == edge.plan.markets.front().maxPrice);
 }
 
-TEST_CASE("plan: the core tables are the ones the core compiles")
+TEST_CASE("plan: the catalog comes from the input alone; its version is required")
 {
-    const auto errorsOf = [](const std::string &from, const std::string &to) {
-        return gn::parsePlan(replaced(example(), from, to)).errors;
-    };
-    // a symbol, a base and a quote asset other than the compiled ones
-    CHECK(anyContains(errorsOf("\"symbol\": \"SOL-USD\",\n        \"baseAssetId\": 3",
-                          "\"symbol\": \"SOL-USD\",\n        \"baseAssetId\": 4"),
-        "core market 3 must be SOL-USD with baseAssetId 3 and quoteAssetId 0 as the core compiles it, got SOL-USD with "
-        "baseAssetId 4 and quoteAssetId 0"));
-    CHECK(anyContains(errorsOf("\"baseAssetId\": 2,\n        \"quoteAssetId\": 0", "\"baseAssetId\": 2,\n        \"quoteAssetId\": 1"),
-        "core market 2 must be ETH-USD with baseAssetId 2 and quoteAssetId 0 as the core compiles it, got ETH-USD with "
-        "baseAssetId 2 and quoteAssetId 1"));
-    // the symbol at both sides changed: the ME/core agreement holds, the compiled table does not
-    std::string renamed = example();
-    renamed = replaced(renamed, "\"symbol\": \"XRP-USD\"", "\"symbol\": \"XRP-EUR\"");
-    renamed = replaced(renamed, "\"symbol\": \"XRP-USD\"", "\"symbol\": \"XRP-EUR\"");
-    CHECK(anyContains(gn::parsePlan(renamed).errors, "core market 4 must be XRP-USD"));
-    // a market dropped (at the core, the ME and the risk table): the count and the missing id are named
+    // four of the example's five markets are as good a catalog as five
     const gn::PlanResult four = gn::parsePlan(withoutMarket5());
-    CHECK(anyContains(four.errors, "core.markets must be the core's 5 compiled markets, got 4"));
-    CHECK(anyContains(four.errors, "core.markets lacks market 5 (DOGE-USD with baseAssetId 5 and quoteAssetId 0), which the core compiles"));
-    // an asset code other than the compiled one
-    CHECK(anyContains(errorsOf("\"code\": \"DOGE\"", "\"code\": \"DOG\""),
-        "core asset 5 must be DOGE as the core compiles it, got \"DOG\""));
-    // an asset added
-    const gn::PlanResult seven = gn::parsePlan(replaced(example(), "\"assets\": [\n", "\"assets\": [\n      {\"assetId\": 6, \"code\": \"ADA\", \"scale\": 8},\n"));
-    CHECK(anyContains(seven.errors, "core.assets must be the core's 6 compiled assets, got 7"));
-    CHECK(anyContains(seven.errors, "core asset 6 (ADA) is not one the core compiles"));
-    // the example is the compiled table
-    CHECK(gn::parsePlan(example()).ok());
+    REQUIRE_MESSAGE(four.ok(), (four.errors.empty() ? "" : four.errors.front()));
+    CHECK(4 == four.plan.markets.size());
+    CHECK(6 == four.plan.assets.size());
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"catalogVersion\": 1,", "")).errors, "catalogVersion is required"));
 }
 
 TEST_CASE("plan: the ME ladder is the core's ladder (same tick, the same band)")
@@ -549,8 +529,8 @@ TEST_CASE("plan: unknown, missing and out-of-range keys are named")
     CHECK(anyContains(inFunding.errors, "funding[0] has an unknown key \"extra\""));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"behaviorVersion\": 2", "\"behaviorVersion\": 3")).errors,
         "me.behaviorVersion must be in [2, 2]"));
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 13", "\"maxWireVersion\": 12")).errors,
-        "me.maxWireVersion must be in [13, 13]"));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 14", "\"maxWireVersion\": 13")).errors,
+        "me.maxWireVersion must be in [14, 14]"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\": 7301000000000001", "\"genesisId\": 0")).errors,
         "genesisId must be in [1,"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 0")).errors,
@@ -844,15 +824,16 @@ TEST_CASE("state: a partial phase is not a prefix; the refusal names it and the 
     };
     std::vector<Case> cases;
     {
-        gn::Observed o = after(p, gn::Phase::ARM_MONEY_JOURNAL);
-        o.core.configVersion = 1;
-        o.core.behaviorVersion = 4;
-        o.core.genesisId = p.genesisId;
+        gn::Observed o = after(p, gn::Phase::CORE_GENESIS);
+        o.core.gateState = gn::GATE_SUSPENDED;
+        o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+        o.core.feedMeEpoch = 0;
+        o.core.lastAppliedJournalSeq = 0;
         cases.push_back({ "core_genesis stopped before the gate OPEN", gn::Phase::CORE_GENESIS, o });
         cases.push_back({ "core_genesis stopped before the gate OPEN, next verb", gn::Phase::CONFIGURE_RISK, o });
-        o.core.behaviorVersion = 3;
-        cases.push_back({ "a CoreConfig at another behaviour is not the genesis record", gn::Phase::CONFIGURE_RISK, o });
         o.core.behaviorVersion = 4;
+        cases.push_back({ "a CoreConfig at another behaviour is not the genesis record", gn::Phase::CONFIGURE_RISK, o });
+        o.core.behaviorVersion = gn::CORE_BEHAVIOR;
         o.core.configVersion = 2;
         cases.push_back({ "a second CoreConfig is not part of a genesis", gn::Phase::CONFIGURE_RISK, o });
     }
@@ -1032,11 +1013,7 @@ TEST_CASE("state: a held genesis is done at SUSPENDED/GENESIS exactly; any other
     gn::GenesisPlan p = plan();
     p.gate = gn::GateMode::HELD_FOR_GO_LIVE;
     gn::Observed o;
-    o.meEpoch = p.genesisId;
-    o.core.journalEnabled = true;
-    o.core.configVersion = 1;
-    o.core.behaviorVersion = 4;
-    o.core.genesisId = p.genesisId;
+    o = after(p, gn::Phase::CORE_GENESIS);
     o.core.gateState = gn::GATE_SUSPENDED;
     o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
     const auto coreLine = [&](const gn::GenesisPlan &plan_) { return gn::assess(plan_, o).lines[2]; };
@@ -1044,7 +1021,7 @@ TEST_CASE("state: a held genesis is done at SUSPENDED/GENESIS exactly; any other
     CHECK(std::string::npos != coreLine(p).detail.find("held for the go-live"));
     o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT | (1u << 2); // BRIDGE_HALT beside GENESIS
     CHECK(gn::PhaseStatus::FOREIGN == coreLine(p).status);
-    CHECK(coreLine(p).detail == "the global gate is SUSPENDED (reasons 0x24), a held genesis expects SUSPENDED/GENESIS (0x20)");
+    CHECK(coreLine(p).detail == "the global gate is SUSPENDED (reasons 0x24: BRIDGE_HALT, GENESIS), a held genesis expects SUSPENDED/GENESIS (0x20)");
     // the same held gate under an OPEN_AT_GENESIS plan is a core_genesis that has not opened it yet
     o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
     CHECK(gn::PhaseStatus::PARTIAL == coreLine(plan()).status);
@@ -1058,27 +1035,30 @@ TEST_CASE("state: the funded check takes the gate rule of the plan's mode")
     c.gateState = gn::GATE_SUSPENDED;
     c.gateReasons = gn::GATE_REASON_GENESIS_BIT;
     CHECK(gn::gateRule(held, c).empty());
-    CHECK(gn::gateRule(plan(), c) == "the global gate is SUSPENDED (reasons 0x20)");
+    CHECK(gn::gateRule(plan(), c) == "the global gate is SUSPENDED (reasons 0x20: GENESIS)");
     c.gateReasons = gn::GATE_REASON_GENESIS_BIT | (1u << 1);
-    CHECK(gn::gateRule(held, c) == "the global gate is SUSPENDED (reasons 0x22), a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN");
+    CHECK(gn::gateRule(held, c) == "the global gate is SUSPENDED (reasons 0x22: RETENTION_BUDGET, GENESIS), a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN");
     c.gateState = gn::GATE_OPEN;
     c.gateReasons = 0;
     CHECK(gn::gateRule(held, c).empty());
     CHECK(gn::gateRule(plan(), c).empty());
+    // the start check's reasons, and a state this build does not know: named, never OPEN
+    c.gateState = gn::GATE_SUSPENDED;
+    c.gateReasons = (1u << 9) | (1u << 10) | (1u << 11);
+    CHECK(gn::gateRule(plan(), c) == "the global gate is SUSPENDED (reasons 0xe00: START_CHECK, CORE_BEHIND, MATCH_BEHIND)");
+    c.gateState = 2;
+    c.gateReasons = 0;
+    CHECK(gn::gateRule(plan(), c) == "the global gate is unknown 2 (reasons 0x0: none)");
+    CHECK_FALSE(gn::gateRule(held, c).empty());
     // fundedCheck reads it: a funded held state passes at SUSPENDED/GENESIS
-    gn::Observed o;
-    o.core.journalEnabled = true;
+    gn::Observed o = after(held, gn::Phase::FUND);
     o.core.gateState = gn::GATE_SUSPENDED;
     o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
-    for (const auto &[key, total] : gn::expectedBalances(held))
-    {
-        o.core.balances[key] = { total, 0 };
-    }
     CHECK(gn::fundedCheck(held, o).empty());
-    CHECK(gn::fundedCheck(plan(), o) == "the global gate is SUSPENDED (reasons 0x20)");
+    CHECK(gn::fundedCheck(plan(), o) == "the global gate is SUSPENDED (reasons 0x20: GENESIS)");
 }
 
-TEST_CASE("catalog: behaviour 5 is explicit and requires dense IDs, named pairs, identical ladders and all risk rows")
+TEST_CASE("catalog: a plan requires dense IDs, named pairs, identical ladders and all risk rows")
 {
     std::ifstream file(CT_GENESIS_CATALOG);
     std::stringstream text;
@@ -1087,8 +1067,6 @@ TEST_CASE("catalog: behaviour 5 is explicit and requires dense IDs, named pairs,
     const auto valid = gn::parsePlan(input);
     REQUIRE_MESSAGE(valid.ok(), (valid.errors.empty() ? "" : valid.errors.front()));
     const auto &p = valid.plan;
-    CHECK(5 == p.coreBehavior());
-    CHECK(4 == plan().coreBehavior());
     REQUIRE(2 == p.markets.size());
     REQUIRE(3 == p.assets.size());
     CHECK("X1-ETH" == p.markets[1].symbol);
@@ -1102,7 +1080,7 @@ TEST_CASE("catalog: behaviour 5 is explicit and requires dense IDs, named pairs,
         CAPTURE(why);
         CHECK(anyContains(gn::parsePlan(replaced(input, from, to)).errors, why));
     };
-    refused("\"catalogVersion\": 1,", "", "compiled markets");
+    refused("\"catalogVersion\": 1,", "", "catalogVersion is required");
     refused("\"catalogVersion\": 1", "\"catalogVersion\": 2", "catalogVersion must be in [1, 1]");
     refused("\"catalogVersion\": 1", "\"catalogVersion\": \"1\"", "catalogVersion must be an integer");
     refused("\"assetId\": 2", "\"assetId\": 5", "expected consecutive assetId");
@@ -1181,4 +1159,33 @@ TEST_CASE("catalog: hash of the recorded ME ladders uses the canonical engine-co
     CHECK(gn::effectiveConfigHash("other_" + sample).empty());
     CHECK(gn::effectiveConfigHash(sample + sample).empty());
     CHECK(gn::effectiveConfigHash(key + " 1e6\n").empty());
+}
+
+TEST_CASE("services: core_sessions is read by class; a member without the class says nothing")
+{
+    const std::string page = "# TYPE core_sessions gauge\ncore_sessions{class=\"BRIDGE\"} 2\ncore_sessions{class=\"FORWARDER\"} 0\n";
+    CHECK(2.0 == gn::coreSessions(page, "BRIDGE").value());
+    CHECK(0.0 == gn::coreSessions(page, "FORWARDER").value());
+    CHECK_FALSE(gn::coreSessions(page, "PROJECTOR").has_value());
+    CHECK_FALSE(gn::coreSessions("core_sessions{class=\"BRIDGE\"} x\n", "BRIDGE").has_value());
+    CHECK(gn::missingServices({ true, true, "" }).empty());
+    CHECK("BRIDGE" == gn::missingServices({ true, false, "" }));
+    CHECK("FORWARDER" == gn::missingServices({ false, true, "" }));
+    CHECK("FORWARDER and BRIDGE" == gn::missingServices({ true, true, "core member 1: cannot read /metrics: 503" }));
+}
+
+TEST_CASE("services: the gate rules with NO_MATCHING")
+{
+    gn::CoreObserved c;
+    c.gateState = gn::GATE_SUSPENDED;
+    c.gateReasons = 0x2020;
+    CHECK(gn::heldGate(c));
+    CHECK_FALSE(gn::openedGate(c));
+    CHECK("SUSPENDED (reasons 0x2020: GENESIS, NO_MATCHING)" == gn::gateNamed(c));
+    c.gateReasons = 0x2000;
+    CHECK_FALSE(gn::heldGate(c));
+    CHECK(gn::openedGate(c));
+    c.gateReasons = 0x2004; // a bridge halt beside it does not lift by itself
+    CHECK_FALSE(gn::heldGate(c));
+    CHECK_FALSE(gn::openedGate(c));
 }

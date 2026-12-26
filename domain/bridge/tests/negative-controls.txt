@@ -113,6 +113,7 @@ BridgeDomainPropertyTest.staleBehindHaltRecoversByTheReScan|SCHEMA_RESCAN_OFF|Ca
 HaltMachineTest.walkedBadRecordingIsVerifiedBeforeAForeignVerdict|TAINT_VERIFY_OFF|the taint rule off: a FOREIGN on the walk's read past a bad recording is believed|a walked bad recording let a non-linear read latch genesis-only
 HaltMachineTest.taintedSourceDuringGapRescanNeverLatchesEpoch|TAINT_HALTED_EXEMPT|the earlier halt exemption: a GAP re-scan's memo resume of a tainted source is believed|a tainted source's memo resume latched genesis-only during a GAP re-scan
 HaltMachineTest.taintClearsAfterALinearVerification|TAINT_NEVER_CLEARS|no reset path: the taint survives a linear read past the bad recording|the taint survived a linear read past the bad recording
+HaltMachineTest.coreBehindHoldsAStreamingBridge|CORE_BEHIND_HOLD_OFF|a report halted with CORE_BEHIND is treated like any other halt of the core|a feed halted with CORE_BEHIND did not halt the bridge
 HaltMachineTest.prematureGapClearReLatches|GAP_RELATCH_OFF|an acked GAP FeedHalt is never re-offered after a premature 76 {GAP, 0} and open|a premature 76 {GAP, 0} left the open hole unlatched
 # A SCHEMA refusal of the first frame of a read is a foreign journal head, never a bad copy to walk past
 HaltMachineTest.foreignHeadNeverWalksToASuccessor|FOREIGN_HEAD_WALKS|RED shape: the foreign head is walked like a bad copy (1..12 forwarded, then a re-halt at 13)|walked like a bad copy: cursor 12

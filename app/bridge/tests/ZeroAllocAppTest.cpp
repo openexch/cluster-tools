@@ -19,6 +19,8 @@
 #include "AppRig.h"
 #include "BridgeDuty.h"
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
 
 namespace {
@@ -97,7 +99,7 @@ TEST_CASE("ZeroAllocAppTest.zeroAllocDutyIteration")
     }
     cluster_tools::sbe_adapter::bridge_codec::BridgeCodec codec;
     std::vector<std::uint8_t> real62(8192);
-    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), real62.data(), real62.size());
+    const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), real62.data(), real62.size(), MONEY_WIRE_LOWEST);
     REQUIRE(n62 > 0);
     std::int64_t tradeId = 0;
     std::memcpy(&tradeId, trade.data() + 8 + 24, 8); // Trade.tradeId (schema 4: journalSeq, meEpoch, egressSeq first)

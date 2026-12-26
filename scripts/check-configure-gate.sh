@@ -170,7 +170,7 @@ expect_refused retired-it-jar "the cache variable CT_IT_ASSETS_JAR is retired; i
 
 # 5-7. Schemas: missing, below the floor, required template removed. The negatives the
 # pin rules name: the order schema one below its floor, the previous money-schema version, an ME journal whose hash differs,
-# a v12 order schema whose template 9 lost timeInForce.
+# an order schema whose template 9 lost timeInForce.
 SCHEMAS=(-DAERON_TARBALL="$TARBALL" -DSBE_CLASSPATH="$SBE_CP")
 expect_refused no-money-schema "is required" "${SCHEMAS[@]}" -DMATCH_SCHEMA="$MATCH" -DME_JOURNAL_SCHEMA="$JOURNAL"
 sed "0,/version=\"$MATCH_V\"/s//version=\"$MATCH_PREV\"/" "$MATCH" > "$WORK/order-prev.xml"

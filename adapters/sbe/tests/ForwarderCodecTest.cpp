@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 
+#include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 
 #include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
@@ -28,6 +29,9 @@
 #include "cluster_tools/domain/forwarder/SendRing.h"
 
 #include "golden/golden_frames.inc"
+
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::ORDER_WIRE_LOWEST;
 
 using namespace cluster_tools::domain::forwarder;
 namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
@@ -50,7 +54,7 @@ std::vector<Dispatch> decodeBatch(const Bytes &frame)
     std::vector<Dispatch> out;
     const codec::Header h = headerOf(frame);
     REQUIRE(h.schemaId == 2);
-    REQUIRE(h.version == 12);
+    REQUIRE(h.version == 14);
     REQUIRE(codec::decodeDispatchBatch(frame.data(), frame.size(), h,
         [](void *context, const Dispatch &d) { static_cast<std::vector<Dispatch> *>(context)->push_back(d); }, &out));
     return out;
@@ -84,13 +88,14 @@ Dispatch e2e(int i)
     d.timeInForce = static_cast<std::uint8_t>(v[13]);
     d.releaseScope = static_cast<std::uint8_t>(v[14]);
     d.expectedOldRemaining = v[15];
+    d.executeBeforeUs = 0 == i ? 1'700'000'010'000'001LL : 0; // the IOC create of the rows
     return d;
 }
 
 Bytes encode(const DurableCommand &c)
 {
     Bytes out(codec::DURABLE_COMMAND_FRAME_LENGTH + 16, 0xEE);
-    const std::size_t n = codec::encodeDurableCommand(out.data(), out.size(), c);
+    const std::size_t n = codec::encodeDurableCommand(out.data(), out.size(), c, ORDER_WIRE_LOWEST);
     REQUIRE(n == codec::DURABLE_COMMAND_FRAME_LENGTH);
     out.resize(n);
     return out;
@@ -100,7 +105,7 @@ Bytes encode(std::int64_t releaseSeq, const std::vector<ReleaseEntry> &entries)
 {
     Bytes out(codec::RELEASE_FRAME_MAX_LENGTH + 64, 0xEE);
     const std::size_t n = codec::encodeReleaseCommandIds(out.data(), out.size(), releaseSeq, entries.data(),
-        static_cast<std::uint32_t>(entries.size()));
+        static_cast<std::uint32_t>(entries.size()), ORDER_WIRE_LOWEST);
     REQUIRE(n == codec::releaseFrameLength(static_cast<std::uint32_t>(entries.size())));
     out.resize(n);
     return out;
@@ -113,7 +118,7 @@ TEST_CASE("ForwarderCodecTest.singleAmendDecodesFieldByField")
     const Bytes golden = JAVA_ME_DISPATCH_AMEND_V7;
     const codec::Header h = headerOf(golden);
     CHECK(h.templateId == 104);
-    CHECK(h.blockLength == 89);
+    CHECK(h.blockLength == 97);
     Dispatch d;
     REQUIRE(codec::decodeDispatch(golden.data(), golden.size(), h, d));
     CHECK(d.dispatchSeq == 0x0A0B0C0D);
@@ -132,6 +137,7 @@ TEST_CASE("ForwarderCodecTest.singleAmendDecodesFieldByField")
     CHECK(d.timeInForce == 0);
     CHECK(d.releaseScope == 0);
     CHECK(d.expectedOldRemaining == 0x3132333435363738LL);
+    CHECK(d.executeBeforeUs == 0x5152535455565758LL);
 }
 
 TEST_CASE("ForwarderCodecTest.batchV7DecodesEveryEntryFieldByField")
@@ -149,6 +155,7 @@ TEST_CASE("ForwarderCodecTest.batchV7DecodesEveryEntryFieldByField")
     CHECK(old[1].dispatchSeq == 1001);
     CHECK(old[1].releaseScope == 1);
     CHECK(old[1].expectedOldRemaining == 1'100'000'001LL);
+    CHECK(old[1].executeBeforeUs == 1'200'000'001LL);
 }
 
 TEST_CASE("ForwarderCodecTest.rawEnumsDecodeWithoutThrowingAndClassifyV12AndX2")
@@ -198,6 +205,13 @@ TEST_CASE("ForwarderCodecTest.pendingEndAdmissionAndRejectsDecode")
     CHECK(a.marketId == 0);
     CHECK(a.gateState == 1);
     CHECK(a.gateReasons == ((1u << 2) | (1u << 4)));
+    CHECK(a.haltedBy == 0);
+    const Bytes startCheck = JAVA_ADMISSION_STATE_START_CHECK;
+    REQUIRE(codec::decodeAdmission(startCheck.data(), startCheck.size(), headerOf(startCheck), a));
+    CHECK(a.marketId == 3);
+    CHECK(a.gateState == 1);
+    CHECK(a.gateReasons == ((1u << 9) | (1u << 10) | (1u << 11)));
+    CHECK(a.haltedBy == 1);
 
     codec::OrderRejectView r;
     const Bytes invalid = JAVA_ORDER_REJECT_65_INVALID;
@@ -219,16 +233,16 @@ TEST_CASE("ForwarderCodecTest.requestPendingDispatchEncodesByteEqualToJava")
     probe.correlationId = 0x6502;
     probe.fromDispatchSeq = 777;
     probe.maxEntries = 0;
-    std::size_t n = codec::encodeRequestPendingDispatch(out.data(), out.size(), probe);
+    std::size_t n = codec::encodeRequestPendingDispatch(out.data(), out.size(), probe, MONEY_WIRE_LOWEST);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_REQUEST_PENDING_DISPATCH_PROBE);
     PendingRequest page;
     page.kind = RequestKind::PAGE;
     page.correlationId = 0x6503;
     page.fromDispatchSeq = 778;
     page.maxEntries = 4096;
-    n = codec::encodeRequestPendingDispatch(out.data(), out.size(), page);
+    n = codec::encodeRequestPendingDispatch(out.data(), out.size(), page, MONEY_WIRE_LOWEST);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_REQUEST_PENDING_DISPATCH_PAGE);
-    CHECK(codec::encodeRequestPendingDispatch(out.data(), 27, page) == 0); // too small: nothing, no throw
+    CHECK(codec::encodeRequestPendingDispatch(out.data(), 27, page, MONEY_WIRE_LOWEST) == 0); // too small: nothing, no throw
 }
 
 TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
@@ -240,8 +254,31 @@ TEST_CASE("ForwarderCodecTest.template9AndCarrierEncodeByteEqualToJava")
     bad.userId = 0;
     REQUIRE(classify(bad).cls == DispatchClass::CARRIER);
     CHECK(encode(carrierCommand(bad)) == JAVA_DURABLE_ORDER_COMMAND_V12_CARRIER);
-    Bytes small(87);
-    CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0))) == 0);
+    Bytes small(codec::DURABLE_COMMAND_FRAME_LENGTH - 1);
+    CHECK(codec::encodeDurableCommand(small.data(), small.size(), verbatimCommand(e2e(0)), ORDER_WIRE_LOWEST) == 0);
+}
+
+TEST_CASE("ForwarderCodecTest.aCommandLeavesNothingOfTheOneBeforeItInTheBuffer")
+{
+    const std::size_t executeBeforeUs = codec::MESSAGE_HEADER_LENGTH + 80;
+    DurableCommand limited = verbatimCommand(e2e(0));
+    limited.executeBeforeUs = 0x5152535455565758LL;
+    DurableCommand unlimited = verbatimCommand(e2e(0));
+    unlimited.executeBeforeUs = 0;
+    Bytes out(codec::DURABLE_COMMAND_FRAME_LENGTH, 0xFF);
+    const auto written = [&] {
+        std::int64_t v;
+        std::memcpy(&v, out.data() + executeBeforeUs, sizeof(v));
+        return v;
+    };
+    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), limited, ORDER_WIRE_LOWEST) == out.size());
+    CHECK(written() == 0x5152535455565758LL);
+    REQUIRE(codec::encodeDurableCommand(out.data(), out.size(), unlimited, ORDER_WIRE_LOWEST) == out.size());
+    CHECK(written() == 0);
+    // the whole frame, so every other field and any gap between two fields too
+    Bytes clean(codec::DURABLE_COMMAND_FRAME_LENGTH, 0);
+    REQUIRE(codec::encodeDurableCommand(clean.data(), clean.size(), unlimited, ORDER_WIRE_LOWEST) == clean.size());
+    CHECK(out == clean);
 }
 
 TEST_CASE("ForwarderCodecTest.template10EncodesByteEqualToJava")
@@ -255,7 +292,7 @@ TEST_CASE("ForwarderCodecTest.template10EncodesByteEqualToJava")
     const Bytes frame = encode(9000, many);
     CHECK(frame == JAVA_RELEASE_COMMAND_IDS_V12_48);
     CHECK(frame.size() == 836);
-    CHECK(codec::encodeReleaseCommandIds(nullptr, 0, 1, many.data(), 1) == 0);
+    CHECK(codec::encodeReleaseCommandIds(nullptr, 0, 1, many.data(), 1, ORDER_WIRE_LOWEST) == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.endToEndJavaBatchToJavaMeFrames")
@@ -303,7 +340,7 @@ TEST_CASE("ForwarderCodecTest.heartbeatEpochDecodes")
     const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
     const codec::Header h = headerOf(hb);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 13);
+    CHECK(h.version == 14);
     std::int64_t epoch = 0;
     REQUIRE(codec::decodeHeartbeatEpoch(hb.data(), hb.size(), h, epoch));
     CHECK(epoch == 0x0A1B2C3D4E5F6071LL);
@@ -356,12 +393,12 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
         CAPTURE(t);
         CHECK(codec::isIgnoredMeTemplate(t));
     }
-    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 255 })
+    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 120, 255 })
     {
         CAPTURE(t);
         CHECK_FALSE(codec::isIgnoredCoreTemplate(t));
     }
-    for (const std::uint16_t t : { 0, 9, 10, 21, 22, 25, 26, 99 })
+    for (const std::uint16_t t : { 0, 9, 10, 11, 21, 22, 25, 26, 29, 99 })
     {
         CAPTURE(t);
         CHECK_FALSE(codec::isIgnoredMeTemplate(t));
@@ -377,18 +414,18 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
         std::uint16_t groupBlock;
     };
     const Shape shapes[] = {
-        { 12, 2, 12, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
-        { 22, 2, 12, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
-        { 13, 2, 12, money::SettlementApplied::sbeBlockLength(), 0, 0 },
-        { 24, 2, 12, money::SettlementAppliedBatch::sbeBlockLength(), 1,
+        { 12, 2, 14, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
+        { 22, 2, 14, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
+        { 13, 2, 14, money::SettlementApplied::sbeBlockLength(), 0, 0 },
+        { 24, 2, 14, money::SettlementAppliedBatch::sbeBlockLength(), 1,
             money::SettlementAppliedBatch::Settlements::sbeBlockLength() },
-        { 21, 2, 12, money::SettleFault::sbeBlockLength(), 0, 0 },
-        { 112, 2, 12, money::ConfigApplied::sbeBlockLength(), 0, 0 },
-        { 113, 2, 12, money::OrderFault::sbeBlockLength(), 0, 0 },
-        { 110, 2, 12, money::AdminAck::sbeBlockLength(), 0, 0 },
-        { 23, 1, 13, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
-        { 24, 1, 13, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
-        { 27, 1, 13, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
+        { 21, 2, 14, money::SettleFault::sbeBlockLength(), 0, 0 },
+        { 112, 2, 14, money::ConfigApplied::sbeBlockLength(), 0, 0 },
+        { 113, 2, 14, money::OrderFault::sbeBlockLength(), 0, 0 },
+        { 110, 2, 14, money::AdminAck::sbeBlockLength(), 0, 0 },
+        { 23, 1, 14, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
+        { 24, 1, 14, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
+        { 27, 1, 14, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
     };
     for (const Shape &shape : shapes)
     {
@@ -439,7 +476,7 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
     Dispatch d;
     codec::Header h = headerOf(single);
-    h.blockLength = 88; // an acting block below 89
+    h.blockLength = 89; // the block without executeBeforeUs
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size(), h, d));
     h = headerOf(single);
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size() - 1, h, d)); // truncated
@@ -447,7 +484,7 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     Bytes batch = JAVA_ME_DISPATCH_BATCH_V7;
     int delivered = 0;
     auto count = [](void *context, const Dispatch &) { (*static_cast<int *>(context))++; };
-    batch[8] = 80; // group blockLength 80
+    batch[8] = 89; // group blockLength 89
     CHECK_FALSE(codec::decodeDispatchBatch(batch.data(), batch.size(), headerOf(batch), count, &delivered));
     batch = JAVA_ME_DISPATCH_BATCH_V7;
     batch.resize(batch.size() - 1); // the last entry does not fit: nothing is delivered
@@ -458,10 +495,10 @@ TEST_CASE("ForwarderCodecTest.malformedFramesAreRefusedNotRead")
     CHECK(delivered == 0);
     codec::Header tiny;
     CHECK_FALSE(codec::readHeader(single.data(), 7, tiny));
-    // exact: a larger acting block (a later schema appending fields) is refused, never read as the v7 prefix
+    // exact: a larger acting block (a later schema appending fields) is refused, never read as its prefix
     Bytes wide = JAVA_ME_DISPATCH_AMEND_V7;
     wide.insert(wide.end(), { 1, 2, 3, 4 });
-    wide[0] = 93;
+    wide[0] = 101;
     CHECK_FALSE(codec::decodeDispatch(wide.data(), wide.size(), headerOf(wide), d));
 }
 
@@ -491,16 +528,16 @@ TEST_CASE("ForwarderCodecTest.everyCoreAndMeReadIsExact")
     Bytes padded(batch.begin(), batch.begin() + 12);
     for (std::uint16_t i = 0; i < entries; i++)
     {
-        padded.insert(padded.end(), batch.begin() + 12 + i * 89, batch.begin() + 12 + (i + 1) * 89);
+        padded.insert(padded.end(), batch.begin() + 12 + i * 97, batch.begin() + 12 + (i + 1) * 97);
         padded.push_back(0);
     }
-    padded[8] = 90;
+    padded[8] = 98;
     delivered = 0;
     CHECK_FALSE(codec::decodeDispatchBatch(padded.data(), padded.size(), headerOf(padded), count, &delivered));
     CHECK(delivered == 0);
     // the caller's header must agree with the frame: a header naming another block is refused too
     codec::Header lying = headerOf(JAVA_ME_DISPATCH_AMEND_V7);
-    lying.blockLength = 90;
+    lying.blockLength = 98;
     const Bytes single = JAVA_ME_DISPATCH_AMEND_V7;
     CHECK_FALSE(codec::decodeDispatch(single.data(), single.size(), lying, d));
 }
@@ -510,7 +547,7 @@ TEST_CASE("ForwarderCodecTest.dispatchSeqBelowOneMakesTheFrameMalformed")
     // The whole 105 is refused (nothing delivered) when any entry has dispatchSeq < 1; so is a 104.
     Bytes batch = JAVA_ME_DISPATCH_BATCH_V7;
     const std::int64_t zero = 0;
-    std::memcpy(batch.data() + 12 + 2 * 89, &zero, 8); // entry 2's dispatchSeq
+    std::memcpy(batch.data() + 12 + 2 * 97, &zero, 8); // entry 2's dispatchSeq
     int delivered = 0;
     bool below = false;
     auto count = [](void *context, const Dispatch &) { (*static_cast<int *>(context))++; };
@@ -592,7 +629,7 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
     const codec::Header h = headerOf(g);
     CHECK(h.templateId == 22);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 13);
+    CHECK(h.version == 14);
     CHECK(h.blockLength == 44);
     BookFrame f;
     REQUIRE(codec::decodeBookSnapshot(g.data(), g.size(), h, f));
@@ -723,12 +760,12 @@ TEST_CASE("ForwarderCodecTest.marketTickEncodesByteEqualToJava")
     t.lastTradeId = 0x1112131415161718LL;
     t.meEpoch = 0x2122232425262728LL;
     Bytes out(codec::MARKET_TICK_FRAME_LENGTH + 16, 0xEE);
-    const std::size_t n = codec::encodeMarketTick(out.data(), out.size(), t);
+    const std::size_t n = codec::encodeMarketTick(out.data(), out.size(), t, MONEY_WIRE_LOWEST);
     REQUIRE(n == 60);
     CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_MARKET_TICK_V7);
     Bytes small(59);
-    CHECK(codec::encodeMarketTick(small.data(), small.size(), t) == 0); // too small: nothing, no throw
-    CHECK(codec::encodeMarketTick(nullptr, 0, t) == 0);
+    CHECK(codec::encodeMarketTick(small.data(), small.size(), t, MONEY_WIRE_LOWEST) == 0); // too small: nothing, no throw
+    CHECK(codec::encodeMarketTick(nullptr, 0, t, MONEY_WIRE_LOWEST) == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.wrongTemplateIsRefused")
@@ -1014,4 +1051,139 @@ TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
     CHECK(f.nChanges == 0);
     CHECK(snapshotOf(rootBlockPlusOne(JAVA_BOOK_SNAPSHOT_20x20)) == Malformed::HEADER_BLOCK);
     CHECK(tradeOf(rootBlockPlusOne(JAVA_TRADE_EXECUTION_BATCH_3)) == Malformed::HEADER_BLOCK);
+}
+
+TEST_CASE("ForwarderCodecTest.referencePriceFramesAreIgnoredAtTheirExactShape")
+{
+    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_CONFIG_APPLIED_REFERENCE })
+    {
+        CAPTURE(static_cast<int>((*f)[2]));
+        CHECK(codec::isIgnoredCoreTemplate(static_cast<std::uint16_t>((*f)[2] | ((*f)[3] << 8))));
+        CHECK(codec::ignoredCoreFrameExact(f->data(), f->size()));
+        const Bytes wider = rootBlockPlusOne(*f);
+        CHECK_FALSE(codec::ignoredCoreFrameExact(wider.data(), wider.size()));
+        Bytes trailing = *f;
+        trailing.push_back(0);
+        CHECK_FALSE(codec::ignoredCoreFrameExact(trailing.data(), trailing.size()));
+        CHECK_FALSE(codec::ignoredCoreFrameExact(f->data(), f->size() - 1));
+    }
+}
+
+TEST_CASE("ForwarderCodecTest.startCheckStateYieldsTheNewestCheck")
+{
+    codec::StartCheckView v;
+    v.checks = 9;
+    v.newest = { 1, 1 };
+    const Bytes none = JAVA_START_CHECK_STATE_0;
+    REQUIRE(codec::decodeStartCheckState(none.data(), none.size(), headerOf(none), v));
+    CHECK(v.checks == 0);
+    CHECK(v.newest == CheckName{}); // nothing left of an earlier frame
+    const Bytes two = JAVA_START_CHECK_STATE_2;
+    REQUIRE(codec::decodeStartCheckState(two.data(), two.size(), headerOf(two), v));
+    CHECK(v.checks == 2);
+    CHECK(v.newest == CheckName{ 12, 1'700'000'000'000'001LL });
+    CHECK(v.openParts == 0);
+    CHECK_FALSE(v.checksDropped);
+    const Bytes behind = JAVA_START_CHECK_STATE_BEHIND;
+    REQUIRE(codec::decodeStartCheckState(behind.data(), behind.size(), headerOf(behind), v));
+    CHECK(v.checks == 1);
+    CHECK(v.newest == CheckName{ 13, 1'700'000'000'000'013LL });
+    CHECK(v.openParts == (codec::START_CHECK_PART_MATCH | codec::START_CHECK_PART_MONEY));
+    CHECK(v.olderParts == codec::START_CHECK_PART_MATCH);
+    CHECK(v.checksDropped);
+    for (const Bytes *f : { &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2 })
+    {
+        const Bytes wider = rootBlockPlusOne(*f);
+        CHECK_FALSE(codec::decodeStartCheckState(wider.data(), wider.size(), headerOf(wider), v));
+        Bytes trailing = *f;
+        trailing.push_back(0);
+        CHECK_FALSE(codec::decodeStartCheckState(trailing.data(), trailing.size(), headerOf(trailing), v));
+        CHECK_FALSE(codec::decodeStartCheckState(f->data(), f->size() - 1, headerOf(*f), v));
+    }
+}
+
+TEST_CASE("ForwarderCodecTest.journalHeadQuestionAnswerAndReportMatchJava")
+{
+    const CheckName check{ 12, 1'700'000'000'000'001LL };
+    Bytes ask(codec::REQUEST_JOURNAL_HEAD_FRAME_LENGTH);
+    REQUIRE(codec::encodeRequestJournalHead(ask.data(), ask.size(), check, ORDER_WIRE_LOWEST) == ask.size());
+    CHECK(ask == JAVA_REQUEST_JOURNAL_HEAD);
+    CHECK(codec::encodeRequestJournalHead(ask.data(), ask.size() - 1, check, ORDER_WIRE_LOWEST) == 0);
+    Bytes report(codec::START_CHECK_REPORT_FRAME_LENGTH);
+    REQUIRE(codec::encodeStartCheckReport(report.data(), report.size(), 0x8301, check, 0x1112131415161718LL, MONEY_WIRE_LOWEST) == report.size());
+    CHECK(report == JAVA_START_CHECK_REPORT);
+    CHECK(codec::encodeStartCheckReport(report.data(), report.size() - 1, 1, check, 1, MONEY_WIRE_LOWEST) == 0);
+
+    const Bytes answer = JAVA_JOURNAL_HEAD;
+    codec::JournalHeadView v;
+    REQUIRE(codec::decodeJournalHead(answer.data(), answer.size(), headerOf(answer), v));
+    CHECK(v.check == check);
+    CHECK(v.journalHead == 0x1112131415161718LL);
+    const Bytes wider = rootBlockPlusOne(answer);
+    CHECK_FALSE(codec::decodeJournalHead(wider.data(), wider.size(), headerOf(wider), v));
+    CHECK_FALSE(codec::decodeJournalHead(answer.data(), answer.size() - 1, headerOf(answer), v));
+    const Bytes heartbeat = JAVA_CLUSTER_HEARTBEAT;
+    CHECK_FALSE(codec::decodeJournalHead(heartbeat.data(), heartbeat.size(), headerOf(heartbeat), v));
+}
+
+TEST_CASE("ForwarderCodecTest.everyEncoderStampsTheVersionItIsGiven")
+{
+    constexpr std::uint16_t OTHER = 0x0F10;
+    const cluster_tools::domain::MoneyWire money{ OTHER };
+    const cluster_tools::domain::OrderWire order{ OTHER };
+    Bytes out(codec::RELEASE_FRAME_MAX_LENGTH, 0xEE);
+    // the golden frame with only the version of its header changed
+    const auto check = [&](std::size_t n, Bytes golden) {
+        golden[6] = OTHER & 0xff;
+        golden[7] = OTHER >> 8;
+        CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == golden);
+    };
+    const DurableCommand create = verbatimCommand(e2e(0));
+    check(codec::encodeDurableCommand(out.data(), out.size(), create, order), JAVA_DURABLE_ORDER_COMMAND_V12_CREATE);
+    const ReleaseEntry release = releaseEntry(e2e(3));
+    check(codec::encodeReleaseCommandIds(out.data(), out.size(), 504, &release, 1, order), JAVA_RELEASE_COMMAND_IDS_V12_1);
+    const CheckName name{ 12, 1'700'000'000'000'001LL };
+    check(codec::encodeRequestJournalHead(out.data(), out.size(), name, order), JAVA_REQUEST_JOURNAL_HEAD);
+    check(codec::encodeStartCheckReport(out.data(), out.size(), 0x8301, name, 0x1112131415161718LL, money), JAVA_START_CHECK_REPORT);
+    PendingRequest page;
+    page.kind = RequestKind::PAGE;
+    page.correlationId = 0x6503;
+    page.fromDispatchSeq = 778;
+    page.maxEntries = 4096;
+    check(codec::encodeRequestPendingDispatch(out.data(), out.size(), page, money), JAVA_REQUEST_PENDING_DISPATCH_PAGE);
+    MarketTick t;
+    t.marketId = 3;
+    t.bookVersion = 0x0102030405060708LL;
+    t.bestBid = 1'499'000'001LL;
+    t.bestAsk = 1'500'000'002LL;
+    t.lastTradePrice = 1'499'500'003LL;
+    t.lastTradeId = 0x1112131415161718LL;
+    t.meEpoch = 0x2122232425262728LL;
+    check(codec::encodeMarketTick(out.data(), out.size(), t, money), JAVA_MARKET_TICK_V7);
+}
+
+TEST_CASE("ForwarderCodecTest.theFeedPositionQuestionAndItsAnswer")
+{
+    Bytes out(64, 0xEE);
+    const std::size_t n = codec::encodeQueryFeedPosition(out.data(), out.size(), 0x5152535455565758LL, MONEY_WIRE_LOWEST);
+    CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_QUERY_FEED_POSITION);
+    CHECK(codec::encodeQueryFeedPosition(out.data(), n - 1, 1, MONEY_WIRE_LOWEST) == 0);
+
+    for (const Bytes &frame : { JAVA_FEED_POSITION_REPORT_V7, JAVA_FEED_POSITION_REPORT_CORE_BEHIND }) // a halted feed answers too
+    {
+        codec::FeedPositionView v;
+        REQUIRE(codec::decodeFeedPositionReport(frame.data(), frame.size(), headerOf(frame), v));
+        CHECK(v.correlationId == 0x0102030405060708LL);
+        CHECK(v.meEpoch == 0x3132333435363738LL);
+        CHECK(v.lastAppliedJournalSeq == 0x4142434445464748LL);
+        Bytes longer = frame;
+        longer.push_back(0);
+        CHECK_FALSE(codec::decodeFeedPositionReport(longer.data(), longer.size(), headerOf(longer), v));
+        CHECK_FALSE(codec::decodeFeedPositionReport(frame.data(), frame.size() - 1, headerOf(frame), v));
+        const Bytes block = rootBlockPlusOne(frame);
+        CHECK_FALSE(codec::decodeFeedPositionReport(block.data(), block.size(), headerOf(block), v));
+    }
+    codec::FeedPositionView v;
+    CHECK_FALSE(codec::decodeFeedPositionReport(JAVA_QUERY_FEED_POSITION.data(), JAVA_QUERY_FEED_POSITION.size(),
+        headerOf(JAVA_QUERY_FEED_POSITION), v));
 }

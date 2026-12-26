@@ -31,6 +31,8 @@
 #include <random>
 #include <sstream>
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 using namespace ct_bridge_test;
 
 namespace {
@@ -535,6 +537,7 @@ struct Property : CorePort
 
     std::vector<std::size_t> knownAt; // per offer index: knownBoundary when it was offered
 
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *frame, std::size_t length) noexcept override
     {
         if (sc.retryProbability > 0 && std::uniform_real_distribution<double>(0, 1)(rng) < sc.retryProbability)
@@ -937,6 +940,7 @@ std::string runScenario(std::uint64_t seed)
                 case BridgeHalt::SOURCE_SCHEMA: ++g_stats.recoveredSchema; break;
                 case BridgeHalt::EPOCH_MISMATCH: ++g_stats.recoveredEpoch; break;
                 case BridgeHalt::CORE_REFUSED: ++g_stats.recoveredRefused; break;
+                case BridgeHalt::CORE_BEHIND: break; // never raised by these scenarios: only the core sets it
                 case BridgeHalt::NONE: break;
             }
             pendingKind = BridgeHalt::NONE;

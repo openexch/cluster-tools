@@ -10,6 +10,7 @@
 #include <chrono>
 #include <sstream>
 #include <string_view>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 
@@ -313,6 +314,56 @@ std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std:
     return out;
 }
 
+std::optional<double> coreSessions(const std::string &metrics, const std::string &sessionClass)
+{
+    const std::string prefix = "core_sessions{class=\"" + sessionClass + "\"} ";
+    std::istringstream input(metrics);
+    std::string line;
+    while (std::getline(input, line))
+    {
+        if (!line.starts_with(prefix)) continue;
+        const char *from = line.c_str() + prefix.size();
+        char *end = nullptr;
+        const double value = std::strtod(from, &end);
+        if (end == from) return {};
+        return value;
+    }
+    return {};
+}
+
+Services readServices(const std::string &coreEndpoints, std::int64_t timeoutMs)
+{
+    Services s;
+    const client::ParsedEndpoints parsed = client::parseIngressEndpoints(coreEndpoints);
+    if (!parsed.ok() || parsed.members.empty())
+    {
+        s.problem = "the core node endpoint list does not parse: " + parsed.error;
+        return s;
+    }
+    s.forwarder = s.bridge = true;
+    for (const client::IngressMember &member : parsed.members)
+    {
+        const std::string who = "core member " + std::to_string(member.id);
+        const HttpReply reply = httpGet(member.endpoint, "/metrics", timeoutMs);
+        if (!reply.error.empty() || 200 != reply.status)
+        {
+            s.problem = who + ": cannot read /metrics: " +
+                (reply.error.empty() ? std::to_string(reply.status) : reply.error);
+            return s;
+        }
+        const auto forwarders = coreSessions(reply.body, "FORWARDER");
+        const auto bridges = coreSessions(reply.body, "BRIDGE");
+        if (!forwarders || !bridges)
+        {
+            s.problem = who + ": /metrics has no core_sessions of FORWARDER and BRIDGE";
+            return s;
+        }
+        s.forwarder = s.forwarder && *forwarders > 0;
+        s.bridge = s.bridge && *bridges > 0;
+    }
+    return s;
+}
+
 std::string engineConfigHash(const domain::EngineConfig &config)
 {
     std::string canonical = std::string("engine-config-v1|impl=") + domain::implName(config.impl) +
@@ -383,10 +434,11 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
         if ("core" == member.cluster)
         {
             core = true;
-            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CATALOG_BEHAVIOR) ||
-                !includesVersion(capability(member.health, "layouts="), 10))
+            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CORE_BEHAVIOR) ||
+                !includesVersion(capability(member.health, "layouts="), CORE_SNAPSHOT_LAYOUT))
             {
-                return who + " must support behaviour 5, wire 12 and snapshot layout 10";
+                return who + " must support behaviour " + std::to_string(CORE_BEHAVIOR) + ", wire " +
+                    std::to_string(CORE_MAX_WIRE_VERSION) + " and snapshot layout " + std::to_string(CORE_SNAPSHOT_LAYOUT);
             }
             if (riskToken(member).empty())
             {
@@ -398,7 +450,8 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
             me = true;
             if (!supportsWire(wire, ME_MAX_WIRE_VERSION) || !includesVersion(behaviors, ME_GENESIS_BEHAVIOR))
             {
-                return who + " must support behaviour 2 and wire 13";
+                return who + " must support behaviour " + std::to_string(ME_GENESIS_BEHAVIOR) + " and wire " +
+                    std::to_string(ME_MAX_WIRE_VERSION);
             }
             if (member.meConfigHash != expected)
             {

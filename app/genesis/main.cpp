@@ -157,11 +157,11 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "ct-genesis: %s\n", problem.c_str());
         }
         if (!problems.empty()) return EXIT_CONFIG;
-        std::cout << "valid genesis plan: core behaviour " << plan.plan.coreBehavior() << ", "
+        std::cout << "valid genesis plan: core behaviour " << gn::CORE_BEHAVIOR << ", "
                   << plan.plan.markets.size() << " markets, " << plan.plan.assets.size() << " assets\n";
         return gn::EXIT_OK;
     }
-    const bool requireTool = phase && gn::Phase::FUND == *phase && !(plan.plan.catalog && plan.plan.funding.empty());
+    const bool requireTool = phase && gn::Phase::FUND == *phase && !plan.plan.funding.empty();
     const gn::SettingsResult settings = gn::parseGenesisSettings(
         [](const char *key) { return std::getenv(key); }, requireTool);
     problems.insert(problems.end(), settings.errors.begin(), settings.errors.end());
@@ -240,9 +240,11 @@ int main(int argc, char **argv)
         options.prefixCheck = !gn::seams::disabled(gn::seams::Rule::PREFIX_CHECK);
         options.limitsStep = !gn::seams::disabled(gn::seams::Rule::LIMITS_STEP);
         options.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
-        options.memberBuilds = [&s, &plan] {
+        options.servicesCheck = !gn::seams::disabled(gn::seams::Rule::SERVICES_CHECK);
+        options.services = [&s] { return gn::readServices(s.coreNodeEndpoints, s.nodeEndpointTimeoutMs); };
+        options.memberBuilds = [&s] {
             std::vector<gn::MemberBuild> all = gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
-            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, plan.plan.catalog);
+            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, true);
             all.insert(all.end(), me.begin(), me.end());
             return all;
         };

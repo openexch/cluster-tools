@@ -123,6 +123,12 @@ inline FakeFrame decodeFake(const std::uint8_t *f, std::size_t n)
 
 struct FakeEncoder : FrameEncoder
 {
+    static void putVersion(std::uint8_t *out, cluster_tools::domain::MoneyWire version)
+    {
+        out[6] = static_cast<std::uint8_t>(version.value & 0xff);
+        out[7] = static_cast<std::uint8_t>(version.value >> 8);
+    }
+
     std::vector<Bytes> recordsSeen; // every record the domain handed over, byte for byte
     bool failNext = false;
     bool keepRecords = true; // the zero-allocation window turns the copying off
@@ -140,7 +146,7 @@ struct FakeEncoder : FrameEncoder
     }
 
     std::size_t encodeRecord(const std::uint8_t *record, std::size_t length, std::uint8_t *out,
-        std::size_t capacity) noexcept override
+        std::size_t capacity, cluster_tools::domain::MoneyWire version) noexcept override
     {
         if (failNext || capacity < 40 || length < 32)
         {
@@ -154,6 +160,7 @@ struct FakeEncoder : FrameEncoder
         const std::uint16_t t = readLe16(record + 2);
         const std::uint16_t money = frameTemplateFor(t);
         std::memset(out, 0, 8);
+        putVersion(out, version);
         out[0] = static_cast<std::uint8_t>(money & 0xff);
         out[1] = static_cast<std::uint8_t>(money >> 8);
         out[2] = 1;
@@ -162,7 +169,7 @@ struct FakeEncoder : FrameEncoder
     }
 
     std::size_t encodeTradeBatch(const StagedTrade *trades, std::size_t n, std::uint8_t *out,
-        std::size_t capacity) noexcept override
+        std::size_t capacity, cluster_tools::domain::MoneyWire version) noexcept override
     {
         if (failNext || capacity < 8 + 32 * n)
         {
@@ -170,6 +177,7 @@ struct FakeEncoder : FrameEncoder
             return 0;
         }
         std::memset(out, 0, 8);
+        putVersion(out, version);
         out[0] = T_ME_JOURNAL_TRADE_BATCH;
         out[2] = static_cast<std::uint8_t>(n & 0xff);
         out[3] = static_cast<std::uint8_t>(n >> 8);
@@ -186,13 +194,14 @@ struct FakeEncoder : FrameEncoder
 
     std::size_t encodeFeedHalt(std::int64_t correlationId, HaltReason reason, std::int64_t meEpochSeen,
         std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out,
-        std::size_t capacity) noexcept override
+        std::size_t capacity, cluster_tools::domain::MoneyWire version) noexcept override
     {
         if (capacity < 49)
         {
             return 0;
         }
         std::memset(out, 0, 49);
+        putVersion(out, version);
         out[0] = T_FEED_HALT;
         le64(out + 8, correlationId);
         out[16] = static_cast<std::uint8_t>(reason);
@@ -203,13 +212,15 @@ struct FakeEncoder : FrameEncoder
         return 49;
     }
 
-    std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity) noexcept override
+    std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
+        cluster_tools::domain::MoneyWire version) noexcept override
     {
         if (capacity < 16)
         {
             return 0;
         }
         std::memset(out, 0, 16);
+        putVersion(out, version);
         out[0] = T_QUERY_FEED_POSITION;
         le64(out + 8, correlationId);
         return 16;
@@ -236,6 +247,7 @@ struct StubCore : CorePort
     std::deque<OfferOutcome> script; // the outcome of the next calls (OK when empty)
     std::function<OfferOutcome(const FakeFrame &)> outcomeFor; // overrides the script when set
     std::set<std::int64_t> refuseSeqs;  // decode-poison these seqs whatever the copy (a core-only range rule)
+    int behindRefusals = 0;  // feed entries that reached a core halted with CORE_BEHIND
     int rejectFeedHalts = 0; // answer the next n valid FeedHalts REJECTED
     std::function<void(StubCore &)> beforeReport; // e.g. another lane applies entries before this query is answered
 
@@ -261,6 +273,7 @@ struct StubCore : CorePort
     std::function<void(std::size_t, std::int64_t)> gapHook; // an entry above cursor + 1 reached the core
     std::deque<CoreEgress> egress;
 
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return cluster_tools::domain::MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *frame, std::size_t length) noexcept override
     {
         ++calls;
@@ -366,6 +379,10 @@ struct StubCore : CorePort
     // class; otherwise the new latch is suppressed
     void setLatch(std::uint8_t reason, std::int64_t expected, std::int64_t seen, std::int64_t clearAt, std::int64_t skip = 0)
     {
+        if (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
+        {
+            return; // the core's own halt: nothing on the feed replaces it
+        }
         if (0 != latch)
         {
             const int next = exitClass(reason), current = exitClass(latch);
@@ -401,6 +418,11 @@ struct StubCore : CorePort
     bool admit(const FakeRecord &r, std::uint16_t moneyTemplate)
     {
         const std::int64_t s = r.seq, m = r.epoch;
+        if (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) == latch)
+        {
+            ++behindRefusals;
+            return false;
+        }
         if (s < 1 || m <= 0)
         {
             setLatch(3, cursor + 1, s, cursor + 1);
@@ -542,7 +564,7 @@ struct StubCore : CorePort
                 const bool stale = HaltReason::GAP == f.reason ? cursor >= f.seen - 1
                     : HaltReason::EPOCH_MISMATCH == f.reason ? (bound == 0 || f.meEpochSeen == bound)
                     : cursor >= f.expected;
-                const bool writes = 0 == latch || exitClass(static_cast<std::uint8_t>(f.reason)) > exitClass(latch);
+                const bool writes = 0 == latch || (static_cast<std::uint8_t>(HaltReason::CORE_BEHIND) != latch && exitClass(static_cast<std::uint8_t>(f.reason)) > exitClass(latch));
                 if (stale || latch == static_cast<std::uint8_t>(f.reason) || !writes ||
                     HaltReason::SOURCE_UNBOUND == f.reason || HaltReason::SETTLE_REFUSED == f.reason)
                 {

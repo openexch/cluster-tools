@@ -18,7 +18,7 @@
 // report (money journal armed, the bound ME epoch, the applied cursors), the core config report (config and behaviour
 // version, the genesisId, the limits record, the global gate, the per-market risk rows), the balance, hold and order
 // snapshots. A catalog also checks every core member's digest of the complete replicated risk rows, including the
-// limits absent from the v12 report. The activation record is the tool's own output file, read back by status and verify.
+// limits absent from the report. The activation record is the tool's own output file, read back by status and verify.
 //
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
@@ -66,6 +66,11 @@ std::optional<Phase> phaseByName(const std::string &name);
 inline constexpr std::uint8_t GATE_OPEN = 0;
 inline constexpr std::uint8_t GATE_SUSPENDED = 1;
 inline constexpr std::uint32_t GATE_REASON_GENESIS_BIT = 1u << 5;
+// The core has no forwarder or no bridge registered, 5 s after the genesis or after it lost one. It clears this reason
+// by itself once both are registered; an ADMIN OPEN meanwhile is refused with the reject reason below.
+inline constexpr std::uint32_t GATE_REASON_NO_MATCHING_BIT = 1u << 13;
+inline constexpr std::uint8_t REJECT_ME_LANE_INACTIVE = 41; // no bridge has bound the ME epoch in the core's log yet
+inline constexpr std::uint8_t REJECT_NO_MATCHING = 50;
 
 struct MarketReport
 {
@@ -75,6 +80,7 @@ struct MarketReport
     std::int64_t maxQuantity = 0;
     std::int64_t minNotional = 0;
     std::int64_t maxNotional = 0;
+    std::uint8_t haltedBy = 0; // raw HaltedBy, 0 = not halted
 };
 
 struct CoreObserved
@@ -97,7 +103,7 @@ struct CoreObserved
     std::uint8_t gateState = GATE_SUSPENDED;
     std::uint32_t gateReasons = 0;
     std::vector<MarketReport> markets;
-    std::string riskDigest; // riskSha256 from every core member's /health, never inferred from the v12 subset
+    std::string riskDigest; // riskSha256 from every core member's /health, never inferred from the CoreConfigReport subset
     std::uint16_t maxWireVersion = 0;
     std::vector<CoreMarket> marketDefs;
     std::vector<CoreAsset> assets;
@@ -197,6 +203,19 @@ struct MemberBuild
     std::string meConfigHash{};   // unsigned decimal from the ME's /metrics for a catalog plan
 };
 
+// The two services without which the core keeps its order entry closed (NO_MATCHING), as every core member's session
+// table shows them.
+struct Services
+{
+    bool forwarder = false;
+    bool bridge = false;
+    std::string problem; // a member that could not be read: neither service counts as registered
+    bool both() const { return forwarder && bridge && problem.empty(); }
+};
+
+// What is missing: "FORWARDER", "BRIDGE", "FORWARDER and BRIDGE"; empty when both are registered.
+std::string missingServices(const Services &services);
+
 // The value of the build= token of a node endpoint body; empty when the body has none.
 std::string buildToken(const std::string &body);
 
@@ -206,15 +225,20 @@ std::string buildRefusal(const std::vector<MemberBuild> &members);
 
 // The global gate as status prints it: "OPEN (reasons 0x0)", "SUSPENDED (reasons 0x20)".
 std::string gateText(const CoreObserved &core);
-// The gate a HELD_FOR_GO_LIVE genesis leaves: SUSPENDED with exactly the GENESIS reason (0x20), nothing else.
+// The same with the reasons by name, for a refusal: "SUSPENDED (reasons 0x24: BRIDGE_HALT, GENESIS)".
+std::string gateNamed(const CoreObserved &core);
+// The gate a HELD_FOR_GO_LIVE genesis leaves: SUSPENDED with the GENESIS reason (0x20). NO_MATCHING beside it is no other
+// state: it comes and goes with the forwarder and the bridge.
 bool heldGate(const CoreObserved &core);
-// The gate rule of the plan's mode once core_genesis is done: OPEN; with HELD_FOR_GO_LIVE also held. Empty = holds,
+// The core closed the gate, or keeps it closed, because a forwarder or a bridge is missing.
+bool noMatching(const CoreObserved &core);
+// The gate was opened: OPEN, or closed by the core for NO_MATCHING alone (it opens again without a command).
+bool openedGate(const CoreObserved &core);
+// The gate rule of the plan's mode once core_genesis is done: opened (openedGate); with HELD_FOR_GO_LIVE also held. A
+// verb that needs both services asks noMatching beside it. Empty = holds,
 // otherwise the reason.
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
 
-// The core's GateReason names of a reason set, ascending bit order ("ME_CAPACITY, GENESIS"); a bit the core does not
-// define is "bit <n>".
-std::string gateReasonNames(std::uint32_t reasons);
 // The activation record's gate mode against the input's: empty = the same (or no record); otherwise the reason. A
 // genesis is judged with the mode it ran with, so a recomposed input can never re-judge a held genesis as an open one.
 std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation);

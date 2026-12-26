@@ -19,8 +19,9 @@
 //   3. after one tick with a new trade in every market, in both runs, the hole run equals the clean run.
 // Holes that hold a stop past its own trigger tick are left out of class 2 by the story's contents (heldPastTrigger) and
 // counted: the core rightly does not send that stop, while the recorded ME journal still carries its fills. Class 4 is
-// one such hole: the stop keeps waiting, the fill of the order the core never sent is refused whole (SETTLE_REFUSED,
-// `L true 5`), and no balance, hold or order changes.
+// one such hole: the stop keeps waiting, and the first answer of the ME to the order the core never sent proves that
+// the core is older than the ME: it is refused whole (CORE_BEHIND, `L true 6`), the fill behind it is never applied, and
+// no balance, hold or order changes.
 // Class 3: an outcome with ledgerCapacity 0 (or a release entry with commandIdHigh 0) on every copy: the
 // core refuses it, the bridge rotates once per source and parks in CORE_REFUSED, the seq offered at most
 // stormFences x sources times.
@@ -52,6 +53,9 @@
 #include <random>
 #include <sstream>
 #include <sys/wait.h>
+
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+using cluster_tools::domain::wrapFrame;
 
 using namespace cluster_tools::archive;
 using namespace cluster_tools::domain::bridge;
@@ -159,6 +163,7 @@ struct OracleCore : CorePort
 
     OracleCore(ct_oracle::ServeClient &s, std::int64_t sess, std::mt19937_64 &r) : serve(s), session(sess), rng(r) {}
 
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *f, std::size_t n) noexcept override
     {
         if (retry > 0 && std::uniform_real_distribution<double>(0, 1)(rng) < retry)
@@ -350,6 +355,12 @@ struct StoryTrade
     std::size_t round = 0;
 };
 
+// an answer of the ME to an attempt of an order (the attempt is commandIdLow >> 2)
+struct StoryAnswer
+{
+    std::int64_t seq = 0, order = 0, attempt = 0;
+};
+
 // a stop order and the first tick after it that reaches its stop price
 struct StoryStop
 {
@@ -364,6 +375,7 @@ struct Story
     std::vector<std::vector<ct_oracle::Bytes>> rounds; // the schema 4 records of each round's ME answer
     std::vector<StoryTick> ticks;
     std::vector<StoryTrade> trades;
+    std::vector<StoryAnswer> answers;
     std::vector<StoryStop> stops;
 };
 
@@ -434,6 +446,10 @@ Story readStory(const std::string &dir)
         if (journal_codec::decodeTrade(e.record.data(), e.record.size(), t, &p))
         {
             s.trades.push_back({ t.marketId, seq, t.tradeId, p.takerOmsOrderId, p.makerOmsOrderId, s.rounds.size() });
+        }
+        else if (TEMPLATE_OUTCOME == (e.record[2] | (e.record[3] << 8)))
+        {
+            s.answers.push_back({ seq, rd64(e.record.data() + 8 + 24), rd64(e.record.data() + 8 + 32) >> 2 });
         }
     }
     for (std::size_t r = 0; r < s.rounds.size(); ++r)
@@ -520,7 +536,7 @@ void sendGate(ct_oracle::ServeClient &serve, std::int64_t corr, std::int32_t mar
 {
     char buf[256] = {};
     money::OrderEntryGate g;
-    g.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(corr).marketId(market)
+    wrapFrame(g, buf, sizeof(buf), MONEY_WIRE_LOWEST).correlationId(corr).marketId(market)
         .state(open ? money::GateState::OPEN : money::GateState::SUSPENDED).reason(money::GateReason::ADMIN);
     const ct_oracle::Bytes f = moneyFrame(g);
     (void)serve.frame(ADMIN_SESSION, f.data(), f.size());
@@ -534,7 +550,7 @@ void sendTradeTicks(ct_oracle::ServeClient &serve, std::int64_t meEpoch, std::in
     {
         char buf[256] = {};
         money::MarketTick t;
-        t.wrapAndApplyHeader(buf, 0, sizeof(buf)).marketId(m).bookVersion(1'000'000).bestBid(0).bestAsk(0)
+        wrapFrame(t, buf, sizeof(buf), MONEY_WIRE_LOWEST).marketId(m).bookVersion(1'000'000).bestBid(0).bestAsk(0)
             .lastTradePrice(100'0000'0000LL).lastTradeId(1'000'000).meEpoch(meEpoch);
         const ct_oracle::Bytes f = moneyFrame(t);
         (void)serve.frame(FORWARDER_SESSION, f.data(), f.size());
@@ -545,7 +561,7 @@ void sendDeposit(ct_oracle::ServeClient &serve, std::int64_t amount)
 {
     char buf[256] = {};
     money::Deposit d;
-    d.wrapAndApplyHeader(buf, 0, sizeof(buf)).correlationId(0xDE1).userId(1).assetId(0).amount(amount).requestIdHigh(0xDE1)
+    wrapFrame(d, buf, sizeof(buf), MONEY_WIRE_LOWEST).correlationId(0xDE1).userId(1).assetId(0).amount(amount).requestIdHigh(0xDE1)
         .requestIdLow(1);
     const ct_oracle::Bytes f = moneyFrame(d);
     (void)serve.frame(TREASURY_SESSION, f.data(), f.size());
@@ -928,7 +944,8 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
                 gapChecked = true;
                 if (Kind::HELD_STOP == kind)
                 {
-                    // the one order PENDING_TRIGGER (7), and the first fill the journal carries for it
+                    // the one order PENDING_TRIGGER (7), and the first record the journal carries for its trigger: the
+                    // ME's answer to attempt 1, before the fill
                     for (const std::string &l : d.lines)
                     {
                         std::istringstream in(l);
@@ -941,16 +958,18 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
                     }
                     const auto fill = std::find_if(story.trades.begin(), story.trades.end(),
                         [&](const StoryTrade &t) { return t.takerOrder == heldStop || t.makerOrder == heldStop; });
-                    if (heldStop <= 0 || fill == story.trades.end())
+                    const auto answer = std::find_if(story.answers.begin(), story.answers.end(),
+                        [&](const StoryAnswer &a) { return a.order == heldStop && a.attempt > 0; });
+                    if (heldStop <= 0 || fill == story.trades.end() || answer == story.answers.end() || answer->seq > fill->seq)
                     {
-                        return fail("the story has no single waiting stop with a fill in the journal");
+                        return fail("the story has no single waiting stop with an answer and then a fill in the journal");
                     }
                     if (std::any_of(story.trades.begin(), story.trades.end(),
-                            [&](const StoryTrade &t) { return t.seq == fill->seq - 1; }))
+                            [&](const StoryTrade &t) { return t.seq == answer->seq - 1; }))
                     {
-                        return fail("the fill shares its frame with an earlier trade: the frame would move money");
+                        return fail("the answer shares its frame with an earlier trade: the frame would move money");
                     }
-                    core.refusalSeq = fill->seq;
+                    core.refusalSeq = answer->seq;
                 }
                 // the operator refills source 0's archive with the complete journal (a new recording)
                 archives[0]->recordings.clear();
@@ -968,7 +987,8 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
                 adminOpened = true;
             }
         }
-        if ((Kind::CORE_ONLY == kind || Kind::HELD_STOP == kind) && v.halt == BridgeHalt::CORE_REFUSED)
+        if ((Kind::CORE_ONLY == kind && v.halt == BridgeHalt::CORE_REFUSED) ||
+            (Kind::HELD_STOP == kind && v.halt == BridgeHalt::CORE_BEHIND))
         {
             break;
         }
@@ -1018,19 +1038,19 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
     }
     if (Kind::HELD_STOP == kind)
     {
-        if (v.halt != BridgeHalt::CORE_REFUSED)
+        if (v.halt != BridgeHalt::CORE_BEHIND)
         {
-            return coreFail(std::string("expected CORE_REFUSED at the fill of the held stop, halt ") + bridgeHaltName(v.halt));
+            return coreFail(std::string("expected CORE_BEHIND at the answer to the held stop, halt ") + bridgeHaltName(v.halt));
         }
         if (ct_oracle::jsonField(result, "lastAppliedJournalSeq") != std::to_string(core.refusalSeq - 1) ||
-            dump.latchLine() != "L true 5")
+            dump.latchLine() != "L true 6")
         {
             return coreFail("cursor " + ct_oracle::jsonField(result, "lastAppliedJournalSeq") + " latch '" + dump.latchLine() +
-                "', expected " + std::to_string(core.refusalSeq - 1) + " and 'L true 5' (SETTLE_REFUSED)");
+                "', expected " + std::to_string(core.refusalSeq - 1) + " and 'L true 6' (CORE_BEHIND)");
         }
         if (core.beforeRefusal.empty() || core.beforeRefusal != core.afterRefusal || core.afterRefusal != moneyLines(dump))
         {
-            return coreFail("the refused fill changed a balance, a hold, an order or the feed position");
+            return coreFail("the refused answer changed a balance, a hold, an order or the feed position");
         }
         const std::string order = "O " + std::to_string(heldStop) + " ", hold = "H " + std::to_string(heldStop) + " ";
         std::string orderLine, holdLine;
@@ -1051,7 +1071,7 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
         {
             return coreFail("invariantsHold is " + ct_oracle::jsonField(result, "invariantsHold"));
         }
-        std::printf("  held stop %s, its fill %lld refused: '%s' '%s'\n", std::to_string(heldStop).c_str(),
+        std::printf("  held stop %s, its answer %lld refused: '%s' '%s'\n", std::to_string(heldStop).c_str(),
             (long long)core.refusalSeq, orderLine.c_str(), holdLine.c_str());
         fs::remove_all(dir);
         return out;
@@ -1160,7 +1180,7 @@ TEST_CASE("RealCoreOracleTest.aHoleOnEverySourceHaltsGapAtTheCleanPrefixAndRecov
     CHECK(failures == 0);
 }
 
-TEST_CASE("RealCoreOracleTest.aStopHeldPastItsTriggerTickKeepsWaitingAndItsJournaledFillIsRefusedWhole")
+TEST_CASE("RealCoreOracleTest.aStopHeldPastItsTriggerTickKeepsWaitingAndItsJournaledAnswerProvesTheCoreIsOlder")
 {
     // story 45062: the hole at 48 (round 4) follows the round's only trade; the stop's trigger tick opens round 5
     const Outcome o = scenario(45062, Kind::HELD_STOP, workDir(), 48);

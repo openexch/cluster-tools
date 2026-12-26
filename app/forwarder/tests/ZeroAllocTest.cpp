@@ -213,3 +213,44 @@ TEST_CASE("ZeroAllocTest.stitchAndEmitAllocateNothing")
     CHECK(ticks > 1'000);
     CHECK(allocations == 0);
 }
+
+TEST_CASE("ZeroAllocTest.anOpenStartCheckAllocatesNothing")
+{
+    // 10,000 rounds of 120, question, answer and report, every tenth 120 naming a newer check, plus the line for a check
+    // that stays open: 0 allocations. Frames are built and pushed disarmed.
+    Rig r;
+    r.bringUp();
+    r.coreT.recordOffers = false;
+    r.meT.recordOffers = false;
+    ForwarderSnapshot snapshot;
+    std::uint64_t allocations = 0;
+    const auto counted = [&](std::int64_t stepNs) {
+        r.advance(stepNs);
+        g_allocations.store(0);
+        g_countAllocations.store(true);
+        r.agent.doWork();
+        r.agent.fillSnapshot(snapshot);
+        g_countAllocations.store(false);
+        allocations += g_allocations.load();
+    };
+    const int rounds = 10'000;
+    Check check{ 3, 1'000 };
+    for (int i = 0; i < rounds; i++)
+    {
+        if (0 == i % 10)
+        {
+            check.timeUs++;
+        }
+        r.core_(startCheckState({ Check{ 2, 1 }, check }));
+        r.me_(heartbeat(EPOCH));
+        counted(MS);
+        r.me_(journalHead(check, i));
+        counted(SECOND - MS); // the answer is reported; the next question is due with the next round
+    }
+    MESSAGE("asked " << r.agent.counters().startCheckAsked << " reported " << r.agent.counters().startCheckReported
+        << " allocations " << allocations);
+    CHECK(snapshot.startCheckOpen);
+    CHECK(r.agent.counters().startCheckAsked >= static_cast<std::uint64_t>(rounds));
+    CHECK(r.agent.counters().startCheckReported >= static_cast<std::uint64_t>(rounds) - 1);
+    CHECK(allocations == 0);
+}

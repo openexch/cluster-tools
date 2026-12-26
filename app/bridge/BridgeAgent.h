@@ -20,6 +20,7 @@
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/bridge/BridgeDomain.h"
 #include "cluster_tools/domain/bridge/BridgeMetrics.h"
 #include "cluster_tools/domain/bridge/BridgeSettings.h"
@@ -52,8 +53,6 @@ inline constexpr int EXIT_OK = 0;
 inline constexpr int EXIT_SOFTWARE = 70;
 inline constexpr int EXIT_TEMPFAIL = 75;
 inline constexpr int EXIT_CONFIG = 78;
-// the core's AdminAck reason for a second live registered BRIDGE session holding an identity
-inline constexpr std::uint8_t REJECT_DUPLICATE_IDENTITY = 44;
 
 // ct_bridge_nc_legacy (NEGCTL_DROP_RECORD_3), test builds only. The outcome (template 3) is copied into
 // `out` with commandIdHigh replaced by a never-issued id and commandIdLow by the journal seq. Returns false when the
@@ -160,6 +159,8 @@ struct AgentSettings
     // The epoch-us clock of O3 (default: the system clock) and the 1 ms park of the invoker (default: sleep 1 ms).
     std::function<std::int64_t()> epochUs;
     std::function<void()> park;
+    // The newest money schema version this build reads and encodes; a test names another.
+    domain::MoneyWire newestMoneyWire{ sbe_adapter::bridge_codec::MONEY_VERSION };
 };
 
 namespace detail {
@@ -241,7 +242,8 @@ public:
         m_settings(std::move(settings)),
         m_log(log),
         m_heartbeat(heartbeat),
-        m_port(client, m_counters, this),
+        m_coreWire(domain::MONEY_WIRE_LOWEST, m_settings.newestMoneyWire),
+        m_port(client, m_coreWire, m_counters, this),
         m_domainSettings(domainSettings(m_settings)),
         m_domain(m_domainSettings, memo, archiveMetrics, encoder, m_port, m_metrics),
         m_registrar(client, registrarSettings(m_settings)),
@@ -917,13 +919,13 @@ private:
             haltUnknownFrame(m, ordinal, "not the money schema");
             return;
         }
-        // row 1: this binary speaks exactly the money version it was generated from (codec::MONEY_VERSION), in every
-        // link state
-        if (codec::MONEY_VERSION != version)
+        // row 1: a money version this binary does not know (the generation's lowest to codec::MONEY_VERSION) ends it, in
+        // every link state; a known one is what the frames offered on this connection are stamped with
+        if (!m_coreWire.onFrame(m_client.sessionEpoch(), version))
         {
             stop(EXIT_CONFIG, "F10_WRONG_CORE_VERSION", "core frame template %u has money-schema version %u; this binary "
                 "speaks %u (a wrong core for this binary)", static_cast<unsigned>(templateId), static_cast<unsigned>(version),
-                static_cast<unsigned>(codec::MONEY_VERSION));
+                static_cast<unsigned>(m_coreWire.newest().value));
             return;
         }
         switch (templateId)
@@ -1113,7 +1115,7 @@ private:
             m_registrar.counters().acksRejected > 0 : m_registrar.rejectedByAck();
         if (byAck) // The CURRENT refusal came as an AdminAck, not by inference
         {
-            if (REJECT_DUPLICATE_IDENTITY == m_registrar.lastReason() &&
+            if (sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY == m_registrar.lastReason() &&
                 !app_seams::disabled(app_seams::Rule::DUPLICATE_IDENTITY_EXITS))
             {
                 duplicateIdentity();
@@ -1164,8 +1166,9 @@ private:
             if (m_registrar.retryAfterRejection())
             {
                 m_counters.duplicateIdentityRetries++;
-                log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44) in an earlier session or "
+                log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) in an earlier session or "
                     "term: retry %llu now in session epoch %lld term %lld, %.1f s of the %.1f s connected budget used",
+                    static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                     static_cast<unsigned long long>(m_counters.duplicateIdentityRetries), static_cast<long long>(epoch),
                     static_cast<long long>(term), static_cast<double>(m_dupHeldNs) / 1e9, static_cast<double>(budgetNs) / 1e9);
             }
@@ -1175,9 +1178,10 @@ private:
         if (heldNs >= budgetNs)
         {
             stop(EXIT_CONFIG, "F8_DUPLICATE_IDENTITY",
-                "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44) for %.1f s connected (>= the %.0f s bound: 2 x the "
+                "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) for %.1f s connected (>= the %.0f s bound: 2 x the "
                 "core session timeout plus an election): another live process holds identity %lld (a duplicate "
                 "BRIDGE_INSTANCE_ID)",
+                static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                 static_cast<double>(heldNs) / 1e9, static_cast<double>(budgetNs) / 1e9,
                 static_cast<long long>(m_settings.identity));
             return;
@@ -1185,9 +1189,10 @@ private:
         if (m_dupNextNs < 0)
         {
             m_dupNextNs = m_nowNs + m_dupBackoffNs;
-            log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason 44): identity %lld is held by "
+            log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u): identity %lld is held by "
                 "another live session (the previous process before its core session timeout?); retry %llu in %lld ms, "
-                "%.1f s of the %.1f s connected budget left", static_cast<long long>(m_settings.identity),
+                "%.1f s of the %.1f s connected budget left", static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
+                static_cast<long long>(m_settings.identity),
                 static_cast<unsigned long long>(m_counters.duplicateIdentityRetries + 1),
                 static_cast<long long>(m_dupBackoffNs / 1'000'000), static_cast<double>(budgetNs - heldNs) / 1e9,
                 static_cast<double>(budgetNs) / 1e9);
@@ -1413,7 +1418,13 @@ private:
             {
                 log(runtime::LogLevel::WARN, "halt %s e %lld seen %lld epoch %lld: FeedHalt %s",
                     domain::bridge::bridgeHaltName(h.halt), static_cast<long long>(h.e), static_cast<long long>(h.seen),
-                    static_cast<long long>(h.syncEpoch), h.sendsFeedHalt() ? "pending" : "none (CORE_REFUSED)");
+                    static_cast<long long>(h.syncEpoch), h.sendsFeedHalt() ? "pending" : "none");
+                if (domain::bridge::BridgeHalt::CORE_BEHIND == h.halt)
+                {
+                    log(runtime::LogLevel::ERROR, "the core feed is halted CORE_BEHIND (6): the core lost a part of its log "
+                        "that its match engine or its money database still has. No entry is offered; this bridge cannot "
+                        "clear it and a restart does not help: recover the core");
+                }
             }
             if (h.active && h.acked && !(m_loggedHaltAcked && h.correlationId == m_loggedHaltCorrelation) &&
                 h.sendsFeedHalt())
@@ -1477,6 +1488,7 @@ private:
     std::uint64_t m_seenReplayStorage = 0;
     std::uint64_t m_seenReplayOther = 0;
     domain::bridge::BridgeMetrics m_metrics;
+    domain::LinkWire<domain::MoneyWire> m_coreWire; // what the core writes on this connection; the port stamps it
     CorePortAdapter<CoreClient> m_port;
     domain::bridge::BridgeSettings m_domainSettings;
     domain::bridge::BridgeDomain m_domain;

@@ -70,7 +70,8 @@ public final class GoldenMoney {
                     // v7 tail (entry 80 -> 89 bytes): released-id scope and the expected remaining
                     // the ME subtracts in-window fills from (distinct, non-default values).
                     .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER)
-                    .expectedOldRemaining(1_100_000_000L + i);
+                    .expectedOldRemaining(1_100_000_000L + i)
+                    .executeBeforeUs(1_200_000_000L + i);
         }
         print("JAVA_ME_DISPATCH_BATCH", buf, header.encodedLength() + batch.encodedLength());
 
@@ -84,14 +85,14 @@ public final class GoldenMoney {
 
     // ---- the forwarder's core-side frames ----
 
-    /** One MeDispatch entry's 16 fields in schema order (dispatchSeq first). */
+    /** One MeDispatch entry's 17 fields in schema order (dispatchSeq first). */
     private static final long[][] E2E = {
-        // seq, high, low, kind, user, oms, old, market, type, side, price, qty, budget, tif, scope, eor
-        { 501, 1001, (3 << 2) | 0, 0, 3001, 1001, 0,    7, 0, 1, 700_000_001L, 800_000_001L, 900_000_001L, 1, 0, 0 },
-        { 502, 1002, (5 << 2) | 1, 1, 3002, 1002, 5002, 8, 2, 0, 700_000_002L, 800_000_002L, 0, 0, 0, 0 },
-        { 503, 1003, (7 << 2) | 2, 2, 3003, 1003, 5003, 9, 0, 1, 700_000_003L, 800_000_003L, 0, 0, 0, 1_100_000_003L },
-        { 504, 1004, (9 << 2) | 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-        { 505, 1005, (11 << 2) | 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 },
+        // seq, high, low, kind, user, oms, old, market, type, side, price, qty, budget, tif, scope, eor, execute before
+        { 501, 1001, (3 << 2) | 0, 0, 3001, 1001, 0,    7, 0, 1, 700_000_001L, 800_000_001L, 900_000_001L, 1, 0, 0, 1_700_000_010_000_001L },
+        { 502, 1002, (5 << 2) | 1, 1, 3002, 1002, 5002, 8, 2, 0, 700_000_002L, 800_000_002L, 0, 0, 0, 0, 0 },
+        { 503, 1003, (7 << 2) | 2, 2, 3003, 1003, 5003, 9, 0, 1, 700_000_003L, 800_000_003L, 0, 0, 0, 1_100_000_003L, 0 },
+        { 504, 1004, (9 << 2) | 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { 505, 1005, (11 << 2) | 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 },
     };
 
     private static void fill(final com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder.DispatchesEncoder e,
@@ -102,7 +103,8 @@ public final class GoldenMoney {
                 .orderType((short) v[8]).side((short) v[9]).price(v[10]).quantity(v[11]).budget(v[12])
                 .timeInForce((short) v[13])
                 .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.get((short) v[14]))
-                .expectedOldRemaining(v[15]);
+                .expectedOldRemaining(v[15])
+                .executeBeforeUs(v[16]);
     }
 
     private static void forwarder() {
@@ -118,7 +120,8 @@ public final class GoldenMoney {
                 .orderType((short) 2).side((short) 1).price(2501L).quantity(2601L).budget(2701L)
                 .timeInForce((short) 0)
                 .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO)
-                .expectedOldRemaining(0x3132333435363738L);
+                .expectedOldRemaining(0x3132333435363738L)
+                .executeBeforeUs(0x5152535455565758L);
         print("JAVA_ME_DISPATCH_AMEND_V7", buf, header.encodedLength() + amend.encodedLength());
 
         final var batch = new com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder()
@@ -159,7 +162,68 @@ public final class GoldenMoney {
                 .atUs(1_700_000_000_777_000L)
                 .logPosition(0x4142434445464748L);
         admission.gateReasons().clear().bridgeHalt(true).meCapacity(true);
+        admission.haltedBy(com.openexchange.core.infrastructure.generated.HaltedBy.NONE);
         print("JAVA_ADMISSION_STATE_V7", buf, header.encodedLength() + admission.encodedLength());
+
+        // the three reasons of a start check, on a market an operator halted
+        final var halted = new com.openexchange.core.infrastructure.generated.AdmissionStateEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .marketId(3)
+                .gateState(com.openexchange.core.infrastructure.generated.GateState.SUSPENDED)
+                .gateReason(com.openexchange.core.infrastructure.generated.GateReason.START_CHECK)
+                .circuitBreaker(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
+                .atUs(1_700_000_000_777_001L)
+                .logPosition(0x5152535455565758L);
+        halted.gateReasons().clear().startCheck(true).coreBehind(true).matchBehind(true);
+        halted.haltedBy(com.openexchange.core.infrastructure.generated.HaltedBy.OPERATOR);
+        print("JAVA_ADMISSION_STATE_START_CHECK", buf, header.encodedLength() + halted.encodedLength());
+
+        final var applied = new com.openexchange.core.infrastructure.generated.ConfigAppliedEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .kind(com.openexchange.core.infrastructure.generated.ConfigKind.REFERENCE).marketId(3).configVersion(7L)
+                .logPosition(0x6162636465666768L);
+        print("JAVA_CONFIG_APPLIED_REFERENCE", buf, header.encodedLength() + applied.encodedLength());
+
+        final var priceAck = new com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x7172737475767778L).accepted(2).refused(1).firstRefusedMarketId(9)
+                .firstReason(com.openexchange.core.infrastructure.generated.ReferencePriceRefusal.get((short) 1));
+        print("JAVA_REFERENCE_PRICE_ACK", buf, header.encodedLength() + priceAck.encodedLength());
+
+        for (final int checks : new int[] { 0, 2 }) {
+            final var state = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
+                    .wrapAndApplyHeader(buf, 0, header)
+                    .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
+            state.openParts().clear();
+            state.olderParts().clear();
+            state.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
+                    .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.NONE)
+                    .behindSeq(0L).behindOrderId(0L).behindSinceUs(0L);
+            final var rows = state.checksCount(checks);
+            for (int i = 0; i < checks; i++) {
+                rows.next().term(11L + i).checkTimeUs(1_700_000_000_000_000L + i);
+            }
+            print("JAVA_START_CHECK_STATE_" + checks, buf, header.encodedLength() + state.encodedLength());
+        }
+
+        // every root field set, one check
+        final var behind = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
+        behind.openParts().clear().match(true).money(true);
+        behind.olderParts().clear().match(true);
+        behind.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
+                .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.MONEY_AHEAD)
+                .behindSeq(77L).behindOrderId(0L).behindSinceUs(1_700_000_000_998_000L);
+        behind.checksCount(1).next().term(13L).checkTimeUs(1_700_000_000_000_013L);
+        print("JAVA_START_CHECK_STATE_BEHIND", buf, header.encodedLength() + behind.encodedLength());
+
+        final var report = new com.openexchange.core.infrastructure.generated.StartCheckReportEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x8301L)
+                .part(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH);
+        report.checksCount(1).next().term(12L).checkTimeUs(1_700_000_000_000_001L).value(0x1112131415161718L);
+        print("JAVA_START_CHECK_REPORT", buf, header.encodedLength() + report.encodedLength());
 
         final com.openexchange.core.infrastructure.generated.CoreRejectReason[] reasons = {
             com.openexchange.core.infrastructure.generated.CoreRejectReason.INVALID,
@@ -215,6 +279,8 @@ public final class GoldenMoney {
                 .feedHalted(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
                 .haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.SOURCE_SCHEMA);
         print("JAVA_FEED_POSITION_REPORT_V7", buf, header.encodedLength() + report.encodedLength());
+        report.haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.CORE_BEHIND);
+        print("JAVA_FEED_POSITION_REPORT_CORE_BEHIND", buf, header.encodedLength() + report.encodedLength());
 
         final var rejected = new com.openexchange.core.infrastructure.generated.SettleRejectedEncoder()
                 .wrapAndApplyHeader(buf, 0, header)

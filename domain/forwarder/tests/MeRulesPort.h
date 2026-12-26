@@ -6,8 +6,8 @@
 #include "cluster_tools/domain/forwarder/Dispatch.h"
 
 // A verbatim C++ port of the ME's own rules, used ONLY as the tests' oracle (CarrierTest):
-// match-common com.match.domain.commands.DurableOrderIntent at 68a9375 (S6 merge), isValid (lines 29-38)
-// and behaviourTwoCause (lines 54-99), plus the v12 decode ranges of SbeDemuxer (tif > 2, eor < 0).
+// match-common com.match.domain.commands.DurableOrderIntent at match 204fe771: isValid, isImmediate, validExecuteBefore
+// and behaviourTwoCause (causes 1 to 8), plus the decode ranges of SbeDemuxer (tif > 2, eor < 0).
 // The production classification (DispatchRules) is written from the contract's table independently;
 // the tests check the two agree, and the Java golden JAVA_DURABLE_ORDER_COMMAND_V12_CARRIER is checked in
 // Java by the real isValid / behaviourTwoCause (GoldenMatch.java).
@@ -21,6 +21,8 @@ inline constexpr int B2_INVALID_OWNER_ID = 3;
 inline constexpr int B2_INVALID_TIF = 4;
 inline constexpr int B2_INVALID_AMEND_REFERENCE = 5;
 inline constexpr int B2_INVALID_AMEND_TYPE = 6;
+inline constexpr int B2_INVALID_MARKET_PRICE = 7;
+inline constexpr int B2_INVALID_EXECUTE_BEFORE = 8;
 
 inline bool isValid(std::int64_t idHigh, std::int64_t idLow, std::int64_t userId, std::int64_t omsOrderId,
     std::int64_t oldOrderId, std::int32_t marketId, int kind, int type, int side, int timeInForce,
@@ -50,8 +52,18 @@ inline int behaviourTwoCause(std::int64_t idHigh, std::int64_t idLow, std::int64
     return B2_OK;
 }
 
+inline bool isImmediate(int kind, int type, int timeInForce)
+{
+    return kind == 0 && (type == 1 || (type == 0 && timeInForce != 0));
+}
+
+inline bool validExecuteBefore(int kind, int type, int timeInForce, std::int64_t executeBeforeUs)
+{
+    return executeBeforeUs == 0 || (executeBeforeUs > 0 && isImmediate(kind, type, timeInForce));
+}
+
 inline int behaviourTwoCause(std::int64_t idHigh, std::int64_t idLow, std::int64_t omsOrderId, int kind, int type,
-    int timeInForce, std::int64_t expectedOldRemaining)
+    int timeInForce, std::int64_t expectedOldRemaining, std::int64_t price, std::int64_t executeBeforeUs)
 {
     const int s4 = behaviourTwoCause(idHigh, idLow, omsOrderId, kind);
     if (s4 != B2_OK)
@@ -70,10 +82,18 @@ inline int behaviourTwoCause(std::int64_t idHigh, std::int64_t idLow, std::int64
     {
         return B2_INVALID_AMEND_TYPE;
     }
+    if (kind == 0 && type == 1 && price <= 0)
+    {
+        return B2_INVALID_MARKET_PRICE;
+    }
+    if (!validExecuteBefore(kind, type, timeInForce, executeBeforeUs))
+    {
+        return B2_INVALID_EXECUTE_BEFORE;
+    }
     return B2_OK;
 }
 
-// What the ME does with a template-9 frame carrying c (v12 header, behaviour 2):
+// What the ME does with a template-9 frame carrying c:
 enum class MeReaction
 {
     DECODE_DROP, // no outcome, no journal (SbeDemuxer range throw or isValid false)
@@ -93,7 +113,7 @@ inline MeReaction react(const DurableCommand &c)
         return MeReaction::DECODE_DROP;
     }
     if (B2_OK != behaviourTwoCause(c.commandIdHigh, c.commandIdLow, c.omsOrderId, c.commandKind, c.orderType,
-            c.timeInForce, c.expectedOldRemaining))
+            c.timeInForce, c.expectedOldRemaining, c.price, c.executeBeforeUs))
     {
         return MeReaction::INVALID;
     }

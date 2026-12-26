@@ -174,7 +174,7 @@ inline std::vector<Bytes> translate(const std::vector<FjrEntry> &input)
     {
         if (e.flush)
         {
-            if (StepResult::OK != stager->flush(out))
+            if (StepResult::OK != stager->flush(out, cluster_tools::domain::MONEY_WIRE_LOWEST))
             {
                 throw std::runtime_error("translate: a flush failed");
             }
@@ -183,13 +183,13 @@ inline std::vector<Bytes> translate(const std::vector<FjrEntry> &input)
         OfferedRecord meta;
         meta.seq = ++index;
         const std::uint16_t t = cluster_tools::archive::readLe16(e.record.data() + 2);
-        const ForwardResult r = stager->forward(e.record.data(), e.record.size(), t, meta, out);
+        const ForwardResult r = stager->forward(e.record.data(), e.record.size(), t, meta, out, cluster_tools::domain::MONEY_WIRE_LOWEST);
         if (StepResult::OK != r.step || StepResult::OK != r.flush)
         {
             throw std::runtime_error("translate: record " + std::to_string(index) + " was not encoded");
         }
     }
-    if (StepResult::OK != stager->flush(out))
+    if (StepResult::OK != stager->flush(out, cluster_tools::domain::MONEY_WIRE_LOWEST))
     {
         throw std::runtime_error("translate: the end flush failed");
     }

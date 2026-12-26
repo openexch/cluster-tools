@@ -35,6 +35,19 @@ ForwarderSnapshot fixed()
     s.registrationDuplicate = 1;
     s.registrationSends = 5;
     s.meEpochReconnects = 2;
+    s.startCheckOpen = true;
+    s.startCheckOpenAgeMs = 1500;
+    s.counters.startCheckAsked = 3;
+    s.counters.startCheckReported = 2;
+    s.counters.startCheckAnswersDropped = 1;
+    s.matchOlder = true;
+    s.matchOlderAgeMs = 65'000;
+    s.matchOlderCoreCursor = 5120;
+    s.matchOlderMatchHead = 5000;
+    s.matchProofs = 4;
+    s.matchProofUnanswered = 2;
+    s.matchProofAnswersDropped = 1;
+    s.matchProofLastUs = 850;
     s.meEgressAgeMs = 120;
     s.mode = 1;
     s.cursor = 9000;
@@ -210,5 +223,5 @@ TEST_CASE("MetricsRenderTest.bookAndTickSeries")
     CHECK(health.back() == '\n');
     CHECK(renderReady(s).find("book_stale") == std::string::npos);
     // the dispatch /ready mask keeps its 10 conjuncts: BOOK_STALE is not one of them
-    CHECK(not_ready::COUNT == 10);
+    CHECK(not_ready::COUNT == 11);
 }

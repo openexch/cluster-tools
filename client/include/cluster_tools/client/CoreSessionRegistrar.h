@@ -7,6 +7,7 @@
 
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/Credentials.h"
+#include "cluster_tools/domain/EngineWire.h"
 
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
@@ -192,7 +193,8 @@ public:
         {
             return 0;
         }
-        const std::size_t length = encode();
+        // the first frame of a connection, sent before the core wrote one: the generation's lowest version, always
+        const std::size_t length = encode(domain::MONEY_WIRE_LOWEST);
         const OfferResult result = m_client.tryOffer(m_frame, length);
         if (!result.ok())
         {
@@ -314,11 +316,11 @@ public:
     int consecutiveUnansweredSessions() const { return m_consecutiveUnanswered; }
 
 private:
-    std::size_t encode()
+    std::size_t encode(domain::MoneyWire version)
     {
         namespace money = com::openexchange::core::infrastructure::generated;
         money::RegisterSession encoder;
-        encoder.wrapAndApplyHeader(reinterpret_cast<char *>(m_frame), 0, sizeof(m_frame))
+        domain::wrapFrame(encoder, reinterpret_cast<char *>(m_frame), sizeof(m_frame), version)
             .correlationId(m_correlationId)
             .sessionClass(static_cast<money::SessionClass::Value>(static_cast<std::uint8_t>(m_settings.sessionClass)))
             .readerKind(m_settings.readerKind)

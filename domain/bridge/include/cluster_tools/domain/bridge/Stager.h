@@ -62,9 +62,9 @@ public:
 
     // A record the forward rule decided (seq == last + 1), `templateId` its peeked schema 4 template.
     ForwardResult forward(const std::uint8_t *record, std::size_t length, std::uint16_t templateId,
-        const OfferedRecord &meta, FrameOutput &out) noexcept;
+        const OfferedRecord &meta, FrameOutput &out, MoneyWire version) noexcept;
     // Offers the staged trades (61 for one, 62 for more); OK when nothing is staged.
-    StepResult flush(FrameOutput &out) noexcept;
+    StepResult flush(FrameOutput &out, MoneyWire version) noexcept;
     // A fence: the staged trades are dropped (the new sync re-reads them). Returns how many.
     std::size_t drop() noexcept;
 

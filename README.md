@@ -112,7 +112,7 @@ Integration runs are local (they need engine jars built at the pinned commits):
 client/it/run-it.sh <build> <core-cluster.jar> <match-cluster.jar>                    # cluster client
 scripts/fetch-deps.sh ~/.cache/ct-deps --it                                            # prints -DCT_IT_AERON_ALL_JAR=...
 archive/it/run-it.sh <build> <aeron-all.jar> [scenario...]                             # archive side, real Java archive
-app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.jar>    # 3 core + 3 ME + 2 forwarders
+app/forwarder/it/run-forwarder-it.sh <build> <core-cluster.jar> <match-cluster.jar>    # 3 core + 3 ME + bridge + 2 forwarders
 app/bridge/it/run-bridge-it.sh <build> <core-cluster.jar> <harness.jar> <drill|all>    # bridge drills
 ```
 
@@ -212,13 +212,19 @@ id and checked to their exact shape too; one off its shape also stops with F11:
 
 | Process | Egress | Known and not acted on |
 |---|---|---|
-| ct-forwarder | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch`, 13 `SettlementApplied`, 24 `SettlementAppliedBatch`, 21 `SettleFault` (sent before the session's class mask applies), 112 `ConfigApplied`, 113 `OrderFault` (CONTROL), 110 `AdminAck` the registration did not take |
+| ct-forwarder | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch`, 13 `SettlementApplied`, 24 `SettlementAppliedBatch`, 21 `SettleFault` (sent before the session's class mask applies), 112 `ConfigApplied`, 113 `OrderFault` (CONTROL), 110 `AdminAck` the registration did not take, 119 `ReferencePriceAck` (never sent to it) |
 | ct-forwarder | ME | 23 `TradesBatch`, 24 `OrderStatusBatch`, 27 `OpenOrdersSnapshot` |
-| ct-bridge | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch` (before the class mask applies), 21 `SettleFault`, 24 `SettlementAppliedBatch` (SETTLEMENTS), 109 `AdmissionState` (the reply to its registration) |
+| ct-bridge | core | 12 `BalanceUpdate`, 22 `BalanceUpdateBatch` (before the class mask applies), 21 `SettleFault`, 24 `SettlementAppliedBatch` (SETTLEMENTS), 109 `AdmissionState` (the reply to its registration), 119 `ReferencePriceAck`, 120 `StartCheckState` (never sent to it) |
 
 The version check is exact as well: a frame of the money schema (core) or the order schema (ME) at any other
 version stops the process (exit 78: F9_MONEY_VERSION / F9_ME_VERSION in ct-forwarder, F10_WRONG_CORE_VERSION in
-ct-bridge). There is no mixed-version window: a money-schema or order-schema version bump is a coordinated
+ct-bridge); a version above the one the binary was built with is refused the same way and never answered in.
+
+What the binaries send names, in its header, the version the engine itself writes: the version of the last frame
+received on that connection, 14 until the first one arrives and again after a reconnect. The core link and the ME
+link are separate. `RegisterSession` and everything `ct-genesis` sends always name 14.
+
+There is no mixed-version window: a money-schema or order-schema version bump is a coordinated
 roll. Install ct-forwarder and ct-bridge built at the new pin first; they refuse the engines' old-version frames
 and stay stopped (78, no restart) while the engines roll; start them again once the engines run the new version.
 Rolling an engine first stops the old ct binaries the same way, with the new frames already flowing. The pinned schemas are also checked in CI (`adapters.sbe_schema_coverage`): every template in them is either
@@ -242,10 +248,38 @@ takes it from `driver-idle-<mode>.properties` (below).
 ### ct-forwarder
 
 One resumable FORWARDER session on the core and one on the ME. Every pending core `MeDispatch` becomes the
-ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted. A dispatch the ME
+ME's `DurableOrderCommand` 9 or `ReleaseCommandIds` 10 with the values the core minted, the time limit of an immediate
+order (`executeBeforeUs`) included: only the ME judges it. A dispatch the ME
 would drop unjournaled travels as the INVALID carrier, so only the ME ends an order. It resyncs from the core
 (`RequestPendingDispatch`, plus a head probe every 10 s) after anything that may have lost a frame:
 registration, a new leader on either cluster, a gap, an admission change, or an overflow.
+Without a usable command session at the ME for 6 s (an ME leader change takes less than 3 s) it ends its core session, and
+registers again once it has one: a registered forwarder tells the core that orders reach the ME. Five seconds without
+a registered forwarder or without a registered bridge, the core closes order entry (gate reason `NO_MATCHING`), and
+opens it again by itself when both are registered. So it closes about 11 s after the whole match engine is stopped, and
+about 17 s after it is killed: the forwarder then needs about 5 s more to see that nobody is there.
+Before the first command to an ME session or a new ME leader it asks the core how far it has read the ME's journal
+(`QueryFeedPosition`) and then the ME for its journal head (`RequestJournalHead`). While the head is below the core's
+number, Match is older than Core: no command, release or tick is sent, the 6 s above run as if there were no ME, and both
+are asked again every second. While the core has a start check open the forwarder stays registered and goes on reporting
+the head. `forwarder_match_older` and the alert `ForwarderMatchOlderThanCore` show it; putting the newer Match disks
+back ends it without another step.
+A core leader change asks nothing again, unless the core's start check names Match as older (`StartCheckState`): a core
+that came back with newer disks can have read more than was compared.
+
+Release notes for this rule:
+
+- Restore no Match member from older disks before the last copy of the forwarder runs a release with this rule. During a
+  rolling update a copy without it still sends to an older Match.
+- The rule protects only together with the bridge's half, that no record of a journal Match has lost reaches the core. A
+  bridge that was behind at the loss and reads an old recording moves the core on past the point that was compared.
+- `ct-genesis` waits for a forwarder and a bridge before `core_genesis`, so whatever runs its phases starts both before
+  that phase, not after `activate`.
+
+It also answers the ME's part of the core's start check, which keeps order entry closed after a leader change:
+while `StartCheckState` shows an open check, it asks the ME for its journal head (`RequestJournalHead`) and
+reports the answer to the core (`StartCheckReport`), every second. Only an answer to a question asked for the
+newest check is reported. A check open for over 5 s is logged once; `forwarder_start_check_open` shows it.
 Operators can request a manual resync with `SIGHUP`. Nothing is written to disk. A restart is a cold start.
 
 ```bash
@@ -265,7 +299,7 @@ env FWD_DRIVER_MODE=external AERON_DIR=/dev/shm/aeron FWD_DRIVER_TIMEOUT_MS=5000
 | `FWD_DRIVER_DIR` | `embedded` only: an absolute, existing, writable directory; the driver runs in `<dir>/ct-forwarder-<FWD_INSTANCE_ID>` under a lock file, so a second instance with the same id exits 78; a live driver in the dir exits 78; a stale dir is reclaimed |
 | `FWD_DRIVER_TIMEOUT_MS` | 3000..60000: start-up connect wait, driver liveness check and conductor heartbeat threshold |
 | `FWD_INSTANCE_ID` | 1..INT64_MAX: the identity on both cluster sessions; keep it fixed per forwarder |
-| `FWD_MARKET_COUNT` | Set to the number of markets in the catalog, 1..64. Defaults to 5 for the legacy plan. |
+| `FWD_MARKET_COUNT` | Set to the number of markets in the catalog, 1..64. Defaults to 5. |
 | `FWD_IDLE_MODE` | optional: `busy_spin`, `backoff` (unset: spin 100, yield 100, park 100 us) or `sleep` (park 1 ms); the duty thread and the embedded driver follow it; any other value exits 78; `forwarder_idle_mode` shows it |
 | `FWD_CORE_INGRESS`, `FWD_ME_INGRESS` | `id=host:port,...` of each cluster's members |
 | `FWD_CORE_RESPONSE_CHANNEL`, `FWD_ME_RESPONSE_CHANNEL` | `aeron:udp?endpoint=host:port` (port 0 = driver-assigned), never `0.0.0.0`; two equal fixed ports exit 78 |
@@ -287,7 +321,7 @@ stops order dispatch.
 
 One resumable BRIDGE session on the core and one ME journal archive attached at a time (the configured
 archives in failover order). Every journal record is fed to the core exactly once and in order (money schema
-v12 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
+v14 templates 61 to 64, 67 and 68; trades batched up to 64 per 62), or the bridge halts with a FeedHalt. The
 core's `lastAppliedJournalSeq` is the only cursor; nothing is written to disk.
 
 ```bash
@@ -328,7 +362,10 @@ Halts, from `/health` and `/ready`:
 2. `SOURCE_SCHEMA`: read `bridge_source_bad_total` and the per-source verdict log, fix the source, restart.
 3. `EPOCH_MISMATCH`: the bridge stays parked until the core is re-genesised.
 4. `CORE_REFUSED`: check every source at `bridge_core_cursor + 1` with `ct-journal-tail`, then restart.
-5. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
+5. `CORE_BEHIND`: the core lost a part of its log that its match engine or its money database still has. Only the core
+   sets and clears this halt. The bridge offers nothing, sends no FeedHalt, stays up and asks the core every 5 s; a
+   restart does not help. Recover the core; the bridge resumes by itself when the core reports the feed free.
+6. `bridge_source_refused{reason="mtu"} == 1`: fix the recording MTU or `BRIDGE_JOURNAL_MTU`, then restart.
 
 ME journal archive access. Each ME member's settlement journal archive authenticates every control session: a remote
 reader sends a hello with the class and key id of a `GATEWAY` key named in that member's `SETTLEMENT_JOURNAL_READER_KEY_IDS` and answers the archive's challenge with HMAC-SHA256, so the secret is not sent; any
@@ -372,9 +409,9 @@ ct-genesis <verb> genesis.json
 Use `ct-genesis validate genesis.json` to check the complete file offline. This reads no cluster
 settings or credentials and starts no driver. It exits 0 for a valid plan or 78 for invalid input.
 
-The legacy five-market file selects core behaviour 4. For a custom catalog, set the top-level
-`"catalogVersion": 1` as in [the catalog example](app/genesis/genesis.catalog.example.json).
-This selects behaviour 5 at fresh ADOPT. One ME serves the entire catalog. The money v12 feed
+The top-level `"catalogVersion": 1` is required, as in
+[the catalog example](app/genesis/genesis.catalog.example.json). The genesis records core behaviour 5, the only one
+the core supports. One ME serves the entire catalog. The money feed
 has one epoch and one cursor, so the plan cannot split markets between MEs.
 
 * Give 2..64 assets consecutive IDs starting at 0. Codes are unique uppercase ASCII letters and
@@ -390,29 +427,29 @@ has one epoch and one cursor, so the plan cannot split markets between MEs.
 * Each core member must expose `riskSha256` on `/health`. Before configuration it reports `none`.
   After `configure_risk`, the tool compares the full risk table on every member with the plan,
   including the collar, order rates, open orders, position limit and market-buy slippage absent
-  from the v12 config report. This check continues while the activated gate is held.
+  from the config report. This check continues while the activated gate is held.
 * Set `FWD_MARKET_COUNT` to the market count on each forwarder. Configure the market-data gateway
   to expect the same IDs.
 
 | Verb | Sends | Done when the clusters show |
 |---|---|---|
-| `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 13 | the ME epoch equals the input's `genesisId` |
+| `me_genesis` | ME `EngineConfig` FRESH (ADMIN): behaviour 2, `maxWireVersion` 14 | the ME epoch equals the input's `genesisId` |
 | `arm_money_journal` | `SetMoneyJournal` on (ADMIN) | the feed report says the journal is armed |
-| `core_genesis` | `CoreConfig` 1 at the selected behaviour (ADOPTed directly on the virgin ledger, wire ceiling 12), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, selected behaviour, the input's `genesisId`, gate OPEN (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED with exactly the GENESIS reason, or OPEN) |
+| `core_genesis` | `CoreConfig` 1 at behaviour 5 (ADOPTed directly on the virgin ledger, wire ceiling 14), then, with `"gate": "OPEN_AT_GENESIS"`, the ADMIN OPEN of the global gate, retried until a bridge's bind of the ME epoch is in the log | config 1, behaviour 5, the input's `genesisId`, gate OPEN with a forwarder and a bridge registered (with `"gate": "HELD_FOR_GO_LIVE"`: gate SUSPENDED for GENESIS) |
 | `configure_risk` | a `RiskConfigSet` per input row, then `CoreLimitsSet` (the input's `limits` block: required, every key) | every risk row and the limits record equal to the input |
 | `fund` | the TOOL deposits | the balances equal the funding table, no hold |
 | `verify_funded` | nothing (a check) | the funded balances, no hold, no order, the journal armed, the gate OPEN (or held) |
-| `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, selected behaviour) and a record naming this `genesisId` |
+| `activate` | nothing to the clusters: the activation record file, written from replicated state | the genesis record (config 1, behaviour 5) and a record naming this `genesisId` |
 | `status` | nothing | prints every phase, the last complete one and the next, the gate's reasons and the input's gate mode |
-| `verify` | nothing | exit 0 only for a complete genesis: every phase, the selected behaviour, the request cap, the gate OPEN (or held), the record |
-| `open_gate` | at most one ADMIN OPEN of the global gate, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
+| `verify` | nothing | exit 0 only for a complete genesis: every phase, behaviour 5, the request cap, the gate OPEN (or held), the record |
+| `open_gate` | the ADMIN OPEN of the global gate, repeated only while the core refuses it, for an input with `"gate": "HELD_FOR_GO_LIVE"` | the gate reads OPEN after it |
 
 The input's required `"gate"` key says who opens the core's global order-entry gate. `"OPEN_AT_GENESIS"`:
 `core_genesis` opens it, and the pair trades once the gateway set runs. `"HELD_FOR_GO_LIVE"`: nothing in the
 genesis opens it (orders are refused, deposits, withdrawals and queries flow), and `open_gate` sends the one ADMIN
 OPEN later, at a go-live. `open_gate` runs only on a complete genesis of a held input (else exit 3, nothing sent);
-it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS
-holds it (exit 3); after the OPEN it reads the gate back and prints both readings
+it reads the gate first and sends nothing when it is already OPEN (exit 0) or when any reason other than GENESIS and
+NO_MATCHING holds it (exit 3); after the OPEN it reads the gate back and prints both readings
 (`open_gate: before <gate>, after <gate>`); a refused OPEN, an OPEN not answered, or an answer without the gate
 reading OPEN is exit 1 (a refusal keeps the core's reason, an AdminAck or an OrderReject), and a rerun reads the
 gate first, so it never opens twice. A refusal for another reason names the reason bits (`SUSPENDED (reasons
@@ -422,9 +459,25 @@ read as `OPEN_AT_GENESIS`). A held `core_genesis` judged with an `OPEN_AT_GENESI
 one killed between its CoreConfig and its OPEN: no verb continues from it, so a recomposed input never opens a held
 gate.
 
-The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector and the bridges,
-`core_genesis`, `configure_risk`, `fund`, `verify_funded`, start the forwarders, `activate`, then the
-gateway set.
+The order between the phases: `me_genesis`, `arm_money_journal`, start the money projector, the bridges and the
+forwarders, `core_genesis`, `configure_risk`, `fund`, `verify_funded`, `activate`, then the gateway set.
+
+The core opens its order entry only with a forwarder and a bridge registered. From 5 s after `core_genesis` on, a
+missing one closes the gate with NO_MATCHING (reason bit 0x2000) and an ADMIN OPEN is refused with reason 50; once both
+are registered the core lifts that reason by itself. So `core_genesis` (before it sends anything), `activate` and
+`open_gate` wait until every core member's `/metrics` shows a FORWARDER and a BRIDGE session (`core_sessions`), and name
+what is missing: `ct-genesis: <verb>: waiting for FORWARDER to register with the core (up to 60000 ms)`. The limit is
+`GENESIS_SERVICES_TIMEOUT_MS`; when it ends before anything was sent the exit is 3
+(`ct-genesis: <verb> refused: no FORWARDER registered with the core within 60000 ms ...`) and the same verb can be run
+again, no wipe. The tool holds no cluster session while it waits, so a bridge or a forwarder on the same media driver
+can connect. An OPEN refused with reason 50 is sent once more, after the core lifted the reason; when that does not
+happen the exit is 1. The core also refuses the first OPEN with reason 41 until the bridge has bound the Match epoch in its
+log, which takes some seconds after both are registered. `core_genesis` and `open_gate` repeat the OPEN for that, up to
+`GENESIS_GATE_OPEN_RETRIES` times, and `open_gate` reads the gate again before each try; at the end of the tries the exit
+is 1 and the same verb can be run again. An OPEN clears every reason, so none is sent again once another reason than GENESIS and NO_MATCHING
+holds the gate: it is named and stays. `verify` does not wait: with one missing it is exit 1, NOT DONE. NO_MATCHING beside GENESIS is still
+a held gate, and NO_MATCHING alone is a gate that was opened: both services can stop between two phases and the genesis
+goes on from the next one.
 
 Every online verb first reads the replicated state (never a log position): the ME epoch, the core's feed report,
 config report and balance, hold and order snapshots. `me_genesis` runs only on an empty pair, else
@@ -433,14 +486,13 @@ the phases before it, else `genesis state is not a prefix of the plan: <detail>`
 the middle of a phase is not a prefix: wipe both clusters and start again (before the gate OPEN nothing
 outside the clusters has seen it). A stop between two phases is a prefix: run the next verb.
 
-A genesis is run by members of a single build per cluster. For legacy files every phase verb except `verify_funded` reads `/health` on the
+A genesis is run by members of a single build per cluster. Every phase verb, `verify_funded` and `open_gate` included, reads `/health` on the
 node endpoint of every member of both clusters first (`GENESIS_CORE_NODE_ENDPOINTS`, `GENESIS_ME_NODE_ENDPOINTS`)
 and refuses, before it sends anything, unless every member of each cluster answers 200 and names the same known
 `build=`: `the members do not run one build: genesis refused: <every member and its build or problem>` (exit 3).
 
-Catalog plans require a matching build within each cluster and compatible capabilities on every
-member, including for verification and `open_gate`. Core must support wire 12, behaviour 5 and layout
-10. ME must support wire 13 and behaviour 2. After ME genesis, each member's effective configuration
+Every member must also be able to run what the genesis records: the core wire 14, behaviour 5 and snapshot layout
+12, the ME wire 14 and behaviour 2. After ME genesis, each member's effective configuration
 hash at `/metrics` must match the plan before the journal can be armed or subsequent phases run.
 Genesis checks the recorded core catalog against the plan before opening the gate.
 
@@ -451,7 +503,7 @@ of the ingress lists), `GENESIS_RESPONSE_CHANNEL`, `GENESIS_CORE_ADMIN_CREDENTIA
 `GENESIS_CORE_TOOL_CREDENTIAL` (only for deposits during `fund`), `GENESIS_ME_ADMIN_CREDENTIAL`, `GENESIS_ACTIVATION_RECORD` (all
 required); waits with defaults: `GENESIS_CONNECT_TIMEOUT_MS` 60000, `GENESIS_REPLY_TIMEOUT_MS` 30000,
 `GENESIS_ME_EPOCH_TIMEOUT_MS` 30000, `GENESIS_JOURNAL_ARM_TIMEOUT_MS` 30000, `GENESIS_GATE_OPEN_RETRIES` 600,
-`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
+`GENESIS_GATE_OPEN_RETRY_INTERVAL_MS` 100, `GENESIS_SERVICES_TIMEOUT_MS` 60000, `GENESIS_NODE_ENDPOINT_TIMEOUT_MS` 5000, `GENESIS_DRIVER_TIMEOUT_MS`
 10000, `GENESIS_INGRESS_CHANNEL` `aeron:udp`. Any other `GENESIS_` variable is refused (78), naming it. Exit 0 done, 1 the phase did not complete (or `verify`: not done), 3 refused before anything
 was sent, 64 usage, 78 configuration or input, 70 a fatal Aeron error.
 
@@ -463,7 +515,7 @@ The list is empty for Aeron 1.54.3. The 1.53.1 C driver needed `0001-elicit-setu
 
 ## Wire schema pins
 
-`dependencies.lock` pins money-schema v12 (core), order-schema v13 and ME journal schema 4 v2 (match), and the
+`dependencies.lock` pins money-schema v14 (core), order-schema v14 and ME journal schema 4 v2 (match), and the
 ME journal golden fixtures in `archive/tests/fixtures/mejournal` (match's `MeJournalFixtureDump` output at
 `me_journal_fixture_source_commit`).
 

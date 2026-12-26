@@ -65,6 +65,16 @@ TEST_CASE("core credentials: byte-identical to core CoreCredentials.encode()")
     // class by code and case-insensitively; negative key ids encode two's complement LE
     CHECK((parseCoreCredentials("3:bridge:" + std::string(64, 'a')).credentials.sessionClass == SessionClass::BRIDGE));
     CHECK((parseCoreCredentials("3:4:" + std::string(64, 'A')).credentials.sessionClass == SessionClass::ADMIN));
+    for (const auto &[name, code] : { std::pair{ "PRICE", 8 }, std::pair{ "PROJECTOR", 9 } })
+    {
+        const CredentialsResult byName = parseCoreCredentials("6:" + std::string(name) + ":" + std::string(64, 'a'));
+        const CredentialsResult byCode = parseCoreCredentials("6:" + std::to_string(code) + ":" + std::string(64, 'a'));
+        REQUIRE(byName.ok());
+        REQUIRE(byCode.ok());
+        CHECK(static_cast<int>(byName.credentials.sessionClass) == code);
+        CHECK(byCode.credentials.encode() == byName.credentials.encode());
+        CHECK(std::string(nameOf(byName.credentials.sessionClass)) == name);
+    }
     const auto negative = parseCoreCredentials("-2:TOOL:" + std::string(64, '0')).credentials.encode();
     CHECK(negative[2] == 0xFE);
     CHECK(negative[5] == 0xFF);
@@ -78,7 +88,10 @@ TEST_CASE("core credentials: every malformed spec is refused")
     CHECK_FALSE(parseCoreCredentials("x:FORWARDER:" + std::string(64, '6')).ok());
     CHECK_FALSE(parseCoreCredentials("6:UNSET:" + std::string(64, '6')).ok());
     CHECK_FALSE(parseCoreCredentials("6:0:" + std::string(64, '6')).ok());
-    CHECK_FALSE(parseCoreCredentials("6:9:" + std::string(64, '6')).ok());
+    // REPLICA (7) is a class of the core, but no program of this repository opens such a session
+    CHECK_FALSE(parseCoreCredentials("6:7:" + std::string(64, '6')).ok());
+    CHECK_FALSE(parseCoreCredentials("6:REPLICA:" + std::string(64, '6')).ok());
+    CHECK_FALSE(parseCoreCredentials("6:10:" + std::string(64, '6')).ok());
     CHECK_FALSE(parseCoreCredentials("6:FORWARDER:" + std::string(62, '6')).ok());
     CHECK_FALSE(parseCoreCredentials("6:FORWARDER:" + std::string(63, '6') + "g").ok());
 }

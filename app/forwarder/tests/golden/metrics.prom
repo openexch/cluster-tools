@@ -36,6 +36,34 @@ forwarder_registration_total{result="duplicate"} 1
 forwarder_registration_total{result="rejected"} 0
 # TYPE forwarder_me_epoch_reconnects_total counter
 forwarder_me_epoch_reconnects_total 2
+# TYPE forwarder_start_check_open gauge
+forwarder_start_check_open 1
+# TYPE forwarder_start_check_open_age_ms gauge
+forwarder_start_check_open_age_ms 1500
+# TYPE forwarder_start_check_asked_total counter
+forwarder_start_check_asked_total 3
+# TYPE forwarder_start_check_reported_total counter
+forwarder_start_check_reported_total 2
+# TYPE forwarder_start_check_answers_dropped_total counter
+forwarder_start_check_answers_dropped_total 1
+# TYPE forwarder_match_proved gauge
+forwarder_match_proved 0
+# TYPE forwarder_match_older gauge
+forwarder_match_older 1
+# TYPE forwarder_match_older_age_ms gauge
+forwarder_match_older_age_ms 65000
+# TYPE forwarder_match_older_core_cursor gauge
+forwarder_match_older_core_cursor 5120
+# TYPE forwarder_match_older_match_head gauge
+forwarder_match_older_match_head 5000
+# TYPE forwarder_match_proofs_total counter
+forwarder_match_proofs_total 4
+# TYPE forwarder_match_proof_unanswered_total counter
+forwarder_match_proof_unanswered_total 2
+# TYPE forwarder_match_proof_answers_dropped_total counter
+forwarder_match_proof_answers_dropped_total 1
+# TYPE forwarder_match_proof_last_us gauge
+forwarder_match_proof_last_us 850
 # TYPE forwarder_me_egress_age_ms gauge
 forwarder_me_egress_age_ms 120
 # TYPE forwarder_mode gauge

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
+#include "com_match_infrastructure_generated/JournalHead.h"
+#include "com_match_infrastructure_generated/RequestJournalHead.h"
 #include "com_match_infrastructure_generated/TradeExecutionBatch.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
 #include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
@@ -27,11 +30,15 @@
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
+#include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestPendingDispatch.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 namespace cluster_tools { namespace app { namespace forwarder { namespace test {
 
@@ -62,6 +69,7 @@ inline client::ClientSettings clientSettings(const std::string &endpoints, const
     s.credentials = Bytes(38, 0x66);
     s.credentials[0] = 1;
     s.maxConnectAttempts = 3;
+    s.newLeaderTimeoutNs = client::RELAY_NEW_LEADER_TIMEOUT_NS; // as production (ForwarderConfig.cpp)
     return s;
 }
 
@@ -76,7 +84,7 @@ inline AgentSettings agentSettings()
 // ---- core frames (the money-schema version the codecs were generated from)
 inline Bytes rawDispatch(const Dispatch &d)
 {
-    Bytes b(89);
+    Bytes b(97);
     auto put = [&](std::size_t at, const void *v, std::size_t n) { std::memcpy(b.data() + at, v, n); };
     put(0, &d.dispatchSeq, 8);
     put(8, &d.commandIdHigh, 8);
@@ -94,6 +102,7 @@ inline Bytes rawDispatch(const Dispatch &d)
     put(79, &d.timeInForce, 1);
     put(80, &d.releaseScope, 1);
     put(81, &d.expectedOldRemaining, 8);
+    put(89, &d.executeBeforeUs, 8);
     return b;
 }
 
@@ -109,7 +118,7 @@ inline Bytes header(std::uint16_t block, std::uint16_t templateId, std::uint16_t
 
 inline Bytes dispatchFrame(const Dispatch &d, std::uint16_t version = money::MessageHeader::sbeSchemaVersion())
 {
-    Bytes b = header(89, 104, 2, version);
+    Bytes b = header(97, 104, 2, version);
     const Bytes body = rawDispatch(d);
     b.insert(b.end(), body.begin(), body.end());
     return b;
@@ -118,7 +127,7 @@ inline Bytes dispatchFrame(const Dispatch &d, std::uint16_t version = money::Mes
 inline Bytes batchFrame(const std::vector<Dispatch> &entries)
 {
     Bytes b = header(0, 105, 2, money::MessageHeader::sbeSchemaVersion());
-    const std::uint16_t block = 89;
+    const std::uint16_t block = 97;
     const std::uint16_t n = static_cast<std::uint16_t>(entries.size());
     b.resize(12);
     std::memcpy(b.data() + 8, &block, 2);
@@ -177,7 +186,7 @@ inline Bytes orderReject(std::int64_t correlationId, std::uint16_t refTemplateId
     return b;
 }
 
-// ---- ME frames (order-schema v13)
+// ---- ME frames (order-schema v14)
 inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = me::MessageHeader::sbeSchemaVersion())
 {
     Bytes b(64);
@@ -227,7 +236,7 @@ inline Bytes meOther(std::uint16_t templateId)
     return b;
 }
 
-// ---- ME book egress (order-schema v13, the match pin's own generated encoders)
+// ---- ME book egress (order-schema v14, the match pin's own generated encoders)
 struct Level
 {
     std::int64_t price = 0;
@@ -379,6 +388,89 @@ inline Register80 decode80(const Bytes &payload)
     return Register80{ d.correlationId(), d.identity(), d.sourceEpoch() };
 }
 
+// ---- the start check, both engines' sides
+using Check = domain::forwarder::CheckName;
+
+inline Bytes startCheckState(const std::vector<Check> &checks, std::uint8_t openParts = 1, std::uint8_t olderParts = 0,
+    money::CoreBehindCause::Value behind = money::CoreBehindCause::NONE)
+{
+    Bytes b(256);
+    money::StartCheckState e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).atUs(1).logPosition(2);
+    e.openParts().clear().match(0 != (openParts & 1)).money(0 != (openParts & 2));
+    e.olderParts().clear().match(0 != (olderParts & 1)).money(0 != (olderParts & 2));
+    e.checksDropped(money::BoolFlag::FALSE).behindCause(behind).behindSeq(0).behindOrderId(0).behindSinceUs(0);
+    auto &rows = e.checksCount(static_cast<std::uint16_t>(checks.size()));
+    for (const Check &c : checks)
+    {
+        rows.next().term(c.term).checkTimeUs(c.timeUs);
+    }
+    b.resize(money::MessageHeader::encodedLength() + e.encodedLength());
+    return b;
+}
+
+inline Bytes journalHead(const Check &check, std::int64_t head)
+{
+    Bytes b(64);
+    me::JournalHead e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .checkTerm(check.term).checkTimeUs(check.timeUs).journalHead(head);
+    b.resize(me::MessageHeader::encodedLength() + e.encodedLength());
+    return b;
+}
+
+inline Check decode11(const Bytes &payload)
+{
+    REQUIRE(payload.size() == 24);
+    me::RequestJournalHead d(const_cast<char *>(reinterpret_cast<const char *>(payload.data())), 8, payload.size(),
+        me::RequestJournalHead::sbeBlockLength(), me::MessageHeader::sbeSchemaVersion());
+    return Check{ d.checkTerm(), d.checkTimeUs() };
+}
+
+struct Report83
+{
+    std::int64_t correlationId = 0;
+    std::size_t entries = 0;
+    Check check;
+    std::int64_t value = -1;
+};
+
+inline Report83 decode83(const Bytes &payload)
+{
+    money::StartCheckReport d(const_cast<char *>(reinterpret_cast<const char *>(payload.data())), 8, payload.size(),
+        money::StartCheckReport::sbeBlockLength(), money::MessageHeader::sbeSchemaVersion());
+    Report83 r;
+    r.correlationId = d.correlationId();
+    REQUIRE(d.part() == money::StartCheckPart::MATCH);
+    auto &rows = d.checks();
+    r.entries = rows.count();
+    while (rows.hasNext())
+    {
+        rows.next();
+        r.check = Check{ rows.term(), rows.checkTimeUs() };
+        r.value = rows.value();
+    }
+    return r;
+}
+
+inline Bytes feedPosition(std::int64_t correlationId, std::int64_t cursor, std::int64_t meEpoch)
+{
+    Bytes b(64);
+    money::FeedPositionReport e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .correlationId(correlationId).consumePosition(0).lastAppliedTradeId(0).journalEnabled(money::BoolFlag::TRUE)
+        .meEpoch(meEpoch).lastAppliedJournalSeq(cursor).feedHalted(money::BoolFlag::FALSE);
+    b[8 + 42] = 0; // haltReason
+    b.resize(8 + 43);
+    return b;
+}
+
+// Is the ME as new as the core? The forwarder's own 11, apart from those of the start check.
+inline bool isProofQuestion(const Offered &o)
+{
+    return 11 == o.templateId && domain::forwarder::MatchProof::HEAD_QUESTION_TERM == decode11(o.payload).term;
+}
+
 struct Rig
 {
     FakeTransport coreT;
@@ -395,6 +487,13 @@ struct Rig
     bool autoAnswerCore = true;
     bool autoAnswerMe = true;
     std::size_t corePolls = 0;
+
+    // The core's feed cursor and the ME's journal head, answered an iteration after the question.
+    std::int64_t coreCursor = 0;
+    std::int64_t matchHead = 0;
+    bool answerCursor = true;
+    bool answerHead = true;
+    std::map<const FakeTransport *, std::vector<std::size_t>> seenOffers;
 
     explicit Rig(AgentSettings settings = agentSettings()) : agent(core, me, settings, &log)
     {
@@ -421,10 +520,51 @@ struct Rig
         }
     }
 
+    // Calls `each` with the app payload of every frame offered since the last call.
+    template<typename Each>
+    void newOffers(const FakeTransport &t, Each &&each)
+    {
+        std::vector<std::size_t> &seen = seenOffers[&t];
+        seen.resize(t.publications.size(), 0);
+        for (std::size_t i = 0; i < t.publications.size(); i++)
+        {
+            const std::vector<Bytes> &offered = t.publications[i].offered;
+            for (; seen[i] < offered.size(); seen[i]++)
+            {
+                const Bytes &frame = offered[seen[i]];
+                std::uint16_t id = 0;
+                std::memcpy(&id, frame.data() + 2, 2);
+                if (frame.size() >= 40 && cc::SessionMessageHeader::sbeTemplateId() == id)
+                {
+                    each(Bytes(frame.begin() + 32, frame.end()));
+                }
+            }
+        }
+    }
+
+    void answerProof()
+    {
+        newOffers(coreT, [this](const Bytes &payload) {
+            if (7 == payload[2] && answerCursor)
+            {
+                std::int64_t question = 0;
+                std::memcpy(&question, payload.data() + 8, 8);
+                core_(feedPosition(question, coreCursor, agent.epochBinder().epoch()));
+            }
+        });
+        newOffers(meT, [this](const Bytes &payload) {
+            if (11 == payload[2] && answerHead && domain::forwarder::MatchProof::HEAD_QUESTION_TERM == decode11(payload).term)
+            {
+                me_(journalHead(decode11(payload), matchHead));
+            }
+        });
+    }
+
     int cycle(std::int64_t stepNs = MS)
     {
         advance(stepNs);
         answerConnects();
+        answerProof();
         return agent.doWork();
     }
 
@@ -465,7 +605,19 @@ struct Rig
         }
         return out;
     }
-    std::vector<Offered> meOffers() const { return appOffers(meT); }
+    // Everything offered to the ME but the proof's own questions.
+    std::vector<Offered> meOffers() const
+    {
+        std::vector<Offered> out;
+        for (Offered &o : appOffers(meT))
+        {
+            if (!isProofQuestion(o))
+            {
+                out.push_back(std::move(o));
+            }
+        }
+        return out;
+    }
 
     // Both sessions open, the ME epoch bound (M3).
     void connectBoth(std::int64_t meEpoch = EPOCH)

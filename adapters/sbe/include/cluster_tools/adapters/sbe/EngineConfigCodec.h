@@ -5,10 +5,11 @@
 #include <vector>
 
 #include "cluster_tools/domain/EngineConfig.h"
+#include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/ports/Result.h"
 
 // EngineConfigCodec — encodes the domain EngineConfig as match order-schema bytes
-// (MessageHeader + EngineConfig, template 8, schema 1, wire v13): exactly the
+// (MessageHeader + EngineConfig, template 8, schema 1, wire v14): exactly the
 // app-payload form ClusterSession::offer expects, which the aeron adapter then frames
 // with the cluster SessionMessageHeader — the same nesting the PoC proved for
 // CreateOrder.
@@ -34,7 +35,7 @@ struct EngineConfigWireInfo
 
 EngineConfigWireInfo engineConfigWireInfo() noexcept;
 
-ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config);
+ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::EngineConfig &config, domain::OrderWire version);
 
 }}
 

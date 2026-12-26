@@ -32,6 +32,8 @@
 #include "com_openexchange_core_infrastructure_generated/SettleRejected.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 namespace cluster_tools { namespace sbe_adapter { namespace bridge_codec {
 
@@ -298,7 +300,7 @@ std::size_t BridgeCodec::frameLengthFor(const std::uint8_t *record, std::size_t 
 }
 
 std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t length, std::uint8_t *out,
-    std::size_t capacity) noexcept
+    std::size_t capacity, domain::MoneyWire version) noexcept
 {
     const std::size_t frame = frameLengthFor(record, length);
     if (0 == frame || capacity < frame)
@@ -312,7 +314,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
         case archive::TEMPLATE_TRADE:
         {
             money::MeJournalTrade e;
-            e.wrapAndApplyHeader(buf, 0, capacity);
+            domain::wrapFrame(e, buf, capacity, version);
             tradeRow(record, e);
             return MESSAGE_HEADER_LENGTH + e.encodedLength();
         }
@@ -321,7 +323,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             jr::Terminal d;
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::Terminal::sbeBlockLength(), JOURNAL_VERSION, length);
             money::MeJournalTerminal e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .orderId(d.orderId())
                 .userId(d.userId())
@@ -340,7 +342,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::CommandOutcome::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeCommandOutcome e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .commandIdHigh(d.commandIdHigh())
                 .commandIdLow(d.commandIdLow())
@@ -376,7 +378,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::CommandRelease::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeCommandRelease e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .journalSeq(head ? d.egressSeq() : d.journalSeq())
                 .meEpoch(d.meEpoch())
@@ -404,7 +406,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
             d.wrapForDecode(asChars(record), MESSAGE_HEADER_LENGTH, jr::EngineConfig::sbeBlockLength(), JOURNAL_VERSION,
                 length);
             money::MeEngineConfig e;
-            e.wrapAndApplyHeader(buf, 0, capacity)
+            domain::wrapFrame(e, buf, capacity, version)
                 .egressSeq(head ? d.journalSeq() : d.egressSeq())
                 .journalSeq(head ? d.egressSeq() : d.journalSeq())
                 .meEpoch(d.meEpoch())
@@ -421,7 +423,7 @@ std::size_t BridgeCodec::encodeRecord(const std::uint8_t *record, std::size_t le
 }
 
 std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t n, std::uint8_t *out,
-    std::size_t capacity) noexcept
+    std::size_t capacity, domain::MoneyWire version) noexcept
 {
     if (nullptr == trades || n < 2 || n > 64 || capacity < MESSAGE_HEADER_LENGTH + 4 + 109 * n)
     {
@@ -436,7 +438,7 @@ std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t
         }
     }
     money::MeJournalTradeBatch b;
-    b.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity);
+    domain::wrapFrame(b, reinterpret_cast<char *>(out), capacity, version);
     auto &group = b.tradesCount(static_cast<std::uint16_t>(n));
     for (std::size_t i = 0; i < n; ++i)
     {
@@ -446,14 +448,15 @@ std::size_t BridgeCodec::encodeTradeBatch(const StagedTrade *trades, std::size_t
 }
 
 std::size_t BridgeCodec::encodeFeedHalt(std::int64_t correlationId, HaltReason reason, std::int64_t meEpochSeen,
-    std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out, std::size_t capacity) noexcept
+    std::int64_t expected, std::int64_t seen, std::int64_t identity, std::uint8_t *out, std::size_t capacity,
+    domain::MoneyWire version) noexcept
 {
     if (capacity < FEED_HALT_FRAME_LENGTH)
     {
         return 0;
     }
     money::FeedHalt e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity)
+    domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
         .correlationId(correlationId)
         .reason(static_cast<money::FeedHaltReason::Value>(static_cast<std::uint8_t>(reason)))
         .meEpochSeen(meEpochSeen)
@@ -463,20 +466,21 @@ std::size_t BridgeCodec::encodeFeedHalt(std::int64_t correlationId, HaltReason r
     return MESSAGE_HEADER_LENGTH + e.encodedLength();
 }
 
-std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity) noexcept
+std::size_t BridgeCodec::encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
+    domain::MoneyWire version) noexcept
 {
     if (capacity < QUERY_FRAME_LENGTH)
     {
         return 0;
     }
     money::QueryFeedPosition e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(out), 0, capacity).correlationId(correlationId);
+    domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version).correlationId(correlationId);
     return MESSAGE_HEADER_LENGTH + e.encodedLength();
 }
 
 namespace {
 
-// IGNORED_EGRESS_TEMPLATES, same order: the exact shapes of money schema v12
+// IGNORED_EGRESS_TEMPLATES, same order: the exact shapes of money schema v14
 constexpr ExactLayout IGNORED_EGRESS[] = {
     { 12, money::BalanceUpdate::sbeBlockLength(), 0, { 0, 0 } },
     { 22, money::BalanceUpdateBatch::sbeBlockLength(), 1, { money::BalanceUpdateBatch::Updates::sbeBlockLength(), 0 } },
@@ -484,14 +488,18 @@ constexpr ExactLayout IGNORED_EGRESS[] = {
     { 24, money::SettlementAppliedBatch::sbeBlockLength(), 1,
         { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 } },
     { 109, money::AdmissionState::sbeBlockLength(), 0, { 0, 0 } },
+    { 119, money::ReferencePriceAck::sbeBlockLength(), 0, { 0, 0 } },
+    { 120, money::StartCheckState::sbeBlockLength(), 1, { money::StartCheckState::Checks::sbeBlockLength(), 0 } },
 };
 static_assert(sizeof(IGNORED_EGRESS) / sizeof(IGNORED_EGRESS[0]) ==
     sizeof(IGNORED_EGRESS_TEMPLATES) / sizeof(IGNORED_EGRESS_TEMPLATES[0]));
 static_assert(money::BalanceUpdate::sbeTemplateId() == 12 && money::BalanceUpdateBatch::sbeTemplateId() == 22 &&
     money::SettleFault::sbeTemplateId() == 21 && money::SettlementAppliedBatch::sbeTemplateId() == 24 &&
-    money::AdmissionState::sbeTemplateId() == 109);
+    money::AdmissionState::sbeTemplateId() == 109 && money::ReferencePriceAck::sbeTemplateId() == 119 &&
+    money::StartCheckState::sbeTemplateId() == 120);
 static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4 &&
-    money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
+    money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4 &&
+    money::StartCheckState::Checks::sbeHeaderSize() == 4);
 
 const ExactLayout *ignoredLayout(std::uint16_t templateId) noexcept
 {
@@ -618,6 +626,7 @@ static_assert(money::SettlementApplied::sbeTemplateId() == T_SETTLEMENT_APPLIED)
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::INVALID) == CORE_REJECT_INVALID);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNAUTHORIZED_CLASS) == CORE_REJECT_UNAUTHORIZED_CLASS);
 static_assert(static_cast<std::uint8_t>(money::CoreRejectReason::UNREGISTERED_SESSION) == CORE_REJECT_UNREGISTERED_SESSION);
+constinit const std::uint8_t CORE_REJECT_DUPLICATE_IDENTITY = static_cast<std::uint8_t>(money::CoreRejectReason::DUPLICATE_IDENTITY);
 // the 61 root block and the 62 entry carry tradeId and meTimestampUs at the same offsets (pins every field)
 static_assert(money::MeJournalTrade::tradeIdEncodingOffset() == money::MeJournalTradeBatch::Trades::tradeIdEncodingOffset());
 static_assert(money::MeJournalTrade::meTimestampUsEncodingOffset() ==

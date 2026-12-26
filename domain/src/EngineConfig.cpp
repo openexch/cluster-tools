@@ -34,9 +34,9 @@ namespace
 // (match EngineConfigState.java:61 UINT32_MAX_VALUE = 4294967294, applied to configVersion at :175).
 constexpr std::int64_t CONFIG_VERSION_MAX = 4294967294LL;
 constexpr std::int64_t INT32_MAX_VALUE = INT32_MAX;
-// The one ingress wire version this tool can name as a ceiling: order schema 13, the wire floor of the clean
+// The one ingress wire version this tool can name as a ceiling: order schema 14, the wire floor of the clean
 // genesis (the ME drops every earlier header) and the version this build is generated from.
-constexpr std::int64_t WIRE_VERSION = 13;
+constexpr std::int64_t WIRE_VERSION = 14;
 // The one behaviour the ME runs: behaviour 1 is retired and no behaviour above 2 exists.
 constexpr std::int64_t BEHAVIOR_VERSION = 2;
 
@@ -94,7 +94,7 @@ std::string invalidReason(const EngineConfig &config)
     if (WIRE_VERSION != config.maxWireVersion)
     {
         return "maxWireVersion=" + std::to_string(config.maxWireVersion) + " must be " +
-            std::to_string(WIRE_VERSION) + " (order schema 13: the wire floor of the genesis and of this build)";
+            std::to_string(WIRE_VERSION) + " (order schema 14: the wire floor of the genesis and of this build)";
     }
 
     // From here on: the engine's own rules, in the engine's order.

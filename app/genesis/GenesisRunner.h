@@ -1,11 +1,13 @@
 #ifndef CLUSTER_TOOLS_APP_GENESIS_GENESIS_RUNNER_H
 #define CLUSTER_TOOLS_APP_GENESIS_GENESIS_RUNNER_H
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "genesis/GenesisPlan.h"
@@ -85,9 +87,15 @@ struct RunnerOptions
     bool prefixCheck = true;
     bool limitsStep = true;
     bool buildCheck = true;
+    bool servicesCheck = true;
     // The build of every member of both clusters (MemberHealth.h readMemberBuilds in the binary). Read by every phase
-    // verb except legacy verify_funded. Catalog plans also check capabilities on verify and open_gate.
+    // verb, verify and open_gate, with the capabilities each member reports.
     std::function<std::vector<MemberBuild>()> memberBuilds;
+    // The forwarder and the bridge in the core's session table (MemberHealth.h readServices in the binary).
+    std::function<Services()> services;
+    std::function<void(std::int64_t)> sleepMs = [](std::int64_t ms) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    };
     // Called after every command offered (ct_genesis_tc: exit after n). Never set in production.
     std::function<void()> afterSend;
     std::function<std::int64_t()> clockMs; // the activation record's time; default system clock
@@ -105,8 +113,8 @@ public:
     int verify();
     // The go-live's ADMIN OPEN of a held genesis (HELD_FOR_GO_LIVE), once: refused (3, nothing sent) unless the plan
     // holds the gate and the genesis is COMPLETE; nothing sent when the gate is already OPEN (0); one OPEN when the gate
-    // is held (SUSPENDED, exactly the GENESIS reason) and OPEN read back (0); refused (3) when any other reason is
-    // set; 1 when the OPEN was refused, not answered, or answered without the gate reading OPEN after it.
+    // is held (heldGate) and a forwarder and a bridge are registered, and OPEN read back (0); refused (3) when any other
+    // reason is set or a service stays away. An OPEN refused for NO_MATCHING waits again and is sent once more; 1 when the OPEN was refused, not answered, or answered without the gate reading OPEN after it.
     int openGate();
 
     // The state as read (the last read), for tests.
@@ -117,6 +125,13 @@ private:
 
     bool readCatalogRisk(CoreObserved &core, std::string &error);
     bool checkMembers(const char *verb, bool freshMe = false);
+    // Waits until a forwarder and a bridge are registered with the core and, with `gate`, until the core has lifted
+    // NO_MATCHING (`gate` is the gate then read). Says what is missing whenever that changes. Empty = both are there,
+    // otherwise what was missing when GENESIS_SERVICES_TIMEOUT_MS ended.
+    std::string waitForServices(const char *verb, CoreObserved *gate);
+    void releaseSessions(); // the next use connects again
+    int refuseWithoutServices(const char *verb, const std::string &why);
+    bool readGate(CoreObserved &core, std::string &error);
     int phaseMeGenesis();
     int phaseArmMoneyJournal();
     int phaseCoreGenesis();

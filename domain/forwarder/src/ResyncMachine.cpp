@@ -87,6 +87,15 @@ void ResyncMachine::onUnregistered() noexcept
     m_probeVerified = false;
 }
 
+void ResyncMachine::onLeft() noexcept
+{
+    onUnregistered();
+    if (!disabled(Rule::RESYNC_LEFT_CLEARS_RING))
+    {
+        m_counters.ringClearedEntries += m_ring.clear();
+    }
+}
+
 void ResyncMachine::resyncFromZero(Trigger trigger, std::int64_t nowNs) noexcept
 {
     if (noTriggers())

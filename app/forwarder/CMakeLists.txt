@@ -27,7 +27,7 @@ set(CT_FORWARDER_PURE_SOURCES ForwarderConfig.cpp MetricsRender.cpp AppSeams.cpp
 add_library(ct_forwarder_pure STATIC ${CT_FORWARDER_PURE_SOURCES})
 target_include_directories(ct_forwarder_pure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/domain/forwarder/include")
-target_link_libraries(ct_forwarder_pure PUBLIC ct_app_common ct_client_core Threads::Threads)
+target_link_libraries(ct_forwarder_pure PUBLIC ct_app_common ct_client_core ct_domain Threads::Threads)
 target_compile_options(ct_forwarder_pure PRIVATE -Wall -Wextra)
 
 # the seamed flavour: the test targets and the nc / tc builds only
@@ -35,7 +35,7 @@ add_library(ct_forwarder_pure_seamed STATIC ${CT_FORWARDER_PURE_SOURCES})
 target_include_directories(ct_forwarder_pure_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/domain/forwarder/include")
 target_compile_definitions(ct_forwarder_pure_seamed PUBLIC CT_TEST_SEAMS=1)
-target_link_libraries(ct_forwarder_pure_seamed PUBLIC ct_app_common ct_client_core Threads::Threads)
+target_link_libraries(ct_forwarder_pure_seamed PUBLIC ct_app_common ct_client_core ct_domain Threads::Threads)
 target_compile_options(ct_forwarder_pure_seamed PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)
@@ -91,7 +91,7 @@ if(WITH_AERON)
     ct_forwarder_binary(ct-forwarder ct_forwarder_domain)
 
     if(BUILD_TESTING)
-        add_executable(ct_forwarder_app_tests tests/AppTestMain.cpp tests/ForwarderAgentTest.cpp tests/ZeroAllocTest.cpp
+        add_executable(ct_forwarder_app_tests tests/AppTestMain.cpp tests/ForwarderAgentTest.cpp tests/MatchOlderTest.cpp tests/ZeroAllocTest.cpp
             tests/IdentityTest.cpp tests/StorageStarvationTest.cpp)
         target_link_libraries(ct_forwarder_app_tests PRIVATE ct_forwarder_pure_seamed ct_forwarder_codec ct_forwarder_domain_seamed
             ct_client ct_sbe_codecs)
@@ -140,10 +140,10 @@ if(WITH_AERON)
         set_tests_properties(forwarder.main_aeron_negative_controls PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
     endif()
 
-    # The integration run: 3 core + 3 ME + 2 forwarders on this host, serial. Needs the match jar with the epoch
+    # The integration run: 3 core + 3 ME + the bridge + 2 forwarders on this host, serial. Needs the match jar with the epoch
     # hello (a busy ME otherwise never shows a new session its epoch) and the negative-control binaries.
     set(CT_IT_FORWARDER_MATCH_JAR "" CACHE FILEPATH "match-cluster.jar with the ME epoch hello (the forwarder integration run)")
-    if(CT_INTEGRATION_TESTS AND CT_FORWARDER_TEST_BUILDS AND EXISTS "${CT_IT_FORWARDER_MATCH_JAR}")
+    if(CT_INTEGRATION_TESTS AND CT_FORWARDER_TEST_BUILDS AND WITH_BRIDGE AND EXISTS "${CT_IT_FORWARDER_MATCH_JAR}")
         add_test(NAME forwarder.integration
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/it/run-forwarder-it.sh" "${CMAKE_BINARY_DIR}" "${CT_IT_CORE_JAR}"
                 "${CT_IT_FORWARDER_MATCH_JAR}")

@@ -18,13 +18,15 @@ set(CT_BRIDGE_DOMAIN_SOURCES
 
 add_library(ct_bridge_domain STATIC ${CT_BRIDGE_DOMAIN_SOURCES})
 add_library(cluster_tools::bridge_domain ALIAS ct_bridge_domain)
-target_include_directories(ct_bridge_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(ct_bridge_domain PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/domain/include")
 target_link_libraries(ct_bridge_domain PUBLIC ct_archive_core)
 target_compile_options(ct_bridge_domain PRIVATE -Wall -Wextra -Wpedantic)
 
 if(BUILD_TESTING)
     add_library(ct_bridge_domain_seamed STATIC ${CT_BRIDGE_DOMAIN_SOURCES})
-    target_include_directories(ct_bridge_domain_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_include_directories(ct_bridge_domain_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${PROJECT_SOURCE_DIR}/domain/include")
     target_compile_definitions(ct_bridge_domain_seamed PUBLIC CT_TEST_SEAMS=1)
     # the seamed archive core: the property test drives the real follower and may switch its rules off too
     target_link_libraries(ct_bridge_domain_seamed PUBLIC ct_archive_core_seamed)

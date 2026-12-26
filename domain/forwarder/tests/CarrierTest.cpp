@@ -102,7 +102,7 @@ TEST_CASE("CarrierTest.everyCarrierIsReaderValidAndJournaledInvalid")
             carrier.timeInForce, carrier.expectedOldRemaining));
         CHECK(me_port::B2_OK != me_port::behaviourTwoCause(carrier.commandIdHigh, carrier.commandIdLow,
             carrier.omsOrderId, carrier.commandKind, carrier.orderType, carrier.timeInForce,
-            carrier.expectedOldRemaining));
+            carrier.expectedOldRemaining, carrier.price, carrier.executeBeforeUs));
         CHECK(carrier.commandIdHigh == d.commandIdHigh);
         CHECK(carrier.commandIdLow == d.commandIdLow);
         CHECK(carrier.orderType == 2);
@@ -110,6 +110,7 @@ TEST_CASE("CarrierTest.everyCarrierIsReaderValidAndJournaledInvalid")
         CHECK(carrier.price == d.price);
         CHECK(carrier.quantity == d.quantity);
         CHECK(carrier.budget == d.budget);
+        CHECK(carrier.executeBeforeUs == d.executeBeforeUs);
         CHECK(carrierCommand(d) == carrierCommand(d)); // pure
         n++;
     }
@@ -134,6 +135,7 @@ TEST_CASE("CarrierTest.carrierFieldsPerTable")
     d.quantity = 800'000'001;
     d.budget = 900'000'001;
     d.timeInForce = 1;
+    d.executeBeforeUs = 1'700'000'010'000'001;
     const DurableCommand c = carrierCommand(d);
     CHECK(c.commandIdHigh == 1001);
     CHECK(c.commandIdLow == 12);
@@ -149,8 +151,9 @@ TEST_CASE("CarrierTest.carrierFieldsPerTable")
     CHECK(c.orderSide == 1);
     CHECK(c.timeInForce == 1);
     CHECK(c.expectedOldRemaining == 0);
+    CHECK(c.executeBeforeUs == 1'700'000'010'000'001);
     CHECK(me_port::behaviourTwoCause(c.commandIdHigh, c.commandIdLow, c.omsOrderId, c.commandKind, c.orderType,
-              c.timeInForce, c.expectedOldRemaining) == me_port::B2_INVALID_TIF);
+              c.timeInForce, c.expectedOldRemaining, c.price, c.executeBeforeUs) == me_port::B2_INVALID_TIF);
 
     // kind mapping for V12: the low bits if 0..2, else 0; oldOrderId follows the carrier kind.
     Dispatch v = fx::cancel();

@@ -119,6 +119,30 @@ enum class Rule : unsigned
     AGENT_BOOK_STALE,                  // RED shape: forwarder_ticks_ready never drops (no BOOK_STALE conditions)
     AGENT_TICK_BEFORE_REQUEST,         // RED shape: step 5a runs before step 5 (ticks ahead of the 65)
     AGENT_TICK_REJECT_HANDLED,         // RED shape: a core reject naming 60 is an unknown core template
+    // Proof that the ME is not older than the core (MatchProof.h)
+    MATCH_PROOF_HOLDS,                 // RED shape: commands go to the ME before it is proved
+    MATCH_PROOF_COMPARES,              // RED shape: any head is a proof
+    MATCH_PROOF_PER_LEADER,            // RED shape: one proof lasts for every later ME session and leader
+    MATCH_PROOF_CURSOR_FIRST,          // RED shape: a new ME is compared with a cursor read before it came
+    MATCH_PROOF_NUMBERED,              // RED shape: a late answer to an older question counts
+    MATCH_PROOF_STAYS_FOR_CHECK,       // RED shape: the core never hears that the ME is older
+    MATCH_PROOF_ENDS_ON_CHECK,         // RED shape: a core with newer disks says older, the proof of before it goes on
+    // Start check (StartCheck.h, ForwarderAgent.h)
+    START_CHECK_NAMED_BY_TIME,         // RED shape: the term alone names a check (the time is not compared)
+    START_CHECK_NEWER_DROPS_ANSWER,    // RED shape: an unsent answer survives the arrival of a newer check
+    START_CHECK_MATCH_CHANGE_ASKS,     // RED shape: a new ME session or leader does not make the question due
+    START_CHECK_FRESH_HEAD,            // RED shape: the last answered head is reported again without asking
+    AGENT_JOURNAL_HEAD_STALE_TERM,     // RED shape: a JournalHead of an ended ME term is taken
+    AGENT_START_CHECK_CORE_TERM,       // RED shape: a check read in an ended core term is still asked for
+    // No match session (ForwarderAgent.h, ResyncMachine.cpp)
+    AGENT_LEAVE_CORE_WITHOUT_MATCH,    // RED shape: the core registration outlives the match session
+    AGENT_LEAVE_CORE_WAITS,            // RED shape: the core session ends with the match session, without the wait
+    AGENT_LEAVE_CORE_ONE_CLOCK,        // RED shape: the wait starts only when the client has given the session up
+    AGENT_UNPROVED_HOLDS_RING,         // RED shape: what is in the ring goes to an ME that is not proved
+    AGENT_UNPROVED_HOLDS_TICKS,        // RED shape: ticks of an ME that is not proved go to the core
+    AGENT_UNPROVED_LEAVES_CORE,        // RED shape: an ME that is not proved counts as a usable one
+    AGENT_UNPROVED_REGISTERS,          // RED shape: the session that reads the cursor registers
+    RESYNC_LEFT_CLEARS_RING,           // RED shape: commands of before the absence are sent after it
     COUNT
 };
 

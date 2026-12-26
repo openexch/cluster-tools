@@ -15,6 +15,7 @@ HaltReason wireReasonOf(BridgeHalt halt) noexcept
         case BridgeHalt::EPOCH_MISMATCH: return HaltReason::EPOCH_MISMATCH;
         case BridgeHalt::SOURCE_SCHEMA: return HaltReason::SOURCE_SCHEMA;
         case BridgeHalt::CORE_REFUSED:
+        case BridgeHalt::CORE_BEHIND: // the core's own halt: no FeedHalt
         case BridgeHalt::NONE: break;
     }
     return HaltReason::NONE;
@@ -41,6 +42,7 @@ FeedHaltFields feedHaltFor(BridgeHalt halt, std::int64_t e, std::int64_t seen, s
             f.seen = e;
             break;
         case BridgeHalt::CORE_REFUSED:
+        case BridgeHalt::CORE_BEHIND: // the core's own halt: no FeedHalt
         case BridgeHalt::NONE:
             break;
     }
@@ -66,6 +68,7 @@ bool feedHaltFieldsValid(const FeedHaltFields &f) noexcept
         case HaltReason::SOURCE_SCHEMA: return f.expected >= 1;
         case HaltReason::SOURCE_UNBOUND:
         case HaltReason::SETTLE_REFUSED: return true;
+        case HaltReason::CORE_BEHIND: // the core sets it, a bridge never sends it
         case HaltReason::NONE: break;
     }
     return false;

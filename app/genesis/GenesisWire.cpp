@@ -1,5 +1,7 @@
 #include "genesis/GenesisWire.h"
 
+#include "cluster_tools/domain/CoreNames.h"
+
 #include <cstring>
 #include <exception>
 
@@ -46,7 +48,6 @@ static_assert(money::CoreLimitsSet::sbeTemplateId() == T_CORE_LIMITS_SET);
 static_assert(money::Deposit::sbeTemplateId() == T_DEPOSIT);
 static_assert(money::SetMoneyJournal::sbeTemplateId() == T_SET_MONEY_JOURNAL);
 static_assert(money::MessageHeader::sbeSchemaId() == 2);
-static_assert(money::MessageHeader::sbeSchemaVersion() >= 10); // CoreConfig.maxWireVersion (v10), CoreConfigReport.genesisId (v9)
 // The ME genesis records the order wire this tool is generated from as its ceiling.
 static_assert(me::MessageHeader::sbeSchemaVersion() == ME_MAX_WIRE_VERSION);
 // The ceiling the genesis records is the wire this tool speaks: a later schema bump decides the ceiling again.
@@ -56,7 +57,7 @@ static_assert(me::MessageHeader::sbeSchemaId() == 1);
 static_assert(money::GateState::OPEN == GATE_OPEN && money::GateState::SUSPENDED == GATE_SUSPENDED);
 static_assert(money::MessageHeader::encodedLength() == me::MessageHeader::encodedLength());
 
-const char *adminResultName(std::uint8_t result) noexcept
+std::string adminResultName(std::uint8_t result)
 {
     switch (result)
     {
@@ -65,29 +66,31 @@ const char *adminResultName(std::uint8_t result) noexcept
         case ADMIN_REJECTED: return "REJECTED";
         case ADMIN_ADOPTED: return "ADOPTED";
         case ADMIN_STALE: return "STALE";
-        default: return "UNKNOWN";
+        default: return domain::core_names::unknownCode(result);
     }
 }
 
-const char *coreReasonName(std::uint8_t reason) noexcept
+std::string coreReasonName(std::uint8_t reason)
 {
-    switch (reason)
-    {
-        case 0: return "NONE";
-        case 15: return "INVALID";
-        case 18: return "GATE_CLOSED";
-        case 20: return "UNAUTHORIZED_CLASS";
-        case 40: return "FEED_HALTED";
-        case 41: return "ME_LANE_INACTIVE";
-        default: break;
-    }
     try
     {
         return money::CoreRejectReason::c_str(money::CoreRejectReason::get(reason));
     }
     catch (const std::exception &)
     {
-        return "UNKNOWN";
+        return domain::core_names::unknownCode(reason);
+    }
+}
+
+std::string depositReasonName(std::uint8_t reason)
+{
+    try
+    {
+        return money::RejectReason::c_str(money::RejectReason::get(reason));
+    }
+    catch (const std::exception &)
+    {
+        return domain::core_names::unknownCode(reason);
     }
 }
 
@@ -103,29 +106,29 @@ Bytes finish(Bytes &buffer, Message &m)
 }
 
 template<typename Message>
-Message wrapOut(Bytes &buffer, std::size_t capacity)
+Message wrapOut(Bytes &buffer, std::size_t capacity, domain::MoneyWire version)
 {
     buffer.assign(capacity, 0);
     Message m;
-    m.wrapAndApplyHeader(reinterpret_cast<char *>(buffer.data()), 0, buffer.size());
+    domain::wrapFrame(m, reinterpret_cast<char *>(buffer.data()), buffer.size(), version);
     return m;
 }
 
 }
 
-Bytes setMoneyJournal(std::int64_t correlationId, bool enabled)
+Bytes setMoneyJournal(std::int64_t correlationId, bool enabled, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::SetMoneyJournal>(b, 64);
+    auto m = wrapOut<money::SetMoneyJournal>(b, 64, version);
     m.correlationId(correlationId).enabled(enabled ? money::BoolFlag::TRUE : money::BoolFlag::FALSE);
     return finish(b, m);
 }
 
 Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
-    const GenesisPlan &plan)
+    const GenesisPlan &plan, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * plan.markets.size() + 32 * plan.assets.size());
+    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * plan.markets.size() + 32 * plan.assets.size(), version);
     m.correlationId(correlationId).configVersion(configVersion).behaviorVersion(behaviorVersion).genesisId(plan.genesisId)
         .maxWireVersion(CORE_MAX_WIRE_VERSION);
     auto &markets = m.marketsCount(static_cast<std::uint16_t>(plan.markets.size()));
@@ -149,18 +152,18 @@ Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::u
     return finish(b, m);
 }
 
-Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId)
+Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::OrderEntryGate>(b, 64);
+    auto m = wrapOut<money::OrderEntryGate>(b, 64, version);
     m.correlationId(correlationId).marketId(marketId).state(money::GateState::OPEN).reason(money::GateReason::ADMIN);
     return finish(b, m);
 }
 
-Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &r)
+Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &r, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RiskConfigSet>(b, 128);
+    auto m = wrapOut<money::RiskConfigSet>(b, 128, version);
     m.correlationId(correlationId)
         .configVersion(configVersion)
         .marketId(r.marketId)
@@ -177,10 +180,10 @@ Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, con
     return finish(b, m);
 }
 
-Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l)
+Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::CoreLimitsSet>(b, 64);
+    auto m = wrapOut<money::CoreLimitsSet>(b, 64, version);
     m.correlationId(correlationId)
         .configVersion(l.configVersion)
         .requestTtlMs(l.requestTtlMs)
@@ -189,10 +192,10 @@ Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l)
     return finish(b, m);
 }
 
-Bytes deposit(std::int64_t correlationId, const Funding &d)
+Bytes deposit(std::int64_t correlationId, const Funding &d, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::Deposit>(b, 64);
+    auto m = wrapOut<money::Deposit>(b, 64, version);
     m.correlationId(correlationId)
         .userId(d.userId)
         .assetId(d.assetId)
@@ -202,49 +205,49 @@ Bytes deposit(std::int64_t correlationId, const Funding &d)
     return finish(b, m);
 }
 
-Bytes queryFeedPosition(std::int64_t correlationId)
+Bytes queryFeedPosition(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::QueryFeedPosition>(b, 32);
+    auto m = wrapOut<money::QueryFeedPosition>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestCoreConfig(std::int64_t correlationId)
+Bytes requestCoreConfig(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestCoreConfig>(b, 32);
+    auto m = wrapOut<money::RequestCoreConfig>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestBalanceSnapshot(std::int64_t correlationId)
+Bytes requestBalanceSnapshot(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestBalanceSnapshot>(b, 32);
+    auto m = wrapOut<money::RequestBalanceSnapshot>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestHoldSnapshot(std::int64_t correlationId)
+Bytes requestHoldSnapshot(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestHoldSnapshot>(b, 32);
+    auto m = wrapOut<money::RequestHoldSnapshot>(b, 32, version);
     m.correlationId(correlationId);
     return finish(b, m);
 }
 
-Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId)
+Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestOrderSnapshot>(b, 64);
+    auto m = wrapOut<money::RequestOrderSnapshot>(b, 64, version);
     m.correlationId(correlationId).userId(0).fromOrderId(fromOrderId);
     return finish(b, m);
 }
 
-Bytes engineConfig(const GenesisPlan &plan, std::string &error)
+Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error)
 {
-    auto encoded = sbe_adapter::encodeEngineConfig(plan.me);
+    auto encoded = sbe_adapter::encodeEngineConfig(plan.me, version);
     if (!encoded.ok())
     {
         error = encoded.error();
@@ -293,6 +296,13 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
         {
             return f; // OTHER: another schema on this session
         }
+        if (h.version() != money::MessageHeader::sbeSchemaVersion())
+        {
+            f.kind = CoreFrame::Kind::MALFORMED;
+            f.problem = "money schema version " + std::to_string(h.version()) + ", this build reads " +
+                std::to_string(money::MessageHeader::sbeSchemaVersion()) + " only";
+            return f;
+        }
         switch (h.templateId())
         {
             case money::AdminAck::sbeTemplateId():
@@ -340,7 +350,7 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                 f.report.journalEnabled = money::BoolFlag::TRUE == m.journalEnabledRaw();
                 f.report.feedMeEpoch = m.meEpoch();
                 f.report.lastAppliedJournalSeq = m.lastAppliedJournalSeq();
-                f.report.feedHalted = money::BoolFlag::TRUE == m.feedHaltedRaw();
+                f.report.feedHalted = money::BoolFlag::FALSE != m.feedHaltedRaw() || money::FeedHaltReason::NONE != m.haltReasonRaw();
                 f.report.haltReason = m.haltReasonRaw();
                 break;
             }
@@ -373,6 +383,7 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                     row.maxQuantity = markets.maxQuantity();
                     row.minNotional = markets.minNotional();
                     row.maxNotional = markets.maxNotional();
+                    row.haltedBy = markets.haltedByRaw();
                     r.markets.push_back(row);
                 }
                 auto &assets = m.assets();
@@ -470,6 +481,11 @@ MeFrame decodeMe(const std::uint8_t *data, std::size_t length)
         me::MessageHeader h(const_cast<char *>(reinterpret_cast<const char *>(data)), length);
         if (h.schemaId() != me::MessageHeader::sbeSchemaId() || h.templateId() != me::ClusterHeartbeat::sbeTemplateId())
         {
+            return f;
+        }
+        if (h.version() != me::MessageHeader::sbeSchemaVersion())
+        {
+            f.kind = MeFrame::Kind::MALFORMED;
             return f;
         }
         me::ClusterHeartbeat m;

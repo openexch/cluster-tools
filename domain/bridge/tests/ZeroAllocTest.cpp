@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <new>
 
+using cluster_tools::domain::MONEY_WIRE_LOWEST;
+
 // the replaced global new/delete pair malloc with free; GCC's -Wmismatched-new-delete cannot see that across inlining
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
@@ -84,6 +86,7 @@ struct QuietCore : CorePort
     int retryEvery = 0;
     long calls = 0;
     long queries = 0;
+    cluster_tools::domain::MoneyWire wire() const noexcept override { return MONEY_WIRE_LOWEST; }
     OfferOutcome tryOffer(const std::uint8_t *f, std::size_t n) noexcept override
     {
         ++calls;

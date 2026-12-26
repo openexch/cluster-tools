@@ -74,7 +74,7 @@ bool a1(const Dispatch &d)
     return disabled(Rule::RULE_A1) ||
         (0 == d.userId && 0 == d.omsOrderId && 0 == d.oldOrderId && 0 == d.marketId && 0 == d.orderType &&
             0 == d.side && 0 == d.price && 0 == d.quantity && 0 == d.budget && 0 == d.timeInForce &&
-            0 == d.expectedOldRemaining);
+            0 == d.expectedOldRemaining && 0 == d.executeBeforeUs);
 }
 
 Classification readerGroup(const Dispatch &d, bool &failed)
@@ -157,6 +157,7 @@ DurableCommand verbatimCommand(const Dispatch &d) noexcept
     c.orderSide = d.side;
     c.timeInForce = d.timeInForce;
     c.expectedOldRemaining = d.expectedOldRemaining;
+    c.executeBeforeUs = d.executeBeforeUs;
     return c;
 }
 
@@ -180,6 +181,7 @@ DurableCommand carrierCommand(const Dispatch &d) noexcept
     c.orderType = 2;  // LIMIT_MAKER
     c.timeInForce = disabled(test_seams::Rule::CARRIER_TIF) ? (d.timeInForce <= 2 ? d.timeInForce : 0) : 1; // IOC
     c.expectedOldRemaining = KIND_AMEND == kind ? (d.expectedOldRemaining >= 0 ? d.expectedOldRemaining : 0) : 0;
+    c.executeBeforeUs = d.executeBeforeUs; // copied here too: the carrier is INVALID with any value
     return c;
 }
 

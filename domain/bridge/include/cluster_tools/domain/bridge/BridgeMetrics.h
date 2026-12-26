@@ -44,9 +44,9 @@ const char *deferReasonLabel(DeferReason reason) noexcept;
 
 // bridge_settle_rejected_total{reason}: the codes 0..8, then other.
 inline constexpr std::size_t SETTLE_REASON_LABELS = 10;
-inline constexpr std::size_t HALT_REASON_LABELS = 6;
+inline constexpr std::size_t HALT_REASON_LABELS = 6;   // the reasons a bridge sends: NONE..SETTLE_REFUSED (never CORE_BEHIND)
 inline constexpr std::size_t SKIP_KIND_LABELS = 5;   // record templates 1..5
-inline constexpr std::size_t BRIDGE_HALT_LABELS = 5; // BridgeHalt NONE..CORE_REFUSED
+inline constexpr std::size_t BRIDGE_HALT_LABELS = 6; // BridgeHalt NONE..CORE_BEHIND
 
 struct BridgeMetrics
 {

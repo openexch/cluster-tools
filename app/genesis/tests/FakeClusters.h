@@ -5,7 +5,7 @@
 // epoch, journal flag, config ladder, gate, risk rows, limits record, balances) and the answers it waits for
 // (AdminAck, DepositAck, the reports and snapshot ends), encoded with the same generated codecs the engines' wire
 // uses. The rules are the ones the tool depends on, from the money schema's descriptions and core's
-// CoreConfigStateMachine: on a virgin ledger behaviour 4 (or 5 with catalog support) with a genesisId >= 1 is ADOPTED (anything else
+// CoreConfigStateMachine: on a virgin ledger behaviour 5 with a genesisId >= 1 is ADOPTED (anything else
 // REJECTED INVALID); after it an equal config is a DUPLICATE, a configVersion at or below the recorded one STALE, the
 // same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
 // ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
@@ -77,8 +77,7 @@ struct Clusters
     std::uint32_t configVersion = 0;
     std::uint32_t behaviorVersion = 0;
     std::int64_t genesisId = 0;
-    std::uint16_t maxWireVersion = 0; // recorded CoreConfig wire ceiling (money v10), 0 while none is recorded
-    bool supportsCatalog = false;
+    std::uint16_t maxWireVersion = 0; // recorded CoreConfig wire ceiling, 0 while none is recorded
     std::vector<CoreMarket> markets;
     std::vector<CoreAsset> assets;
     bool mismatchLot = false; // simulate a divergent read after ADOPT
@@ -104,6 +103,18 @@ struct Clusters
     int openTries = 0;
     std::int64_t feedMeEpoch = 0;
     std::int64_t journalSeq = 0;
+    std::uint8_t haltReason = 0; // FeedHaltReason of the feed latch, 0 = not halted
+    std::map<std::int32_t, std::uint8_t> haltedBy; // per market, absent = NONE
+    std::uint8_t refuseOpen = 0; // > 0: every OPEN is REJECTED with this CoreRejectReason
+    // ---- the two services in the core's session table: registered after so many looks at it (0 = now, -1 = never)
+    int forwarderAfter = 0;
+    int bridgeAfter = 0;
+    int serviceLooks = 0;
+    // NO_MATCHING: closed from the genesis on while one is missing, once so many looks have passed (the 5 s window)
+    int graceLooks = 0;
+    int linksClosed = 0;
+    std::function<void(Clusters &)> onOpen;      // runs once, when the next OPEN arrives
+    std::function<void(Clusters &)> afterConfig; // runs once CoreConfig 1 is recorded
     // ---- what was sent, in order (template ids, per cluster) and the kill budget
     std::vector<std::uint16_t> coreCommands;
     std::vector<std::uint16_t> meCommands;
@@ -121,6 +132,35 @@ struct Clusters
     {
         delaySeed = delaySeed * 6364136223846793005ULL + 1442695040888963407ULL;
         return 1 + static_cast<int>((delaySeed >> 33) % static_cast<std::uint64_t>(replyDelayMax));
+    }
+
+    bool forwarderThere() const { return forwarderAfter >= 0 && serviceLooks >= forwarderAfter; }
+    bool bridgeThere() const { return bridgeAfter >= 0 && serviceLooks >= bridgeAfter; }
+
+    void matching()
+    {
+        constexpr std::uint32_t bit = 1u << 13;
+        if (0 == configVersion) return;
+        if (forwarderThere() && bridgeThere())
+        {
+            if (0 != (gateReasons & bit))
+            {
+                gateReasons &= ~bit;
+                gate = 0 == gateReasons ? 0 : 1;
+            }
+        }
+        else if (serviceLooks >= graceLooks)
+        {
+            gateReasons |= bit;
+            gate = 1;
+        }
+    }
+
+    Services look()
+    {
+        serviceLooks++;
+        matching();
+        return { forwarderThere(), bridgeThere(), "" };
     }
 
     void bindIfBridged()
@@ -246,7 +286,7 @@ public:
     }
 
     void pause(std::int64_t) override {}
-    void close() override {}
+    void close() override { m_c.linksClosed++; }
 
     std::deque<Bytes> &inbox() { return m_inbox; }
 
@@ -281,6 +321,7 @@ private:
             return;
         }
         m_c.coreCommands.push_back(t);
+        m_c.matching();
         money::MessageHeader h(buf, frame.size());
         const auto off = money::MessageHeader::encodedLength();
         auto in = [&](auto &m) { m.wrapForDecode(buf, off, h.blockLength(), h.version(), frame.size()); };
@@ -312,7 +353,7 @@ private:
                 }
                 std::uint8_t result = 4; // STALE
                 const bool virgin = 0 == m_c.configVersion;
-                const bool supported = 4 == m.behaviorVersion() || (m_c.supportsCatalog && 5 == m.behaviorVersion());
+                const bool supported = CORE_BEHAVIOR == m.behaviorVersion();
                 if (virgin && (!supported || m.genesisId() < 1))
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, 0)); // REJECTED INVALID
@@ -326,6 +367,10 @@ private:
                 if (virgin || (m.configVersion() > m_c.configVersion && m.behaviorVersion() == m_c.behaviorVersion))
                 {
                     result = virgin ? 3 : 0; // ADOPTED : ACCEPTED
+                    if (virgin && m_c.afterConfig)
+                    {
+                        m_c.afterConfig(m_c);
+                    }
                     m_c.configVersion = m.configVersion();
                     m_c.behaviorVersion = m.behaviorVersion();
                     m_c.genesisId = m.genesisId();
@@ -364,6 +409,11 @@ private:
                 money::OrderEntryGate m;
                 in(m);
                 m_c.openTries++;
+                if (const auto once = std::exchange(m_c.onOpen, nullptr))
+                {
+                    once(m_c);
+                    m_c.matching();
+                }
                 if (m_c.openTries > m_c.bindAfterOpenTries)
                 {
                     m_c.bindIfBridged();
@@ -371,6 +421,16 @@ private:
                 if (0 == m_c.feedMeEpoch || 0 == m_c.configVersion)
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 41, 0)); // REJECTED ME_LANE_INACTIVE
+                    return;
+                }
+                if (0 != (m_c.gateReasons & (1u << 13)))
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, 50, 0)); // REJECTED NO_MATCHING
+                    return;
+                }
+                if (0 != m_c.refuseOpen)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, m_c.refuseOpen, 0));
                     return;
                 }
                 if (m_c.beforeGate)
@@ -482,8 +542,8 @@ private:
                     .journalEnabled(m_c.journal ? money::BoolFlag::TRUE : money::BoolFlag::FALSE)
                     .meEpoch(m_c.feedMeEpoch)
                     .lastAppliedJournalSeq(m_c.journalSeq)
-                    .feedHalted(money::BoolFlag::FALSE)
-                    .haltReason(money::FeedHaltReason::NONE);
+                    .feedHalted(0 == m_c.haltReason ? money::BoolFlag::FALSE : money::BoolFlag::TRUE)
+                    .haltReason(money::FeedHaltReason::get(m_c.haltReason));
                 b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
                 m_inbox.push_back(b);
                 return;
@@ -526,7 +586,9 @@ private:
                         .riskConfigVersion(risk.version)
                         .gateState(money::GateState::get(m_c.gate));
                     markets.gateReasons().rawValue(0);
-                    markets.circuitBreaker(money::BoolFlag::FALSE);
+                    const std::uint8_t by = m_c.haltedBy.count(id) ? m_c.haltedBy.at(id) : std::uint8_t{ 0 };
+                    markets.circuitBreaker(0 == by ? money::BoolFlag::FALSE : money::BoolFlag::TRUE);
+                    markets.haltedBy(static_cast<money::HaltedBy::Value>(by));
                 }
                 auto &assets = r.assetsCount(static_cast<std::uint16_t>(m_c.assets.size()));
                 for (const auto &asset : m_c.assets)

@@ -47,7 +47,7 @@ ReportFault validateReport(const FeedPositionReport &r) noexcept
     {
         return ReportFault::EPOCH_CURSOR_PAIR;
     }
-    if (r.haltReasonRaw > 5)
+    if (r.haltReasonRaw > static_cast<std::uint8_t>(HaltReason::CORE_BEHIND))
     {
         return ReportFault::HALT_REASON_RANGE;
     }

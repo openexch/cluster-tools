@@ -615,6 +615,31 @@ TEST_CASE("close: polite SessionCloseRequest, CLOSED/CLIENT_CLOSE, and connect()
     CHECK(client.sessionEpoch() == 2);
 }
 
+TEST_CASE("tryClose: a refused request keeps the session, an awaited leader gets it first")
+{
+    FakeTransport fake;
+    Client client(fake, settings());
+    connectOk(fake, client);
+    auto &publication = fake.publications[static_cast<std::size_t>(fake.publicationTo("10.0.0.1:9302"))];
+    publication.scriptedResults = { OFFER_BACK_PRESSURED, OFFER_ADMIN_ACTION };
+    CHECK_FALSE(client.tryClose());
+    CHECK_FALSE(client.tryClose());
+    CHECK(client.state() == ClientState::CONNECTED);
+    CHECK(client.tryClose());
+    CHECK(templateOf(publication.offered.back()) == cc::SessionCloseRequest::sbeTemplateId());
+    CHECK(client.state() == ClientState::CLOSED);
+    CHECK(client.closeReason() == CloseReason::CLIENT_CLOSE);
+    CHECK(client.tryClose()); // idempotent
+
+    FakeTransport gone;
+    Client waiting(gone, settings());
+    connectOk(gone, waiting);
+    gone.publications[static_cast<std::size_t>(gone.publicationTo("10.0.0.1:9302"))].connected = false;
+    CHECK_FALSE(waiting.tryClose()); // the leader is gone: the session waits for the next one
+    CHECK(waiting.state() == ClientState::AWAIT_NEW_LEADER);
+    CHECK_FALSE(waiting.tryClose());
+}
+
 TEST_CASE("a handler that closes the client inside poll is deferred safely")
 {
     FakeTransport fake;

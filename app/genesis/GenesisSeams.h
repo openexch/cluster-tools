@@ -17,6 +17,7 @@ enum class Rule : unsigned
     PREFIX_CHECK,    // a phase verb runs on any state (no exact-prefix rule)
     LIMITS_STEP,     // configure_risk does not send CoreLimitsSet (and does not judge the limits record)
     BUILD_CHECK,     // a phase verb runs whatever builds the members report
+    SERVICES_CHECK,  // no verb asks whether a forwarder and a bridge are registered with the core
     COUNT
 };
 

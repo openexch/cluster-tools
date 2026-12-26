@@ -1,5 +1,7 @@
 #include "genesis/GenesisState.h"
 
+#include "cluster_tools/domain/CoreNames.h"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -81,25 +83,14 @@ std::string gateText(const CoreObserved &c)
 {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%x", c.gateReasons);
-    return std::string(GATE_OPEN == c.gateState ? "OPEN" : "SUSPENDED") + " (reasons 0x" + buf + ")";
+    return domain::core_names::gateState(c.gateState) + " (reasons 0x" + buf + ")";
 }
 
-std::string gateReasonNames(std::uint32_t reasons)
+std::string gateNamed(const CoreObserved &c)
 {
-    // core-domain GateReason (bit = code)
-    static const char *const NAMES[] = { "ADMIN", "RETENTION_BUDGET", "BRIDGE_HALT", "RECOVERY", "ME_CAPACITY",
-        "GENESIS", "APPLY_FAULT", "ME_LEG_LIVE", "ME_BEHAVIOR" };
-    std::string out;
-    for (std::uint32_t bit = 0; bit < 32; ++bit)
-    {
-        if (0 == (reasons & (1u << bit)))
-        {
-            continue;
-        }
-        out += out.empty() ? "" : ", ";
-        out += bit < sizeof(NAMES) / sizeof(NAMES[0]) ? std::string(NAMES[bit]) : "bit " + std::to_string(bit);
-    }
-    return out.empty() ? std::string("none") : out;
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%x", c.gateReasons);
+    return domain::core_names::gateState(c.gateState) + " (reasons 0x" + buf + ": " + domain::core_names::gateReasons(c.gateReasons) + ")";
 }
 
 std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation)
@@ -119,10 +110,6 @@ std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &ac
 
 std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
 {
-    if (!plan.catalog)
-    {
-        return {};
-    }
     if (core.maxWireVersion != CORE_MAX_WIRE_VERSION)
     {
         return "the recorded CoreConfig wire ceiling differs from the plan";
@@ -140,21 +127,38 @@ std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
 
 bool heldGate(const CoreObserved &c)
 {
-    return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == c.gateReasons;
+    return GATE_SUSPENDED == c.gateState && GATE_REASON_GENESIS_BIT == (c.gateReasons & ~GATE_REASON_NO_MATCHING_BIT);
+}
+
+bool noMatching(const CoreObserved &c)
+{
+    return 0 != (c.gateReasons & GATE_REASON_NO_MATCHING_BIT);
+}
+
+bool openedGate(const CoreObserved &c)
+{
+    return GATE_OPEN == c.gateState || (GATE_SUSPENDED == c.gateState && GATE_REASON_NO_MATCHING_BIT == c.gateReasons);
+}
+
+std::string missingServices(const Services &s)
+{
+    if (s.both()) return {};
+    if (!s.problem.empty() || (!s.forwarder && !s.bridge)) return "FORWARDER and BRIDGE";
+    return s.forwarder ? "BRIDGE" : "FORWARDER";
 }
 
 std::string gateRule(const GenesisPlan &plan, const CoreObserved &c)
 {
-    if (GATE_OPEN == c.gateState)
+    if (openedGate(c))
     {
         return {};
     }
     if (GateMode::HELD_FOR_GO_LIVE == plan.gate)
     {
         return heldGate(c) ? std::string() :
-            "the global gate is " + gateText(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN";
+            "the global gate is " + gateNamed(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20) or OPEN";
     }
-    return "the global gate is " + gateText(c);
+    return "the global gate is " + gateNamed(c);
 }
 
 std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> expectedBalances(const GenesisPlan &plan)
@@ -199,7 +203,7 @@ std::vector<std::string> emptinessFacts(const Observed &o)
     if (c.journalEnabled) facts.push_back("the money journal is armed");
     if (0 != c.configVersion) facts.push_back("the core records config version " + str(c.configVersion));
     if (0 != c.genesisId) facts.push_back("the core records genesisId " + str(c.genesisId));
-    if (!genesisGate(c)) facts.push_back("the global gate is " + gateText(c) + ", not SUSPENDED/GENESIS");
+    if (!genesisGate(c)) facts.push_back("the global gate is " + gateNamed(c) + ", not SUSPENDED/GENESIS");
     if (0 != c.limitsVersion) facts.push_back("the core records limits version " + str(c.limitsVersion));
     for (const MarketReport &m : c.markets)
     {
@@ -214,7 +218,7 @@ std::vector<std::string> emptinessFacts(const Observed &o)
     if (0 != c.lastAppliedTradeId) facts.push_back("last applied trade " + str(c.lastAppliedTradeId));
     if (0 != c.feedMeEpoch) facts.push_back("the core feed is bound to ME epoch " + str(c.feedMeEpoch));
     if (0 != c.lastAppliedJournalSeq) facts.push_back("the core applied ME journal record " + str(c.lastAppliedJournalSeq));
-    if (c.feedHalted) facts.push_back("the core feed is halted (reason " + str(c.haltReason) + ")");
+    if (c.feedHalted) facts.push_back("the core feed is halted (reason " + str(c.haltReason) + " " + domain::core_names::feedHaltReason(c.haltReason) + ")");
     return facts;
 }
 
@@ -225,7 +229,7 @@ std::string foreignFact(const GenesisPlan &plan, const Observed &o)
     const CoreObserved &c = o.core;
     if (0 != c.lastAppliedTradeId) return "the core applied trade " + str(c.lastAppliedTradeId) + " during a genesis";
     if (0 != c.orders) return "the core holds " + str(static_cast<std::int64_t>(c.orders)) + " order(s) during a genesis";
-    if (c.feedHalted) return "the core feed is halted (reason " + str(c.haltReason) + ")";
+    if (c.feedHalted) return "the core feed is halted (reason " + str(c.haltReason) + " " + domain::core_names::feedHaltReason(c.haltReason) + ")";
     if (0 != c.feedMeEpoch && plan.genesisId != c.feedMeEpoch)
         return "the core feed is bound to ME epoch " + str(c.feedMeEpoch) + ", the plan names " + str(plan.genesisId);
     if (c.lastAppliedJournalSeq > 1)
@@ -278,13 +282,13 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
         l.detail = "the core records genesisId " + str(c.genesisId) + ", the plan names " + str(plan.genesisId);
         return l;
     }
-    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != plan.coreBehavior())
+    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != CORE_BEHAVIOR)
     {
         // a genesis records exactly one CoreConfig; anything else is a later config or another tool's
         l.status = PhaseStatus::FOREIGN;
         l.detail = "the core records CoreConfig " + str(c.configVersion) + " at behaviour " + str(c.behaviorVersion) +
             ", the genesis record is CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
-            str(plan.coreBehavior());
+            str(CORE_BEHAVIOR);
         return l;
     }
     if (const std::string why = catalogMismatch(plan, c); !why.empty())
@@ -292,8 +296,8 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
         return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, why };
     }
     // A held catalog may open only after its activation was recorded.
-    const bool awaitingActivation = plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
-    if (activated || (!awaitingActivation && GATE_OPEN == c.gateState))
+    const bool awaitingActivation = GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
+    if (activated || (!awaitingActivation && openedGate(c)))
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
@@ -308,7 +312,7 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
             return l;
         }
         l.status = PhaseStatus::FOREIGN;
-        l.detail = "the global gate is " + gateText(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20)";
+        l.detail = "the global gate is " + gateNamed(c) + ", a held genesis expects SUSPENDED/GENESIS (0x20)";
         return l;
     }
     l.status = PhaseStatus::PARTIAL;
@@ -320,7 +324,7 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
 {
     const CoreObserved &c = o.core;
     // A held catalog must still have exactly the planned risk rows and limits when it goes live.
-    const bool allowNewer = activated && (!plan.catalog || GATE_OPEN == c.gateState);
+    const bool allowNewer = activated && openedGate(c);
     PhaseLine l{ Phase::CONFIGURE_RISK, PhaseStatus::NOT_STARTED, "" };
     std::size_t touched = 0;
     std::size_t matching = 0;
@@ -360,7 +364,7 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
     }
     if (matching == plan.risk.size() && limitsEqual)
     {
-        if (plan.catalog && !allowNewer && c.riskDigest != catalogRiskDigest(plan))
+        if (!allowNewer && c.riskDigest != catalogRiskDigest(plan))
         {
             l.status = PhaseStatus::FOREIGN;
             l.detail = "the full replicated risk table differs from the plan (riskSha256)";
@@ -388,7 +392,7 @@ PhaseLine fundLine(const GenesisPlan &plan, const Observed &o, bool activated)
     {
         // A catalog can deliberately start unfunded. No deposit marks this phase, so the replicated
         // risk and limits records must be complete before an empty balance snapshot can count.
-        if (plan.catalog && want.empty() && PhaseStatus::DONE == riskLine(plan, o, false).status)
+        if (want.empty() && PhaseStatus::DONE == riskLine(plan, o, false).status)
         {
             return { Phase::FUND, PhaseStatus::DONE, "no deposits planned, no balances or holds" };
         }
@@ -468,18 +472,15 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
     const CoreObserved &c = o.core;
     if (!c.journalEnabled) return "the money journal is not armed";
     if (const std::string why = catalogMismatch(plan, c); !why.empty()) return why;
-    if (plan.catalog && GateMode::HELD_FOR_GO_LIVE == plan.gate && !o.activation.present && !heldGate(c))
+    if (GateMode::HELD_FOR_GO_LIVE == plan.gate && !o.activation.present && !heldGate(c))
     {
         return "the catalog gate must stay SUSPENDED/GENESIS (0x20) until activation";
     }
     if (const std::string gate = gateRule(plan, c); !gate.empty()) return gate;
     if (0 != c.holds) return str(static_cast<std::int64_t>(c.holds)) + " hold(s)";
     if (0 != c.orders) return str(static_cast<std::int64_t>(c.orders)) + " order(s)";
-    if (plan.catalog)
-    {
-        const PhaseLine risk = riskLine(plan, o, false);
-        if (PhaseStatus::DONE != risk.status) return "the risk rows or limits differ from the plan: " + risk.detail;
-    }
+    const PhaseLine risk = riskLine(plan, o, false);
+    if (PhaseStatus::DONE != risk.status) return "the risk rows or limits differ from the plan: " + risk.detail;
     const PhaseLine fund = fundLine(plan, o, false);
     if (PhaseStatus::DONE != fund.status) return "the balances are not the funding table: " + fund.detail;
     return {};
@@ -489,7 +490,7 @@ Assessment assess(const GenesisPlan &plan, const Observed &o)
 {
     Assessment a;
     const CoreObserved &c = o.core;
-    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == plan.coreBehavior() &&
+    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == CORE_BEHAVIOR &&
         c.genesisId == plan.genesisId && o.activation.present && o.activation.genesisId == plan.genesisId &&
         o.meEpoch == plan.genesisId;
 

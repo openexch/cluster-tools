@@ -4,12 +4,10 @@
 // and never share one classpath, so the driver is split into this core driver and
 // ItMeDriver.java.
 //
-//   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity> <users>
-//       ADMIN CoreConfig 1 at behaviour 4 (the genesis ADOPT, genesisId); BRIDGE RegisterSession + the ME's FRESH record as
-//       MeEngineConfig 68 (journalSeq 1, meEpoch = genesisId: the only feed record the T1 run needs, see below);
-//       ADMIN OPEN GLOBAL (retried until the bind is in the log); TOOL deposits (USD) for users 1..N.
-//       With a 6th argument "via-bridge" the BRIDGE session and its 68 are skipped: the ME's own FRESH record
-//       reaches the core through ct-bridge (the await-bound genesis), and OPEN is retried for up to 60 s.
+//   genesis <aeronDir> <ingress> <genesisId> <users>
+//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); ADMIN OPEN GLOBAL, retried for up to 60 s until
+//       ct-bridge has fed the ME's FRESH record; TOOL deposits (USD) for users 1..N. A forwarder and the bridge must be
+//       running: the core refuses the OPEN with NO_MATCHING while one of them is not registered.
 //   load <aeronDir> <ingress> <seconds> <perSecond> <users> <orderTag>
 //       GATEWAY RegisterSession, then non-crossing LIMIT GTC BUY CreateOrders (they all rest at the ME) at the rate;
 //       prints "LOAD sent=N rejects=R".
@@ -32,18 +30,23 @@
 //       does not name). Prints "EVENTS armed" once registered, "EVENTS count=N" at the end.
 //   place <aeronDir> <ingress> <user> <tag>
 //       one resting LIMIT GTC BUY of <user> (GATEWAY session; <tag> makes its ids unique); prints "ORDER <orderId>".
+//   shell <aeronDir> <ingress> <genesisId>
+//       one GATEWAY session (acks, orders) that stays open and reads commands from stdin, one per line, prices and
+//       quantities in 8 decimals fixed point:
+//         order <tag> <user> <BUY|SELL> <type> <timeInForce> <price> <quantity> <stopPrice>
+//             prints "ANSWER <tag> ACK <orderId> <ms>" or "ANSWER <tag> REJECT <reason> <ms>"
+//         tick <tag> <bookVersion> <bestBid> <bestAsk>
+//             one MarketTick of market 1 from a FORWARDER session of its own (T1_TAP_KEY), closed at once; "ANSWER <tag> SENT <ms>",
+//             the time just before that session closes
+//       every BROADCAST OrderEvent: "EVENT <orderId> <userId> <eventKind> <status> <reason> <meReason> <filledQty>
+//       <remainingQty> <holdRemaining> <lastPrice> <lastQty> <ms>". Prints "SHELL armed" first; ends at the end of stdin.
 //   names
 //       No cluster: the events naming on the raw values 200 (unnamed by EventKind, OrderStatus and
 //       CoreRejectReason: get() throws) and 255 (the uint8 null value: NULL_VAL), plus one named value. Prints one
 //       "NAMES <enum> <raw> -> <name>" line each, then "NAMES PASS" (exit 0) or "NAMES FAIL: unnamed raw not printed as
 //       UNKNOWN_<raw>" (exit 1).
 //
-// What this T1 run does NOT have: a bridge. Nothing feeds the ME journal to the core (MeJournalTrade, MeJournalTerminal,
-// MeCommandOutcome), so no ME outcome ever reaches the core: every minted CREATE stays pending, and the scenarios that
-// need outcomes (T1-A, T1-F, T1-G and the O-F4 "nothing pending" row) cannot close here. The 68 above is the genesis record a bridge would feed;
-// it is required because the core keeps GLOBAL closed until the ME epoch is bound (X13, ME_LANE_INACTIVE).
-//
-// Credentials come from the environment: T1_ADMIN_KEY, T1_BRIDGE_KEY, T1_TOOL_KEY, T1_GATEWAY_KEY, T1_TAP_KEY
+// Credentials come from the environment: T1_ADMIN_KEY, T1_TOOL_KEY, T1_GATEWAY_KEY, T1_TAP_KEY
 // (keyId:CLASS:secretHex). Exit 0 = done, 1 = the step failed (a message says why).
 
 import com.openexchange.core.domain.Asset;
@@ -51,7 +54,6 @@ import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.ConfigDecision;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
@@ -59,9 +61,9 @@ import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.EventKind;
 import com.openexchange.core.infrastructure.generated.GateReason;
 import com.openexchange.core.infrastructure.generated.GateState;
+import com.openexchange.core.infrastructure.generated.MarketTickEncoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
-import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
@@ -84,12 +86,16 @@ import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -166,7 +172,7 @@ public final class ItCoreDriver {
 
         /**
          * Waits for an AdminAck naming refTemplateId and correlationId; returns its result code and its reason (
-         * C6: a refused OPEN names why, e.g. 40 FEED_HALTED, 41 ME_LANE_INACTIVE, 45 HALT_HOLDER_PENDING).
+         * C6: a refused OPEN names why, e.g. FEED_HALTED, ME_LANE_INACTIVE, HALT_HOLDER_PENDING).
          */
         Ack awaitAck(final int refTemplateId, final long correlationId) {
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
@@ -208,19 +214,20 @@ public final class ItCoreDriver {
         }
     }
 
-    private static void genesis(final String aeronDir, final String ingress, final long genesisId, final int ledgerCapacity,
-                                final int users, final boolean viaBridge) throws Exception {
+    private static void genesis(final String aeronDir, final String ingress, final long genesisId,
+                                final int users) throws Exception {
         try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
-            { // the genesis record: behaviour 4 ADOPTed directly on the virgin ledger
+            { // the genesis record: behaviour 5 ADOPTed directly on the virgin ledger
                 final long v = 1;
                 final long corr = 0x7000 + v;
                 final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                        .correlationId(corr).configVersion(v).behaviorVersion(4).genesisId(genesisId)
-                        .maxWireVersion(12); // money v12: the wire ceiling of this build
+                        .correlationId(corr).configVersion(v).behaviorVersion(5).genesisId(genesisId)
+                        .maxWireVersion(14); // money v14: the wire ceiling of this build
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                            .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                            .quoteAssetId(d.quoteAsset().id()).tickSize(1_000_000L).minPrice(1_000_000L)
+                            .maxPrice(10_000_000_000L).lotSize(1); // the price bands ItMeDriver gives the ME
                 }
                 final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
                 for (final Asset d : Asset.values()) {
@@ -233,51 +240,25 @@ public final class ItCoreDriver {
                     throw new IllegalStateException("CoreConfig " + v + " refused");
                 }
             }
-            if (viaBridge) {
-                boolean opened = false;
-                Ack last = null;
-                for (long corr = 0xAE00; !opened && corr < 0xAE00 + 600; corr++) {
-                    final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                            .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
-                    admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
-                    last = admin.awaitAck(73, corr);
-                    opened = last.result() == 0 || last.result() == 1;
-                    if (!opened) {
-                        Thread.sleep(100);
-                    }
-                }
+            boolean opened = false;
+            Ack last = null;
+            for (long corr = 0xAE00; !opened && corr < 0xAE00 + 600; corr++) {
+                final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                        .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
+                admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
+                last = admin.awaitAck(73, corr);
+                opened = last.result() == 0 || last.result() == 1;
                 if (!opened) {
-                    // C6: the last refusal's reason by name; the early tries are 41 ME_LANE_INACTIVE
-                    // (unbound), a latched core answers 40 FEED_HALTED (the refusal)
-                    throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
-                            + adminReasonName(last.reason()));
+                    Thread.sleep(100);
                 }
-                System.out.println("GLOBAL OPEN (bound through the bridge)");
-            } else try (Session bridge = new Session(aeronDir, ingress, "T1_BRIDGE_KEY")) {
-                bridge.register(0x8001, SessionClass.BRIDGE, false, 0);
-                final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(bridge.out, 0, bridge.header)
-                        .egressSeq(1).journalSeq(1).meEpoch(genesisId).configVersion(1).behaviorVersion(2)
-                        .ledgerCapacity(ledgerCapacity).maxWireVersion(13).decision(ConfigDecision.FRESH);
-                bridge.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
-                boolean opened = false;
-                Ack last = null;
-                for (long corr = 0xAD00; !opened && corr < 0xAD00 + 100; corr++) {
-                    final OrderEntryGateEncoder g = new OrderEntryGateEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
-                            .correlationId(corr).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
-                    admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + g.encodedLength());
-                    last = admin.awaitAck(73, corr);
-                    opened = last.result() == 0 || last.result() == 1;
-                    if (!opened) {
-                        Thread.sleep(100);
-                        bridge.poll();
-                    }
-                }
-                if (!opened) {
-                    throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
-                            + adminReasonName(last.reason()));
-                }
-                System.out.println("GLOBAL OPEN");
             }
+            if (!opened) {
+                // C6: the last refusal's reason by name; the early tries are 41 ME_LANE_INACTIVE
+                // (unbound), a latched core answers 40 FEED_HALTED (the refusal)
+                throw new IllegalStateException("ADMIN OPEN GLOBAL never accepted: last reason " + last.reason() + " "
+                        + adminReasonName(last.reason()));
+            }
+            System.out.println("GLOBAL OPEN (bound through the bridge)");
         }
         try (Session tool = new Session(aeronDir, ingress, "T1_TOOL_KEY")) {
             for (int u = 1; u <= users; u++) {
@@ -322,6 +303,7 @@ public final class ItCoreDriver {
                 Thread.sleep(2);
             }
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
+            int accepted = 0;
             int rejects = 0;
             final OrderRejectDecoder r = new OrderRejectDecoder();
             for (final byte[] f : gw.frames) {
@@ -333,9 +315,11 @@ public final class ItCoreDriver {
                         System.out.println("REJECT ref=" + r.refTemplateId() + " reason=" + r.reasonRaw() + " detail=" + r.detail());
                     }
                     rejects++;
+                } else if (h.templateId() == OrderAckDecoder.TEMPLATE_ID) {
+                    accepted++;
                 }
             }
-            System.out.println("LOAD sent=" + total + " rejects=" + rejects);
+            System.out.println("LOAD sent=" + total + " rejects=" + rejects + " accepted=" + accepted);
         }
     }
 
@@ -520,8 +504,7 @@ public final class ItCoreDriver {
     }
 
     /**
-     * An AdminAck reason by name. The domain vocabulary first (it carries the AdminAck-only codes,
-     * 44 DUPLICATE_IDENTITY and, from the core jar on, 45 HALT_HOLDER_PENDING), then the money-schema enum,
+     * An AdminAck reason by name. The domain vocabulary first (the core's own names), then the money-schema enum,
      * else UNKNOWN_<raw>.
      */
     static String adminReasonName(final int raw) {
@@ -607,12 +590,111 @@ public final class ItCoreDriver {
         }
     }
 
+    private static void shell(final String aeronDir, final String ingress, final long genesisId) throws Exception {
+        try (Session gw = new Session(aeronDir, ingress, "T1_GATEWAY_KEY")) {
+            gw.register(0x8600, SessionClass.GATEWAY, false, 0);
+            gw.frames.clear();
+            say("SHELL armed");
+            final BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+            final Map<Long, String> tags = new HashMap<>();
+            final long base = System.currentTimeMillis() << 16;
+            long corr = base;
+            while (true) {
+                gw.poll();
+                shellFrames(gw, tags);
+                if (!in.ready()) {
+                    // the end of stdin is not "ready": the runner ends the shell with a line of its own
+                    Thread.sleep(1);
+                    continue;
+                }
+                final String line = in.readLine();
+                if (line == null || line.equals("quit")) {
+                    return;
+                }
+                final String[] a = line.trim().split(" +");
+                switch (a[0]) {
+                    case "order": {
+                        final long k = ++corr;
+                        tags.put(k, a[1]);
+                        final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(gw.out, 0, gw.header)
+                                .correlationId(k).userId(Long.parseLong(a[2])).clientOrderIdHigh(base).clientOrderIdLow(k)
+                                .requestIdHigh(base).requestIdLow(k).marketId(1).side(Side.valueOf(a[3]))
+                                .orderType(OrderType.valueOf(a[4])).timeInForce(TimeInForce.valueOf(a[5]))
+                                .price(Long.parseLong(a[6])).quantity(Long.parseLong(a[7])).budget(0)
+                                .stopPrice(Long.parseLong(a[8])).trailingDelta(0).displayQty(0).expiresAtUs(0);
+                        gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                        break;
+                    }
+                    case "tick": {
+                        final long sentMs;
+                        try (Session f = new Session(aeronDir, ingress, "T1_TAP_KEY")) {
+                            f.register(0x8700, SessionClass.FORWARDER, true, genesisId);
+                            final MarketTickEncoder e = new MarketTickEncoder().wrapAndApplyHeader(f.out, 0, f.header)
+                                    .marketId(1).bookVersion(Long.parseLong(a[2])).bestBid(Long.parseLong(a[3]))
+                                    .bestAsk(Long.parseLong(a[4])).lastTradePrice(0).lastTradeId(0).meEpoch(genesisId);
+                            f.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                            sentMs = System.currentTimeMillis();
+                        }
+                        say("ANSWER " + a[1] + " SENT " + sentMs);
+                        break;
+                    }
+                    default:
+                        throw new IllegalArgumentException("shell: " + line);
+                }
+            }
+        }
+    }
+
+    private static void shellFrames(final Session gw, final Map<Long, String> tags) {
+        final long ms = System.currentTimeMillis();
+        final MessageHeaderDecoder h = new MessageHeaderDecoder();
+        for (final byte[] f : gw.frames) {
+            final UnsafeBuffer b = new UnsafeBuffer(f);
+            h.wrap(b, 0);
+            switch (h.templateId()) {
+                case OrderAckDecoder.TEMPLATE_ID: {
+                    final OrderAckDecoder d = new OrderAckDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("ANSWER " + tags.get(d.correlationId()) + " ACK " + d.orderId() + " " + ms);
+                    break;
+                }
+                case OrderRejectDecoder.TEMPLATE_ID: {
+                    final OrderRejectDecoder d = new OrderRejectDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("ANSWER " + tags.get(d.correlationId()) + " REJECT " + adminReasonName(d.reasonRaw()) + " " + ms);
+                    break;
+                }
+                case OrderEventDecoder.TEMPLATE_ID: {
+                    final OrderEventDecoder d = new OrderEventDecoder().wrapAndApplyHeader(b, 0, h);
+                    say("EVENT " + d.orderId() + " " + d.userId() + " " + nameOf(() -> EventKind.get(d.eventKindRaw()), d.eventKindRaw())
+                            + " " + nameOf(() -> OrderStatus.get(d.statusRaw()), d.statusRaw()) + " " + adminReasonName(d.reasonRaw())
+                            + " " + d.meReason() + " " + d.filledQty() + " " + d.remainingQty() + " " + d.holdRemaining()
+                            + " " + d.lastPrice() + " " + d.lastQty() + " " + ms);
+                    break;
+                }
+                case OrderEventBatchDecoder.TEMPLATE_ID:
+                    for (final OrderEventBatchDecoder.EventsDecoder d : new OrderEventBatchDecoder().wrapAndApplyHeader(b, 0, h).events()) {
+                        say("EVENT " + d.orderId() + " " + d.userId() + " " + nameOf(() -> EventKind.get(d.eventKindRaw()), d.eventKindRaw())
+                                + " " + nameOf(() -> OrderStatus.get(d.statusRaw()), d.statusRaw()) + " " + adminReasonName(d.reasonRaw())
+                                + " " + d.meReason() + " " + d.filledQty() + " " + d.remainingQty() + " " + d.holdRemaining()
+                                + " " + d.lastPrice() + " " + d.lastQty() + " " + ms);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        gw.frames.clear();
+    }
+
+    private static void say(final String line) {
+        System.out.println(line);
+        System.out.flush();
+    }
+
     public static void main(final String[] args) throws Exception {
         try {
             switch (args[0]) {
                 case "genesis":
-                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
-                            args.length > 6 && "via-bridge".equals(args[6]));
+                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]));
                     break;
                 case "load":
                     load(args[1], args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
@@ -638,6 +720,9 @@ public final class ItCoreDriver {
                         throw new IllegalArgumentException("place <aeronDir> <ingress> <user> <tag>");
                     }
                     place(args[1], args[2], Long.parseLong(args[3]), Long.parseLong(args[4]));
+                    break;
+                case "shell":
+                    shell(args[1], args[2], Long.decode(args[3]));
                     break;
                 case "names":
                     names();
