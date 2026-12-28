@@ -223,21 +223,10 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/cmake.tgz" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-$(uname -m)/bin" >> "$GITHUB_PATH"
 
-      # The cache only saves downloads: fetch-deps.sh re-verifies every cached file against
-      # the lock and re-extracts Aeron from the verified tarball on every run. A lock change
-      # restores the previous lock's files (restore-keys), so only the pins that changed are
-      # downloaded; PRUNE_CACHE drops the files the lock no longer names before the save.
-      - name: Cache pinned downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: deps-cache
-          key: deps-publish-${{ matrix.arch }}-${{ hashFiles('dependencies.lock') }}
-          restore-keys: deps-publish-${{ matrix.arch }}-
-
+      # No cache here: a published build downloads its pinned inputs, and fetch-deps.sh checks each against the lock.
       - name: Fetch and verify the pinned dependencies
         id: deps
         env:
-          PRUNE_CACHE: 1
           # The harness jar is published as a GitHub release asset of openexch/core
           # (releases/download/feed-harness/core-feed-harness-<sha>.jar, the lock's feed_harness_url); its sha256 is pinned.
           CT_ARTIFACT_BASE_URL: https://github.com/openexch/core
