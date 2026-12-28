@@ -19,66 +19,14 @@
 //                                          setup timeout (1000 ms, a constant of the C driver) plus heartbeat and receiver
 //                                          duty-cycle slack
 //   CT_ELICIT_TEST_AERON_PARENT     /dev/shm  the parent of the driver's per-run directory
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include "doctest/doctest.h"
-
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "DriverRig.h"
 
 #include <atomic>
-#include <cerrno>
-#include <chrono>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <optional>
-#include <string>
-#include <thread>
 
-// the driver headers are Aeron's own: their unused parameters are not this test's warnings
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-extern "C"
-{
-#include "aeronc.h"
-#include "aeronmd.h"
-#include "aeron_alloc.h"
-#include "media/aeron_udp_channel_transport_bindings.h"
-#include "protocol/aeron_udp_protocol.h"
-#include "util/aeron_error.h"
-}
-#pragma GCC diagnostic pop
+using namespace ct_aeron_driver_test;
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-
-std::int64_t setting(const char *name, std::int64_t fallback)
-{
-    const char *raw = std::getenv(name);
-    if (raw == nullptr || *raw == '\0')
-    {
-        return fallback;
-    }
-    char *end = nullptr;
-    errno = 0;
-    const long long value = std::strtoll(raw, &end, 10);
-    if (errno != 0 || end == raw || *end != '\0' || value <= 0)
-    {
-        FAIL(name << "=" << raw << " is not a positive integer");
-    }
-    return value;
-}
-
-std::string textSetting(const char *name, const char *fallback)
-{
-    const char *raw = std::getenv(name);
-    return (raw == nullptr || *raw == '\0') ? std::string(fallback) : std::string(raw);
-}
 
 // ---- the seam: an outgoing UDP interceptor that fails the next N setup-eliciting SMs with EPERM
 
@@ -232,28 +180,6 @@ struct FakeSource
     }
 };
 
-int boundUdpSocket(std::uint16_t port, std::uint16_t *boundPort)
-{
-    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0)
-    {
-        return -1;
-    }
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(port);
-    socklen_t len = sizeof(addr);
-    if (::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0 ||
-        ::getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &len) < 0)
-    {
-        ::close(fd);
-        return -1;
-    }
-    *boundPort = ntohs(addr.sin_port);
-    return fd;
-}
-
 std::atomic<int> g_imagesAvailable{0};
 
 extern "C" void onAvailableImage(void *, aeron_subscription_t *, aeron_image_t *image)
@@ -281,38 +207,6 @@ extern "C" void onErrorRecord(int32_t, int64_t, int64_t, const char *error, size
         scan->injected = true;
     }
 }
-
-// The driver and the client in this process, torn down in reverse order whatever the test outcome.
-struct DriverAndClient
-{
-    aeron_driver_context_t *driverContext = nullptr;
-    aeron_driver_t *driver = nullptr;
-    aeron_context_t *clientContext = nullptr;
-    aeron_t *client = nullptr;
-    std::string dir;
-
-    ~DriverAndClient()
-    {
-        if (client != nullptr)
-        {
-            aeron_close(client);
-        }
-        if (clientContext != nullptr)
-        {
-            aeron_context_close(clientContext);
-        }
-        if (driver != nullptr)
-        {
-            aeron_driver_close(driver);
-        }
-        if (driverContext != nullptr)
-        {
-            aeron_driver_context_close(driverContext);
-        }
-        std::error_code ignored;
-        std::filesystem::remove_all(dir, ignored);
-    }
-};
 
 }  // namespace
 
@@ -342,24 +236,11 @@ TEST_CASE("ElicitSetupRetry.failedSendStillRegistersThePendingSetup")
     source.driver.sin_port = htons(driverPort);
 
     DriverAndClient run;
-    run.dir = parent + "/ct-aeron-elicit-" + std::to_string(::getpid());
-
-    REQUIRE_MESSAGE(aeron_driver_context_init(&run.driverContext) == 0, aeron_errmsg());
-    aeron_driver_context_set_dir(run.driverContext, run.dir.c_str());
-    aeron_driver_context_set_dir_delete_on_start(run.driverContext, true);
-    aeron_driver_context_set_dir_delete_on_shutdown(run.driverContext, true);
-    aeron_driver_context_set_threading_mode(run.driverContext, AERON_THREADING_MODE_SHARED);
-    aeron_driver_context_set_term_buffer_sparse_file(run.driverContext, true);
+    run.prepare(parent + "/ct-aeron-elicit-" + std::to_string(::getpid()));
     aeron_udp_channel_interceptor_bindings_t *bindings = failOnceBindings();
     REQUIRE_MESSAGE(bindings != nullptr, "interceptor bindings: " << aeron_errmsg());
     REQUIRE(aeron_driver_context_set_udp_channel_outgoing_interceptors(run.driverContext, bindings) == 0);
-    REQUIRE_MESSAGE(aeron_driver_init(&run.driver, run.driverContext) == 0, "driver init: " << aeron_errmsg());
-    REQUIRE_MESSAGE(aeron_driver_start(run.driver, false) == 0, "driver start: " << aeron_errmsg());
-
-    REQUIRE(aeron_context_init(&run.clientContext) == 0);
-    aeron_context_set_dir(run.clientContext, run.dir.c_str());
-    REQUIRE_MESSAGE(aeron_init(&run.client, run.clientContext) == 0, "client init: " << aeron_errmsg());
-    REQUIRE_MESSAGE(aeron_start(run.client) == 0, "client start: " << aeron_errmsg());
+    run.start();
 
     ::close(reserve);
     const std::string channel = "aeron:udp?endpoint=127.0.0.1:" + std::to_string(driverPort);

@@ -7,10 +7,8 @@
 
 #include "cluster_tools/adapters/sbe/EngineConfigCodec.h"
 
+#include "com_openexchange_core_infrastructure_generated/AddMarket.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
-#include "com_openexchange_core_infrastructure_generated/BalanceSnapshotEnd.h"
-#include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
-#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfig.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
 #include "com_openexchange_core_infrastructure_generated/CoreLimitsSet.h"
@@ -18,23 +16,25 @@
 #include "com_openexchange_core_infrastructure_generated/DepositAck.h"
 #include "com_openexchange_core_infrastructure_generated/DepositReject.h"
 #include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
-#include "com_openexchange_core_infrastructure_generated/HoldSnapshotBatch.h"
-#include "com_openexchange_core_infrastructure_generated/HoldSnapshotEnd.h"
-#include "com_openexchange_core_infrastructure_generated/HoldSnapshotEntry.h"
+#include "com_openexchange_core_infrastructure_generated/LedgerPage.h"
+#include "com_openexchange_core_infrastructure_generated/LedgerPageEnd.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEntryGate.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
 #include "com_openexchange_core_infrastructure_generated/QueryFeedPosition.h"
-#include "com_openexchange_core_infrastructure_generated/RequestBalanceSnapshot.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
-#include "com_openexchange_core_infrastructure_generated/RequestHoldSnapshot.h"
+#include "com_openexchange_core_infrastructure_generated/RequestLedgerPage.h"
 #include "com_openexchange_core_infrastructure_generated/RequestOrderSnapshot.h"
 #include "com_openexchange_core_infrastructure_generated/RiskConfigSet.h"
 #include "com_openexchange_core_infrastructure_generated/SetMoneyJournal.h"
+#include "com_match_infrastructure_generated/AddMarket.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
+#include "com_match_infrastructure_generated/JournalHead.h"
+#include "com_match_infrastructure_generated/PrepareMarket.h"
+#include "com_match_infrastructure_generated/RequestJournalHead.h"
 
 namespace cluster_tools { namespace app { namespace genesis { namespace wire {
 
@@ -45,6 +45,11 @@ static_assert(money::CoreConfig::sbeTemplateId() == T_CORE_CONFIG);
 static_assert(money::RiskConfigSet::sbeTemplateId() == T_RISK_CONFIG_SET);
 static_assert(money::OrderEntryGate::sbeTemplateId() == T_ORDER_ENTRY_GATE);
 static_assert(money::CoreLimitsSet::sbeTemplateId() == T_CORE_LIMITS_SET);
+static_assert(money::AddMarket::sbeTemplateId() == T_ADD_MARKET);
+static_assert(me::AddMarket::sbeTemplateId() == T_ME_ADD_MARKET);
+static_assert(me::PrepareMarket::sbeTemplateId() == T_ME_PREPARE_MARKET);
+static_assert(money::GateReason::ADMIN == 0 && GATE_REASON_ADMIN_BIT == 1u << 0);
+static_assert(money::GateReason::BOOK_PENDING == 12 && GATE_REASON_BOOK_PENDING_BIT == 1u << 12);
 static_assert(money::Deposit::sbeTemplateId() == T_DEPOSIT);
 static_assert(money::SetMoneyJournal::sbeTemplateId() == T_SET_MONEY_JOURNAL);
 static_assert(money::MessageHeader::sbeSchemaId() == 2);
@@ -96,6 +101,29 @@ std::string depositReasonName(std::uint8_t reason)
 
 namespace {
 
+constexpr const char *PAUSED_NOTE = " (the exchange is paused: nothing of this command was recorded)";
+constexpr const char *CLOSED_NOTE = " (the exchange is closed for good: it takes no command any more)";
+
+}
+
+bool coreIsPaused(std::uint8_t coreReason)
+{
+    return money::CoreRejectReason::EXCHANGE_HELD == coreReason || money::CoreRejectReason::EXCHANGE_SEALED == coreReason;
+}
+
+std::string pauseNote(std::uint8_t coreReason)
+{
+    return !coreIsPaused(coreReason) ? "" : money::CoreRejectReason::EXCHANGE_HELD == coreReason ? PAUSED_NOTE : CLOSED_NOTE;
+}
+
+std::string depositPauseNote(std::uint8_t reason)
+{
+    return money::RejectReason::EXCHANGE_HELD == reason ? PAUSED_NOTE :
+        money::RejectReason::EXCHANGE_SEALED == reason ? CLOSED_NOTE : "";
+}
+
+namespace {
+
 constexpr std::size_t HEADER = money::MessageHeader::encodedLength();
 
 template<typename Message>
@@ -105,8 +133,8 @@ Bytes finish(Bytes &buffer, Message &m)
     return buffer;
 }
 
-template<typename Message>
-Message wrapOut(Bytes &buffer, std::size_t capacity, domain::MoneyWire version)
+template<typename Message, typename Version>
+Message wrapOut(Bytes &buffer, std::size_t capacity, Version version)
 {
     buffer.assign(capacity, 0);
     Message m;
@@ -186,9 +214,12 @@ Bytes coreLimitsSet(std::int64_t correlationId, const Limits &l, domain::MoneyWi
     auto m = wrapOut<money::CoreLimitsSet>(b, 64, version);
     m.correlationId(correlationId)
         .configVersion(l.configVersion)
-        .requestTtlMs(l.requestTtlMs)
-        .requestPerUserCap(l.requestPerUserCap)
-        .orderEventRingCapacity(l.orderEventRingCapacity);
+        .orderRequestTtlMs(l.orderRequestTtlMs)
+        .moneyRequestTtlMs(l.moneyRequestTtlMs)
+        .orderEventRingCapacity(l.orderEventRingCapacity)
+        .maxRememberedRequests(l.maxRememberedRequests)
+        .maxUsers(l.maxUsers)
+        .maxOpenOrders(l.maxOpenOrders);
     return finish(b, m);
 }
 
@@ -205,11 +236,46 @@ Bytes deposit(std::int64_t correlationId, const Funding &d, domain::MoneyWire ve
     return finish(b, m);
 }
 
+Bytes addMarket(std::int64_t correlationId, const MarketListing &l, domain::MoneyWire version)
+{
+    Bytes b;
+    auto m = wrapOut<money::AddMarket>(b, 512, version);
+    m.correlationId(correlationId)
+        .genesisId(l.genesisId)
+        .expectedConfigVersion(l.expectedConfigVersion)
+        .marketId(l.market.marketId)
+        .putSymbol(std::string_view(l.market.symbol))
+        .baseAssetId(l.market.baseAssetId)
+        .quoteAssetId(l.market.quoteAssetId)
+        .tickSize(l.market.tickSize)
+        .minPrice(l.market.minPrice)
+        .maxPrice(l.market.maxPrice)
+        .lotSize(l.market.lotSize)
+        .minQuantity(l.risk.minQuantity)
+        .maxQuantity(l.risk.maxQuantity)
+        .minNotional(l.risk.minNotional)
+        .maxNotional(l.risk.maxNotional)
+        .priceCollarBps(l.risk.priceCollarBps)
+        .maxOrdersPerSec(l.risk.maxOrdersPerSec)
+        .maxOrdersPerMin(l.risk.maxOrdersPerMin)
+        .maxOpenOrders(l.risk.maxOpenOrders)
+        .maxPositionPerMarket(l.risk.maxPositionPerMarket)
+        .marketBuySlippageBps(l.risk.marketBuySlippageBps)
+        .examplePrice(l.examplePrice)
+        .exampleQuantity(l.exampleQuantity);
+    auto &assets = m.newAssetsCount(static_cast<std::uint16_t>(l.newAssets.size()));
+    for (const CoreAsset &row : l.newAssets)
+    {
+        assets.next().assetId(row.assetId).putCode(std::string_view(row.code)).scale(row.scale);
+    }
+    return finish(b, m);
+}
+
 Bytes queryFeedPosition(std::int64_t correlationId, domain::MoneyWire version)
 {
     Bytes b;
     auto m = wrapOut<money::QueryFeedPosition>(b, 32, version);
-    m.correlationId(correlationId);
+    m.correlationId(correlationId).differingDuplicatesSeen(-1); // -1: states nothing, only a bridge has a source
     return finish(b, m);
 }
 
@@ -221,19 +287,14 @@ Bytes requestCoreConfig(std::int64_t correlationId, domain::MoneyWire version)
     return finish(b, m);
 }
 
-Bytes requestBalanceSnapshot(std::int64_t correlationId, domain::MoneyWire version)
+Bytes requestLedgerPage(std::int64_t correlationId, const LedgerRead::Request &request, domain::MoneyWire version)
 {
     Bytes b;
-    auto m = wrapOut<money::RequestBalanceSnapshot>(b, 32, version);
-    m.correlationId(correlationId);
-    return finish(b, m);
-}
-
-Bytes requestHoldSnapshot(std::int64_t correlationId, domain::MoneyWire version)
-{
-    Bytes b;
-    auto m = wrapOut<money::RequestHoldSnapshot>(b, 32, version);
-    m.correlationId(correlationId);
+    auto m = wrapOut<money::RequestLedgerPage>(b, 64, version);
+    m.correlationId(correlationId)
+        .changedSince(request.changedSince)
+        .afterUserId(request.afterUserId)
+        .maxRows(request.maxRows);
     return finish(b, m);
 }
 
@@ -254,6 +315,46 @@ Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::stri
         return {};
     }
     return encoded.value();
+}
+
+namespace {
+
+template<typename Message>
+Bytes marketCommand(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,
+    domain::OrderWire version)
+{
+    Bytes b;
+    auto m = wrapOut<Message>(b, 128, version);
+    m.genesisId(genesisId)
+        .expectedConfigVersion(expectedConfigVersion)
+        .marketId(row.marketId)
+        .putSymbol(std::string_view(row.symbol))
+        .minPrice(row.minPrice)
+        .maxPrice(row.maxPrice)
+        .tickSize(row.tickSize);
+    return finish(b, m);
+}
+
+}
+
+Bytes meAddMarket(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,
+    domain::OrderWire version)
+{
+    return marketCommand<me::AddMarket>(genesisId, expectedConfigVersion, row, version);
+}
+
+Bytes mePrepareMarket(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,
+    domain::OrderWire version)
+{
+    return marketCommand<me::PrepareMarket>(genesisId, expectedConfigVersion, row, version);
+}
+
+Bytes meRequestJournalHead(std::int64_t checkTerm, std::int64_t checkTimeUs, domain::OrderWire version)
+{
+    Bytes b;
+    auto m = wrapOut<me::RequestJournalHead>(b, 32, version);
+    m.checkTerm(checkTerm).checkTimeUs(checkTimeUs);
+    return finish(b, m);
 }
 
 std::uint16_t templateIdOf(const std::uint8_t *data, std::size_t length) noexcept
@@ -296,6 +397,7 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
         {
             return f; // OTHER: another schema on this session
         }
+        f.version = h.version();
         if (h.version() != money::MessageHeader::sbeSchemaVersion())
         {
             f.kind = CoreFrame::Kind::MALFORMED;
@@ -362,10 +464,8 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                 CoreObserved &r = f.report;
                 r.configVersion = m.configVersion();
                 r.behaviorVersion = m.behaviorVersion();
-                r.limitsVersion = m.limitsVersion();
-                r.requestTtlMs = m.requestTtlMs();
-                r.requestPerUserCap = m.requestPerUserCap();
-                r.orderEventRingCapacity = m.orderEventRingCapacity();
+                r.limits = { m.limitsVersion(), m.orderRequestTtlMs(), m.moneyRequestTtlMs(), m.orderEventRingCapacity(),
+                    m.maxRememberedRequests(), m.maxUsers(), m.maxOpenOrders() };
                 r.gateState = m.gateStateRaw();
                 r.gateReasons = m.gateReasons().rawValue();
                 r.genesisId = m.genesisId();
@@ -384,6 +484,8 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                     row.minNotional = markets.minNotional();
                     row.maxNotional = markets.maxNotional();
                     row.haltedBy = markets.haltedByRaw();
+                    row.gateState = markets.gateStateRaw();
+                    row.gateReasons = markets.gateReasons().rawValue();
                     r.markets.push_back(row);
                 }
                 auto &assets = m.assets();
@@ -394,50 +496,38 @@ CoreFrame decodeCore(const std::uint8_t *data, std::size_t length)
                 }
                 break;
             }
-            case money::BalanceUpdate::sbeTemplateId():
+            case money::LedgerPage::sbeTemplateId():
             {
-                auto m = wrapIn<money::BalanceUpdate>(data, length, h);
-                f.kind = CoreFrame::Kind::BALANCE_ROWS;
-                f.balances.push_back({ m.userId(), m.assetId(), m.available(), m.locked() });
-                break;
-            }
-            case money::BalanceUpdateBatch::sbeTemplateId():
-            {
-                auto m = wrapIn<money::BalanceUpdateBatch>(data, length, h);
-                f.kind = CoreFrame::Kind::BALANCE_ROWS;
-                auto &u = m.updates();
-                while (u.hasNext())
+                auto m = wrapIn<money::LedgerPage>(data, length, h);
+                f.kind = CoreFrame::Kind::LEDGER_ROWS;
+                f.correlationId = m.correlationId();
+                auto &users = m.users();
+                while (users.hasNext())
                 {
-                    u.next();
-                    f.balances.push_back({ u.userId(), u.assetId(), u.available(), u.locked() });
+                    users.next();
+                    f.ledger.users.push_back({ users.userId(), users.balances(), users.holds() });
+                }
+                auto &balances = m.balances();
+                while (balances.hasNext())
+                {
+                    balances.next();
+                    f.ledger.balances.push_back(
+                        { balances.userId(), balances.assetId(), balances.available(), balances.locked() });
+                }
+                auto &holds = m.holds();
+                while (holds.hasNext())
+                {
+                    holds.next();
+                    f.ledger.holds.push_back({ holds.orderId(), holds.userId(), holds.assetId(), holds.remaining() });
                 }
                 break;
             }
-            case money::BalanceSnapshotEnd::sbeTemplateId():
+            case money::LedgerPageEnd::sbeTemplateId():
             {
-                auto m = wrapIn<money::BalanceSnapshotEnd>(data, length, h);
-                f.kind = CoreFrame::Kind::BALANCE_END;
+                auto m = wrapIn<money::LedgerPageEnd>(data, length, h);
+                f.kind = CoreFrame::Kind::LEDGER_END;
                 f.correlationId = m.correlationId();
-                f.count = m.entryCount();
-                break;
-            }
-            case money::HoldSnapshotEntry::sbeTemplateId():
-                f.kind = CoreFrame::Kind::HOLD_ROWS;
-                f.count = 1;
-                break;
-            case money::HoldSnapshotBatch::sbeTemplateId():
-            {
-                auto m = wrapIn<money::HoldSnapshotBatch>(data, length, h);
-                f.kind = CoreFrame::Kind::HOLD_ROWS;
-                f.count = static_cast<std::int64_t>(m.holds().count());
-                break;
-            }
-            case money::HoldSnapshotEnd::sbeTemplateId():
-            {
-                auto m = wrapIn<money::HoldSnapshotEnd>(data, length, h);
-                f.kind = CoreFrame::Kind::HOLD_END;
-                f.correlationId = m.correlationId();
-                f.count = m.entryCount();
+                f.ledgerEnd = { m.users(), m.balances(), m.holds(), m.nextUserId(), m.asOfLogPosition() };
                 break;
             }
             case money::OrderSnapshotBatch::sbeTemplateId():
@@ -479,7 +569,9 @@ MeFrame decodeMe(const std::uint8_t *data, std::size_t length)
     try
     {
         me::MessageHeader h(const_cast<char *>(reinterpret_cast<const char *>(data)), length);
-        if (h.schemaId() != me::MessageHeader::sbeSchemaId() || h.templateId() != me::ClusterHeartbeat::sbeTemplateId())
+        const bool head = h.templateId() == me::JournalHead::sbeTemplateId();
+        if (h.schemaId() != me::MessageHeader::sbeSchemaId() ||
+            (!head && h.templateId() != me::ClusterHeartbeat::sbeTemplateId()))
         {
             return f;
         }
@@ -488,10 +580,23 @@ MeFrame decodeMe(const std::uint8_t *data, std::size_t length)
             f.kind = MeFrame::Kind::MALFORMED;
             return f;
         }
+        if (head)
+        {
+            me::JournalHead m;
+            m.wrapForDecode(const_cast<char *>(reinterpret_cast<const char *>(data)), HEADER, h.blockLength(), h.version(),
+                length);
+            f.kind = MeFrame::Kind::JOURNAL_HEAD;
+            f.version = h.version();
+            f.checkTerm = m.checkTerm();
+            f.checkTimeUs = m.checkTimeUs();
+            f.journalHead = m.journalHead();
+            return f;
+        }
         me::ClusterHeartbeat m;
         m.wrapForDecode(const_cast<char *>(reinterpret_cast<const char *>(data)), HEADER, h.blockLength(), h.version(),
             length);
         f.kind = MeFrame::Kind::HEARTBEAT;
+        f.version = h.version();
         f.meEpoch = m.meEpoch();
     }
     catch (const std::exception &)

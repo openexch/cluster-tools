@@ -65,30 +65,8 @@ public final class GoldenMatch {
                 .checkTerm(12L).checkTimeUs(1_700_000_000_000_001L).journalHead(0x1112131415161718L);
         print("JAVA_JOURNAL_HEAD", buf, header.encodedLength() + journalHead.encodedLength());
 
-        final var statuses = new com.match.infrastructure.generated.OrderStatusBatchEncoder()
-                .wrapAndApplyHeader(buf, 0, header)
-                .marketId(7)
-                .sentAtUs(1_700_000_000_456_789L);
-        final var orders = statuses.ordersCount(2);
-        for (int i = 0; i < 2; i++) {
-            orders.next()
-                    .orderId(9000L + i)
-                    .userId(3000L + i)
-                    .status(com.match.infrastructure.generated.OrderStatus.PARTIALLY_FILLED)
-                    .price(700_000_000L + i)
-                    .remainingQty(100L + i)
-                    .filledQty(200L + i)
-                    .side(com.match.infrastructure.generated.OrderSide.ASK)
-                    .omsOrderId(4000L + i)
-                    .statusSeq(500L + i)
-                    .rejectReason((short) 0)
-                    .egressSeq(600L + i)
-                    .clusterTimeUs(1_700_000_000_000_000L + i);
-        }
-        print("JAVA_ORDER_STATUS_BATCH", buf, header.encodedLength() + statuses.encodedLength());
-
-        // EngineConfig v14 (root block 35): what cluster-tools' EngineConfigCodec must reproduce byte for byte
-        // (EngineConfigCodecTest): the genesis record, behaviour 2 at wire ceiling 14. Markets in ascending marketId,
+        // EngineConfig v15 (root block 35): what cluster-tools' EngineConfigCodec must reproduce byte for byte
+        // (EngineConfigCodecTest): the genesis record, behaviour 2 at wire ceiling 15. Markets in ascending marketId,
         // as normalized().
         final var config = new com.match.infrastructure.generated.EngineConfigEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
@@ -100,13 +78,13 @@ public final class GoldenMatch {
                 .behaviorVersion(2L)
                 .commandLedgerCapacity(100_000L)
                 .genesisId(0x0102030405060708L)
-                .maxWireVersion(14);
+                .maxWireVersion(15);
         final var markets = config.marketsCount(2);
         markets.next().marketId(1).minPrice(5_000_000_000_000L).maxPrice(15_000_000_000_000L).tickSize(100_000_000L)
                 .symbol("BTC-USD");
         markets.next().marketId(2).minPrice(100_000_000_000L).maxPrice(1_000_000_000_000L).tickSize(50_000_000L)
                 .symbol("ETH-USD");
-        print("JAVA_ENGINE_CONFIG_V14", buf, header.encodedLength() + config.encodedLength());
+        print("JAVA_ENGINE_CONFIG_V15", buf, header.encodedLength() + config.encodedLength());
     }
 
     // ---- what the forwarder must put on the ME wire ----
@@ -201,15 +179,16 @@ public final class GoldenMatch {
         print("JAVA_CLUSTER_HEARTBEAT_V13", buf, header.encodedLength() + heartbeat.encodedLength());
     }
 
-    // ---- the book egress the stitcher decodes ----
+    // ---- the market data the stitcher decodes ----
     private static final com.match.infrastructure.generated.MessageHeaderEncoder BOOK_HEADER =
             new com.match.infrastructure.generated.MessageHeaderEncoder();
 
     private static com.match.infrastructure.generated.BookSnapshotEncoder snapshot(final UnsafeBuffer buf, final int market,
                                                                                     final long version) {
         return new com.match.infrastructure.generated.BookSnapshotEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(market).sentAtUs(1_700_000_000_000_000L + version).bidVersion(version - 2)
-                .askVersion(version - 1).bookVersion(version).clusterTimeUs(1_600_000_000_000_000L + version);
+                .leadershipTermId(0x4142434445464748L).meEpoch(0x5152535455565758L)
+                .marketId(market).sentAtUs(1_700_000_000_000_000L + version)
+                .bookVersion(version).clusterTimeUs(1_600_000_000_000_000L + version);
     }
 
     private static void book() {
@@ -241,7 +220,8 @@ public final class GoldenMatch {
 
         // 80 changes: per side 20 NEW (in front of the DELETEs, MP:911-948) then 20 DELETE
         final var d80 = new com.match.infrastructure.generated.BookDeltaEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).sentAtUs(1_700_000_000_555_000L).bidVersion(40).askVersion(41)
+                .leadershipTermId(0x4142434445464748L).meEpoch(0x5152535455565758L)
+                .marketId(3).sentAtUs(1_700_000_000_555_000L)
                 .bookVersion(0x0000_0200_0000_0050L).fromVersion(0x0000_0200_0000_0001L)
                 .clusterTimeUs(1_699_999_999_555_000L);
         final var ch = d80.changesCount(80);
@@ -261,7 +241,8 @@ public final class GoldenMatch {
 
         // raw enums: side 2 and updateType 3 do not exist; written raw at the encoding offsets (entry 1 of 2)
         final var raw = new com.match.infrastructure.generated.BookDeltaEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).sentAtUs(1_700_000_000_666_000L).bidVersion(1).askVersion(2)
+                .leadershipTermId(0x4142434445464748L).meEpoch(0x5152535455565758L)
+                .marketId(3).sentAtUs(1_700_000_000_666_000L)
                 .bookVersion(2_000L).fromVersion(1_000L).clusterTimeUs(1_699_999_999_666_000L);
         final var rawCh = raw.changesCount(2);
         rawCh.next().price(1_499_000_000L).quantity(1L).orderCount(1)
@@ -278,29 +259,49 @@ public final class GoldenMatch {
                 (byte) 3);
         print("JAVA_BOOK_DELTA_RAW_ENUMS", buf, BOOK_HEADER.encodedLength() + raw.encodedLength());
 
-        // 26: three trades, ids 41, 43, 42 (the max is not last), distinct prices
-        final var tb = new com.match.infrastructure.generated.TradeExecutionBatchEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
-                .marketId(3).sentAtUs(1_700_000_000_777_000L);
-        final var trades = tb.tradesCount(3);
-        final long[] ids = { 41L, 43L, 42L };
-        for (int i = 0; i < 3; i++) {
-            trades.next().tradeId(ids[i]).takerOrderId(9_000L + i).makerOrderId(9_100L + i).takerUserId(3_000L + i)
-                    .makerUserId(3_100L + i).price(1_499_000_000L + 10L * i).quantity(50_000_000L + i)
-                    .takerSide(com.match.infrastructure.generated.OrderSide.ASK).takerOmsOrderId(4_000L + i)
-                    .makerOmsOrderId(4_100L + i).egressSeq(600L + i).clusterTimeUs(1_700_000_000_000_000L + i);
-        }
-        print("JAVA_TRADE_EXECUTION_BATCH_3", buf, BOOK_HEADER.encodedLength() + tb.encodedLength());
+        final var trade = new com.match.infrastructure.generated.LastTradeEncoder().wrapAndApplyHeader(buf, 0, BOOK_HEADER)
+                .leadershipTermId(0x4142434445464748L).meEpoch(0x5152535455565758L).marketId(3).tradeId(43L)
+                .price(1_499_000_010L).clusterTimeUs(1_699_999_999_777_000L);
+        print("JAVA_LAST_TRADE", buf, BOOK_HEADER.encodedLength() + trade.encodedLength());
+    }
 
-        // The same batch whose group header states blockLength 88 (one byte below the 89 entry): the group
-        // header sits right after the root block, its blockLength is the first uint16
-        buf.putShort(BOOK_HEADER.encodedLength() + com.match.infrastructure.generated.TradeExecutionBatchEncoder.BLOCK_LENGTH,
-                (short) 88, java.nio.ByteOrder.LITTLE_ENDIAN);
-        print("JAVA_TRADE_EXECUTION_BATCH_BAD_GROUP_BL", buf, BOOK_HEADER.encodedLength() + tb.encodedLength());
+    // ---- a market added to a running engine: the command, and the journal record of the new book. The record holds the
+    // same values as GoldenMoney's JAVA_ME_MARKET_ADDED: one is the bridge's input, the other its output. ----
+    private static void addMarket() {
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[256]);
+        final com.match.infrastructure.generated.MessageHeaderEncoder header =
+                new com.match.infrastructure.generated.MessageHeaderEncoder();
+        final var add = new com.match.infrastructure.generated.AddMarketEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .genesisId(0x1112131415161718L)
+                .expectedConfigVersion(0x21222324L)
+                .marketId(6)
+                .symbol("SOL-EUR")
+                .minPrice(2_000_002L)
+                .maxPrice(3_000_003L)
+                .tickSize(1_000_001L);
+        print("JAVA_ME_ADD_MARKET", buf, header.encodedLength() + add.encodedLength());
+
+        final com.match.infrastructure.mejournal.generated.MessageHeaderEncoder journalHeader =
+                new com.match.infrastructure.mejournal.generated.MessageHeaderEncoder();
+        final var added = new com.match.infrastructure.mejournal.generated.MarketAddedEncoder()
+                .wrapAndApplyHeader(buf, 0, journalHeader)
+                .journalSeq(0x0102030405060708L)
+                .meEpoch(0x1112131415161718L)
+                .egressSeq(0x3132333435363738L)
+                .configVersion(0x21222324L)
+                .marketId(6)
+                .symbol("SOL-EUR")
+                .minPrice(2_000_002L)
+                .maxPrice(3_000_003L)
+                .tickSize(1_000_001L);
+        print("JAVA_JOURNAL_MARKET_ADDED", buf, journalHeader.encodedLength() + added.encodedLength());
     }
 
     public static void main(final String[] args) {
         match();
         forwarder();
         book();
+        addMarket();
     }
 }

@@ -7,18 +7,16 @@ BridgeAgentTest.noOfferBetweenPublicationSwapAndFence|FENCE_DEFERRED|the fence a
 BridgeAgentTest.twoLeaderChangesAndTwoSessionLossesInOneRun|C4_RESTORES_PREVIOUS|C4 -> CONNECTED restores C3: onSessionUp before the new term's ack|CHECK_FALSE( upBeforeAck )
 BridgeAgentTest.lostRegistrationReRegistersAndFences|UP_FLAG_NEVER_RESET|upReportedFor never reset: the re-registration in the same term is never re-upped|CHECK( streamsAgain )
 BridgeAgentTest.lostRegistrationReRegistersAndFences|UNREGISTERED_IGNORED|UNREGISTERED_SESSION only counted: the lost registration is never noticed, the core keeps refusing|CHECK( r.agent->counters().registrationLost >= 1 )
-BridgeAgentTest.stateChangeInsideTheInvokerOnlyRecords|LINK_MACHINE_IN_CALLBACK|the link machine runs in onStateChange: a domain call inside the invoker|CHECK( noDomainCallInInvoker )
 BridgeAgentTest.delayedAdminAckStillRegisters|RESEND_NEW_CORRELATION|a late ack's round abandoned for a new correlation id: never registered|CHECK( registeredOnce )
 BridgeAgentTest.staleTermReportIsDroppedAndCounted|TERM_FILTER_OFF|rule S off: the old-term report reaches the domain|CHECK( domainNeverSaw )
 BridgeAgentTest.registrarRejectedExits78|EXIT_CODES_ALL_70|an observed REJECTED yields 70 (the earlier reading)|CHECK( observedRefusalIs78 )
 BridgeAgentTest.malformedEgressIsCountedNotRelabelled|MALFORMED_IS_CONFIG_ERROR|a malformed 17 stops the process 78 (an input problem relabelled)|CHECK( stillRunning )
-BridgeAgentTest.sessionLossReconnectsWithBackoff|RECONNECT_WITHOUT_SESSION_DOWN|a session loss reconnects without onSessionDown: the domain keeps its query|CHECK( sessionDownOnce )
+BridgeAgentTest.sessionLossReconnectsAtAConstantPace|RECONNECT_WITHOUT_SESSION_DOWN|a session loss reconnects without onSessionDown: the domain keeps its query|CHECK( sessionDownOnce )
 BridgeAgentTest.offerStatusMapping|MAX_POSITION_IS_RETRY|MAX_POSITION_EXCEEDED retried in place|CHECK( maxPositionCloses )
 BridgeAgentTest.readyBitsEachFail|READY_IGNORES_REPORT_AGE|no report-age bit: a 35 s old report reads ready|CHECK( reportAgeBit )
 BridgeAgentTest.readySkipWalkIsProgress|READY_COUNTS_FORWARDS_ONLY|backlog progress = forwards only: the skip walk reads not ready|CHECK( readyDuringWalk )
 BridgeAgentTest.everyFaultKindIsCounted|TAP_SWALLOWS|the tap counts a fault but does not forward it|CHECK( forwardedInOrder )
 CodecAppTest.forwardLatencyAndAckLatency|LATENCY_RECORDS_GARBAGE|a future trade timestamp is recorded|CHECK( futureNotRecorded )
-StopPathTest.invokerBeatsDuringABlockedArchiveCall|INVOKER_NO_BEAT|the invoker does not store the heartbeat: the watchdog fires during a 6 s archive call|CHECK( survivedTheBlockedCall )
 AgentPropertyTest.agentOverLaggedCoreRecoversHalts|FENCE_OFF|no fence at a lossy election: an entry above cursor + 1 reaches the core|CHECK( noViolation )
 # Not listed: AgentPropertyTest with REGISTRATION_GATE_OFF (the contract names it): the FIFO ingress puts the RegisterSession before the query, so the stub core registers first and the property cannot see the gate; the gate RED is registerThenQueryThenStream.
 StopPathTest.sigtermDuringABlockedCallOnASlowArchiveReturns0|STOP_DETACH_WHEN_LATE|a late stop still runs stopReplay: the blocked call plus stopReplay pass the 7 s join bound (70)|CHECK( returned0 )
@@ -26,7 +24,8 @@ BridgeAgentTest.duplicateIdentityRetriesUntilTheOldSessionTimesOut|DUPLICATE_IDE
 # Storage starvation: 30 s of storage starvation end ct-bridge 70
 BridgeAgentTest.coreIngressStarvedOfStorageExits70|STORAGE_STARVED_EXIT_OFF|the core ingress publication starved of storage space never ends the process (alive and not ready forever)|alive after 30 s of storage starvation
 BridgeAgentTest.replayStarvedOfStorageExits70|STORAGE_STARVED_EXIT_OFF|every replay image refused for storage never ends the process (the 240 MB tmpfs shape: alive, 61 REPLAY_STORAGE faults)|alive after 30 s of storage starvation
-BridgeAgentTest.readyConfirmFenceAdvancesTheSyncCursor|READY_IGNORES_SYNC_CURSOR|A confirm / lane_ahead fence's sync cursor move is not progress: a lane that confirmed past a hole reads 503 backlog_without_progress_30s|CHECK( readyAfterTheFence )
+# READY_IGNORES_SYNC_CURSOR has no row: after every fence the read starts again at the record it proved, and that alone is progress.
+BridgeAgentTest.theIdentityIsTakenSoonAfterItIsFree|DUPLICATE_RETRY_GROWS|the wait between two retries grows to 4 s, and the feed stands still as long|CHECK( r.t.now - r.duplicateUntilNs <= 1'500 * MS )
 BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage|DUPLICATE_BUDGET_WALL_CLOCK|The DUPLICATE_IDENTITY budget counts the outage: exit 78 at the first CONNECTED step after it, no RegisterSession sent|CHECK( registeredAfterOutage )
 BridgeAgentTest.duplicateIdentityAfterAnOutageStillExits78|DUPLICATE_BUDGET_WALL_CLOCK|The outage counts against the bound: exit 78 at the reconnect, not inside the connected bound|CHECK( insideTheConnectedBound )
 BridgeAgentTest.inferredRefusalDuringDuplicateIdentityExits75|INFERRED_READS_LAST_ACK|The cumulative acksRejected reads an inferred refusal as the earlier DUPLICATE_IDENTITY: retried (alive, later 78)|CHECK( inferredExits75 )
@@ -35,3 +34,8 @@ BridgeAgentTest.duplicateIdentityEpisodeResetsTwiceInOneRun|DUP_EPISODE_NEVER_RE
 BridgeAgentTest.outcomeKeepsItsCommandIdAndSeq|NEGCTL_DROP_RECORD_3|the outcome (record 3) reaches the core with a never-issued command id: the core can never bind it (ct_bridge_nc_legacy)|CHECK( outcomeCommandIdIntact )
 # The epoch row of the domain (its first decision row) is what halts a re-genesis; switched off, the fresh ME's seqs at or below the cursor are skipped and nothing halts (ct_bridge_nc_noepoch)
 BridgeAgentTest.regenesisHaltsOnAForeignEpochSeqBelowTheCursor|EPOCH_CHECK_OFF|row 1 off: the fresh ME's seqs are skipped by row 2, the bridge never halts (ct_bridge_nc_noepoch)|CHECK( BridgeHalt::NONE != halt )
+BridgeAgentTest.aDuplicateIdentityTheCoreClosesEachTimeExits78|DUPLICATE_BUDGET_CONNECTED_ONLY|only connected time counts: a second process with the same identity retries for ever|CHECK( duplicateExits78 )
+# A core that is closed for good
+BridgeAgentTest.aClosedCoreThatRefusesAFeedHaltEndsTheBridgeOnce|CLOSED_CORE_IS_A_BUG|the refusal of a closed core is read as a defect of the bridge: exit 70, restarted without end|CHECK( closedEnds78 )
+BridgeAgentTest.manyRefusedReplaysGiveTwoLines|REFUSED_REPLAY_EACH_LOGGED|every refused replay gives its lines, and the log is flooded|REQUIRE( lines.size() == 2 )
+BridgeAgentTest.manyRefusedReplaysGiveTwoLines|ALL_SLOTS_FULL_SILENT|every member refuses for its replay slots, and no line says that nothing helps but a restart of one|REQUIRE( all.size() == 1 )

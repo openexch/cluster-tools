@@ -85,18 +85,16 @@ inline Ch askNew(std::int64_t p, std::int64_t q, std::int32_t c = 1) { return Ch
 inline Ch askUpd(std::int64_t p, std::int64_t q, std::int32_t c = 1) { return Ch{ BOOK_SIDE_ASK, BOOK_UPDATE_UPDATE, p, q, c }; }
 inline Ch askDel(std::int64_t p) { return Ch{ BOOK_SIDE_ASK, BOOK_UPDATE_DELETE, p, 0, 0 }; }
 
-// A well-formed 26 reduced to the mark: the highest tradeId with its price. count 0 = an empty batch.
-inline TradeFrame trades(std::int32_t market, std::int64_t maxTradeId, std::int64_t price, std::uint16_t count = 1)
+// A well-formed 30.
+inline TradeFrame trades(std::int32_t market, std::int64_t tradeId, std::int64_t price)
 {
     TradeFrame t;
     t.marketReadable = true;
     t.lengthOk = true;
     t.marketId = market;
-    t.headerBlockLength = TRADE_BATCH_BLOCK_LENGTH;
-    t.entryBlockLength = TRADE_BATCH_ENTRY_LENGTH;
-    t.statedCount = count;
-    t.maxTradeId = maxTradeId;
-    t.priceAtMax = price;
+    t.headerBlockLength = LAST_TRADE_BLOCK_LENGTH;
+    t.tradeId = tradeId;
+    t.price = price;
     return t;
 }
 

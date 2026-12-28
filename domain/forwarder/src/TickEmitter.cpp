@@ -30,6 +30,7 @@ const char *nameOf(TickSuppressed reason) noexcept
         case TickSuppressed::UNBOUND: return "unbound";
         case TickSuppressed::UNREGISTERED: return "unregistered";
         case TickSuppressed::VERSION_NOT_ABOVE: return "version_not_above";
+        case TickSuppressed::SNAPSHOT_OVERDUE: return "snapshot_overdue";
         case TickSuppressed::COUNT: break;
     }
     return "?";
@@ -206,6 +207,24 @@ void TickEmitter::step(int market, BookLadder &ladder, const TradeMark &mark, st
         s.episode[0] = false;
         s.episode[1] = false;
     }
+
+    // E12: the market's own gate. Every due flag stays, so the next snapshot sends the then-current book
+    if (ladder.snapshotOverdue(nowNs) && !seams::disabled(seams::Rule::TICK_SNAPSHOT_OVERDUE))
+    {
+        const bool held = s.reofferDue || s.retryDue || s.trailingDue ||
+            (isChange(s, c) && (!s.haveOffered || c.version > s.lastOffered.version));
+        if (held && !s.overdueEpisode)
+        {
+            s.overdueEpisode = true;
+            count(s.counters, TickSuppressed::SNAPSHOT_OVERDUE);
+        }
+        if (pendingAgeGated)
+        {
+            s.pending = false;
+        }
+        return;
+    }
+    s.overdueEpisode = false;
 
     // E7: the re-offer goes first, equal or not, version rule waived, rate exempt
     if (s.reofferDue)

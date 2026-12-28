@@ -32,8 +32,9 @@ inline void putLe64(Bytes &b, std::size_t at, std::int64_t v)
     }
 }
 
-// A frame of template 1, 2, 3 or 5 with the schema 4 header and the common head.
-inline Bytes makeFrame(std::uint16_t templateId, std::int64_t seq, std::int64_t epoch, std::int64_t egress = 64)
+// A frame of template 1, 2, 3, 5 or 6 with the schema 4 header and the common head.
+inline Bytes makeFrame(std::uint16_t templateId, std::int64_t seq, std::int64_t epoch, std::int64_t egress = 64,
+    std::uint16_t version = cluster_tools::archive::JOURNAL_SCHEMA_VERSION)
 {
     using namespace cluster_tools::archive;
     const std::uint16_t block = blockLengthFor(templateId);
@@ -41,7 +42,7 @@ inline Bytes makeFrame(std::uint16_t templateId, std::int64_t seq, std::int64_t 
     putLe16(b, 0, block);
     putLe16(b, 2, templateId);
     putLe16(b, 4, JOURNAL_SCHEMA_ID);
-    putLe16(b, 6, JOURNAL_SCHEMA_VERSION);
+    putLe16(b, 6, version);
     putLe64(b, FRAME_OFFSET_JOURNAL_SEQ, seq);
     putLe64(b, FRAME_OFFSET_ME_EPOCH, epoch);
     putLe64(b, FRAME_OFFSET_EGRESS_SEQ, egress);
@@ -49,14 +50,15 @@ inline Bytes makeFrame(std::uint16_t templateId, std::int64_t seq, std::int64_t 
 }
 
 // Record 4 with n release entries.
-inline Bytes makeRelease(std::int64_t seq, std::int64_t epoch, std::uint16_t entries, std::uint16_t entryBlock = 22)
+inline Bytes makeRelease(std::int64_t seq, std::int64_t epoch, std::uint16_t entries, std::uint16_t entryBlock = 22,
+    std::uint16_t version = cluster_tools::archive::JOURNAL_SCHEMA_VERSION)
 {
     using namespace cluster_tools::archive;
     Bytes b(RELEASE_MIN_FRAME + static_cast<std::size_t>(entryBlock) * entries, 0);
     putLe16(b, 0, BLOCK_RELEASE);
     putLe16(b, 2, TEMPLATE_RELEASE);
     putLe16(b, 4, JOURNAL_SCHEMA_ID);
-    putLe16(b, 6, JOURNAL_SCHEMA_VERSION);
+    putLe16(b, 6, version);
     putLe64(b, FRAME_OFFSET_JOURNAL_SEQ, seq);
     putLe64(b, FRAME_OFFSET_ME_EPOCH, epoch);
     putLe64(b, FRAME_OFFSET_EGRESS_SEQ, 64);

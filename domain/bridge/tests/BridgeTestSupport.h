@@ -14,6 +14,9 @@
 //   Rig          the frozen duty iteration of over all of the above, on a manual clock.
 
 #include "SimArchive.h"
+
+#include "cluster_tools/archive/AttachSet.h"
+#include "cluster_tools/domain/bridge/ApplyScout.h"
 #include "TestSupport.h"
 
 #include "cluster_tools/archive/FollowPolicy.h"
@@ -44,6 +47,8 @@ using namespace ct_archive_test;
 using namespace std::chrono_literals;
 
 inline constexpr std::int64_t EPOCH = 5;
+inline constexpr std::int64_t IDENTITY = 0xB1; // the bridge under test; another lane feeds the same core as OTHER_LANE
+inline constexpr std::int64_t OTHER_LANE = 0xB3;
 inline constexpr std::uint8_t FLAG_POISON = 0xEE; // the stub core decode-poisons this copy (SOURCE_SCHEMA, no reject)
 inline constexpr std::uint8_t FLAG_REFUSE = 0xDD; // the stub core refuses this copy (SETTLE_REFUSED + SettleRejected)
 
@@ -66,6 +71,9 @@ struct FakeFrame
     std::int64_t correlationId = 0;
     HaltReason reason = HaltReason::NONE;
     std::int64_t meEpochSeen = 0, expected = 0, seen = 0, identity = 0;
+    std::int64_t differingSeen = -1; // 7
+    std::int64_t sender = 0; // the identity the offering lane registered with
+    bool atCursor = false; // one record, and the core stood at it when it was offered
 };
 
 inline void le64(std::uint8_t *at, std::int64_t v)
@@ -105,6 +113,7 @@ inline FakeFrame decodeFake(const std::uint8_t *f, std::size_t n)
     if (T_QUERY_FEED_POSITION == out.moneyTemplate)
     {
         out.correlationId = rd64(f + 8);
+        out.differingSeen = rd64(f + 16);
         return out;
     }
     for (std::size_t i = 0; i < count && 8 + 32 * (i + 1) <= n; ++i)
@@ -212,18 +221,19 @@ struct FakeEncoder : FrameEncoder
         return 49;
     }
 
-    std::size_t encodeQuery(std::int64_t correlationId, std::uint8_t *out, std::size_t capacity,
-        cluster_tools::domain::MoneyWire version) noexcept override
+    std::size_t encodeQuery(std::int64_t correlationId, std::int64_t differingSeen, std::uint8_t *out,
+        std::size_t capacity, cluster_tools::domain::MoneyWire version) noexcept override
     {
-        if (capacity < 16)
+        if (capacity < 24)
         {
             return 0;
         }
-        std::memset(out, 0, 16);
+        std::memset(out, 0, 24);
+        le64(out + 16, differingSeen);
         putVersion(out, version);
         out[0] = T_QUERY_FEED_POSITION;
         le64(out + 8, correlationId);
-        return 16;
+        return 24;
     }
 };
 
@@ -235,6 +245,7 @@ struct CoreEgress
     FeedPositionReport report;
     SettleRejected reject;
     AdminAck ack;
+    std::int64_t to = 0; // the identity of the lane it is for
 };
 
 struct StubCore : CorePort
@@ -259,6 +270,14 @@ struct StubCore : CorePort
     std::uint8_t latch = 0;
     std::int64_t latchExpected = 0, latchSeen = 0, latchClearAt = 0;
     std::map<std::int64_t, std::uint64_t> digests;
+    bool knowsNothing = false; // the core knows none of the records it applied
+    std::set<std::int64_t> skipped; // by an operator: the core knows nothing of these records
+    std::int64_t digestWindow = 65'536; // an older duplicate is not compared
+    std::int64_t differing = 0, lastDifferingSeq = 0, lastDifferingIdentity = 0;
+    std::int64_t sender = IDENTITY;     // the lane whose offer comes next
+    std::int64_t applyingFrom = 0;      // the lane whose frame is being applied
+    std::set<std::int64_t> blocked;     // lanes that sent a differing record: nothing above the cursor is taken from them
+    int blockedRefusals = 0;
 
     // logs
     std::vector<FakeFrame> offered;     // every frame whose offer returned OK, in offer order
@@ -293,6 +312,8 @@ struct StubCore : CorePort
             ++retries;
             return o;
         }
+        f.sender = sender;
+        f.atCursor = 1 == f.records.size() && cursor == f.records.front().seq;
         offered.push_back(f);
         pending.emplace_back(offered.size() - 1, f);
         if (commitImmediately)
@@ -352,14 +373,37 @@ struct StubCore : CorePort
             r.haltReasonRaw = latch;
             r.feedHaltedRaw = latch != 0 ? 1 : 0;
             r.feedHalted = latch != 0;
+            r.differingDuplicates = differing;
+            r.lastDifferingSeq = lastDifferingSeq;
+            r.lastDifferingIdentity = lastDifferingIdentity;
+            r.lastComparableSeq = comparable();
         }
         return r;
+    }
+
+    std::int64_t comparable() const
+    {
+        std::int64_t s = cursor;
+        while (s > 0 && s > cursor - digestWindow && skipped.count(s))
+        {
+            --s;
+        }
+        return s > cursor - digestWindow && !knowsNothing ? s : 0;
+    }
+
+    // An operator passes over the record behind the cursor.
+    void operatorSkip()
+    {
+        skipped.insert(++cursor);
+        digests.erase(cursor);
+        reachClear();
     }
 
     void reject(std::int64_t s, std::uint8_t reason, std::int64_t detail)
     {
         CoreEgress e;
         e.kind = CoreEgress::REJECT;
+        e.to = applyingFrom;
         e.reject.tradeId = s;
         e.reject.marketId = static_cast<std::int32_t>(s);
         e.reject.journalPosition = s;
@@ -462,8 +506,18 @@ struct StubCore : CorePort
         if (s <= cursor)
         {
             auto it = digests.find(s);
-            if (it != digests.end() && it->second != digestOf(r, moneyTemplate))
+            const bool compared = it != digests.end() && (1 == s || s > cursor - digestWindow);
+            if (compared && it->second != digestOf(r, moneyTemplate))
             {
+                ++differing;
+                lastDifferingSeq = s;
+                lastDifferingIdentity = applyingFrom;
+                blocked.insert(applyingFrom);
+                reject(s, 9, differing);
+                if (FLAG_POISON == r.flag)
+                {
+                    return true; // it failed its value ranges: counted, no latch, and a batch goes on behind it
+                }
                 if (1 == s && T_ME_ENGINE_CONFIG == moneyTemplate)
                 {
                     setLatch(2, cursor + 1, s, 0); // another FRESH under the bound epoch: genesis only (AE 1427-1431)
@@ -476,6 +530,12 @@ struct StubCore : CorePort
             }
             ++duplicates;
             return true;
+        }
+        if (blocked.count(applyingFrom))
+        {
+            ++blockedRefusals;
+            reject(s, 9, differing);
+            return false;
         }
         if (s > cursor + 1)
         {
@@ -516,16 +576,22 @@ struct StubCore : CorePort
 
     void apply(const FakeFrame &f)
     {
+        applyingFrom = f.sender;
         received.push_back(f);
         if (T_QUERY_FEED_POSITION == f.moneyTemplate)
         {
             ++queries;
+            if (f.differingSeen == differing)
+            {
+                blocked.erase(f.sender);
+            }
             if (beforeReport)
             {
                 beforeReport(*this);
             }
             CoreEgress e;
             e.kind = CoreEgress::REPORT;
+            e.to = f.sender;
             e.report = reportFor(f.correlationId);
             egress.push_back(e);
             return;
@@ -539,6 +605,7 @@ struct StubCore : CorePort
             }
             CoreEgress e;
             e.kind = CoreEgress::ACK;
+            e.to = f.sender;
             e.ack.correlationId = f.correlationId;
             e.ack.refTemplateId = T_FEED_HALT;
             bool invalid = false;
@@ -599,12 +666,22 @@ struct StubCore : CorePort
         }
     }
 
+    // The record at the cursor, offered again with a query right behind it (CursorEntry.cpp)
+    bool cursorCheck(std::size_t i) const
+    {
+        return offered[i].atCursor && i + 1 < offered.size() && T_QUERY_FEED_POSITION == offered[i + 1].moneyTemplate;
+    }
+    // What was forwarded, in offer order
     std::vector<std::int64_t> offeredSeqs() const
     {
         std::vector<std::int64_t> s;
-        for (const auto &f : offered)
+        for (std::size_t i = 0; i < offered.size(); ++i)
         {
-            for (const auto &r : f.records)
+            if (cursorCheck(i))
+            {
+                continue;
+            }
+            for (const auto &r : offered[i].records)
             {
                 s.push_back(r.seq);
             }
@@ -633,13 +710,13 @@ struct StubCore : CorePort
 
 // ------------------------------------------------------------------ SourceSet semantics, pure
 
+// The production AttachSet over simulated archives.
 struct SimSources
 {
     std::vector<std::unique_ptr<SimArchive>> archives;
     std::vector<std::unique_ptr<FollowPolicy>> policies;
     std::vector<std::unique_ptr<FollowerLoop<SimArchive>>> loops;
-    std::size_t current = 0;
-    std::optional<std::size_t> pending;
+    AttachSet<FollowerLoop<SimArchive>> attached;
     int switches = 0, reattaches = 0;
 
     void build(std::size_t n, ResumeMemo &memo, ArchiveMetrics &metrics, FollowObserver *observer, FollowSettings fs)
@@ -652,39 +729,33 @@ struct SimSources
         {
             policies.push_back(std::make_unique<FollowPolicy>(i, fs, memo, &metrics, observer));
             loops.push_back(std::make_unique<FollowerLoop<SimArchive>>(*archives[i], *policies[i], &metrics));
+            attached.add(*loops.back());
         }
     }
-    void start(TimePoint now, std::size_t first = 0)
-    {
-        current = first;
-        policies[first]->attach(now);
-    }
-    int doWork(FrameSink &sink, int limit, TimePoint now)
-    {
-        const int w = loops[current]->doWork(sink, limit, now);
-        if (pending && policies[current]->idle() && !policies[current]->wantsDisconnect())
-        {
-            current = *pending;
-            pending.reset();
-            policies[current]->attach(now);
-        }
-        return w;
-    }
+    std::size_t current() const { return attached.current(); }
+    void start(TimePoint now, std::size_t first = 0) { attached.start(now, first); }
+    int doWork(FrameSink &sink, int limit, TimePoint now) { return attached.doWork(sink, limit, now); }
+    int othersRead() const { return attached.othersRead(); }
     void switchTo(std::size_t index, TimePoint now)
     {
-        if (index == current && !pending)
-        {
-            return;
-        }
         ++switches;
-        pending = index;
-        policies[current]->detach(now);
+        attached.switchTo(index, now);
     }
     void reattach(TimePoint now)
     {
         ++reattaches;
-        policies[current]->reattach(now);
+        attached.reattach(now);
     }
+    void scout(std::size_t index, TimePoint now) { attached.scout(index, now); }
+    void reattachScout(TimePoint now) { attached.reattachScout(now); }
+    void endScout(TimePoint now) { attached.endScout(now); }
+    void adoptScout(TimePoint now)
+    {
+        ++switches;
+        attached.adoptScout(now);
+    }
+    void stop(TimePoint now) { attached.stop(now); }
+    bool idle() const { return attached.idle(); }
 };
 
 // ------------------------------------------------------------------ the rig: the frozen duty iteration
@@ -693,7 +764,7 @@ inline BridgeSettings testSettings(std::size_t sources)
 {
     BridgeSettings s;
     s.sourceCount = sources;
-    s.identity = 0xB1;
+    s.identity = IDENTITY;
     s.correlationBase = 1000;
     s.ringCapacity = 4096;
     s.keyTableCapacity = 64;
@@ -724,6 +795,8 @@ struct Rig
         memo = std::make_unique<ResumeMemo>(n, &archiveMetrics);
         domain = std::make_unique<BridgeDomain>(settings, *memo, archiveMetrics, encoder, core, metrics);
         fs.backoff = 100ms;
+        fs.authoritative = true; // as the bridge runs
+        core.sender = settings.identity;
         sources.build(n, *memo, archiveMetrics, domain.get(), fs);
     }
 
@@ -799,6 +872,7 @@ struct Rig
         const int limit = domain->fragmentLimit();
         const int n = sources.doWork(*domain, limit, now);
         domain->onPollDone(n, now);
+        (void)applyScout(domain->takeScoutCommand(), sources, now);
         const SourceCommand cmd = domain->takeSourceCommand();
         if (SourceCommandKind::SWITCH == cmd.kind)
         {
@@ -815,7 +889,7 @@ struct Rig
 
     void up()
     {
-        sources.start(now, 0);
+        sources.start(now, domain->current());
         domain->onSessionUp(now);
     }
 
@@ -939,6 +1013,19 @@ struct Direct
         info.recording = active(recordingId, 0);
         info.memoFree = memoFree;
         domain->onAttached(info);
+    }
+
+    // The followed source dies and the domain asks for `to`, which attaches: no source attaches unasked.
+    void failOver(std::size_t to, std::int64_t recordingId = 0)
+    {
+        SourceFault fault;
+        fault.source = domain->current();
+        fault.kind = FaultKind::CONNECT_FAILED;
+        domain->onFault(fault);
+        const SourceCommand cmd = domain->takeSourceCommand();
+        REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
+        REQUIRE(cmd.index == to);
+        attach(to, recordingId);
     }
 
     SinkAction frame(const Bytes &bytes, std::size_t source = 0, std::int64_t recordingId = 0, bool memoFree = true,

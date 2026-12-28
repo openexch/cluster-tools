@@ -84,8 +84,8 @@ expect_refused tampered-tarball "has sha256" -DAERON_TARBALL="$WORK/aeron-tamper
 
 # 1b. The Aeron patch gate (dependencies.lock aeron_patches): a patch edited without a lock change, a missing patch, and a
 # patch that no longer applies to the pinned tree (its lock sha256 updated, so only the apply check can refuse it), then
-# the positive control (a patch that applies is applied). The pinned Aeron needs no patch today, so the cases run on a
-# probe patch written here into a copy of this tree: one comment line added to a C source of the pinned tarball.
+# the positive control (a patch that applies is applied). The cases run on a probe patch written here into a copy of this
+# tree and added after the patches the lock names: one comment line in a C source of the pinned tarball no patch touches.
 PATCH_REL=third_party/aeron-patches/9999-gate-probe.patch
 PROBE_FILE=aeron-client/src/main/c/aeron_client_conductor.c
 make_probe_tree() { # dest: a copy of this tree whose lock names the probe patch
@@ -101,11 +101,8 @@ patch = (f"--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,4 @@\n {lines[0]}\n {lines[1]}
 open(f"{root}/{rel}", "w").write(patch)
 lock_path = f"{root}/dependencies.lock"
 lock = json.load(open(lock_path))
-assert lock["aeron_patches"] == [], "the probe expects a lock without patches"
-text = open(lock_path).read()
-entry = json.dumps({"path": rel, "sha256": hashlib.sha256(patch.encode()).hexdigest()})
-assert text.count('"aeron_patches": []') == 1
-open(lock_path, "w").write(text.replace('"aeron_patches": []', f'"aeron_patches": [{entry}]'))
+lock["aeron_patches"].append({"path": rel, "sha256": hashlib.sha256(patch.encode()).hexdigest()})
+open(lock_path, "w").write(json.dumps(lock, indent=2) + "\n")
 PY
 }
 # the probe patch is written against the PRISTINE tarball (the tamper case above appended to the same file's end only)
@@ -133,7 +130,7 @@ patch = "\n".join(lines)
 open(f"{root}/{rel}", "w").write(patch)
 lock_path = f"{root}/dependencies.lock"
 lock = open(lock_path).read()
-old = json.loads(lock)["aeron_patches"][0]["sha256"]
+old = json.loads(lock)["aeron_patches"][-1]["sha256"]
 open(lock_path, "w").write(lock.replace(old, hashlib.sha256(patch.encode()).hexdigest()))
 PY
 expect_refused_in "$WORK/src-patch-stale" patch-does-not-apply "does not apply to the Aeron" "${GOOD[@]}"

@@ -9,11 +9,13 @@
 #include <optional>
 #include <string>
 
+#include "cluster_tools/adapters/sbe/CoreReasons.h"
 #include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 #include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "cluster_tools/client/MarketDataStream.h"
 #include "cluster_tools/domain/EngineWire.h"
 #include "cluster_tools/domain/CoreNames.h"
 #include "cluster_tools/domain/forwarder/AdmissionWatcher.h"
@@ -46,18 +48,20 @@
 //
 // One iteration: (1) both clients' doWork (connect steps, keepalive every 1 s, deadlines);
 // (2) core poll, 256 frames, rule S first (a frame of another leadership term than the client's is dropped);
-// (3) the registrar; (4) ME poll, 256 frames (heartbeats to the binder; 22 / 25 / 26 of an ended ME term
-// dropped, then 22 / 25 into the market's ladder and 26 into its trade mark, 23 / 24 / 27 counted as known-ignored);
+// (3) the registrar; (4) ME poll, 256 frames (heartbeats to the binder and the market data stream, 29 to the start
+// check);
 // on either egress a frame of another schema, a template outside the read and known-ignored lists, or a known-ignored
-// template whose shape is not exactly the schema's halts the agent (exit 78, F11_UNKNOWN_FRAME, naming the session,
+// one of the core whose shape is not exactly the schema's halts the agent (exit 78, F11_UNKNOWN_FRAME, naming the session,
 // the term, the cluster time and the frame's ordinal): it is a cluster this binary was not built for, and a skipped
-// frame could be a skipped dispatch; (5) the resync timers and the RequestPendingDispatch offer; (5a)
-// the tick emitter, after the whole ME poll, for every touched or due market in market order (at most one
-// MarketTick 60 per market on the core publication); (6) up to 64 ME offers from the ring,
-// stopping at the first non-OK result (never retried in place); (5a) and (6) only while the ME is proved not older than
-// the core (MatchProof: asked for every ME session and leader, before (5a)); (7) link supervision (reconnects with an
+// frame could be a skipped dispatch; (5) link supervision (reconnects with an
 // exponential 1-30 s backoff, terminal refusals end the agent with a StopReason); main maps the StopReason to
-// the process exit code (0, 70, 75, 78).
+// the process exit code (0, 70, 75, 78); (6) the resync timers and the RequestPendingDispatch offer, then the
+// questions of the proof that the ME is not older than the core (MatchProof, for every ME session and leader); (7) up to
+// 64 ME offers from the ring, stopping at the first non-OK result (never retried in place); (8) the ME market data stream, at
+// most 64 fragments, so that a flood of it cannot hold up an order: 22 / 25 into the market's ladder, 30 into its trade
+// mark (client/MarketDataStream.h keeps ended terms and other epochs out); (9) the tick emitter for every touched
+// or due market in market order (at most one MarketTick 60 per market on the core publication). (7) and (9) only while
+// the ME is proved.
 //
 // The agent never blocks, sleeps or allocates in steady state; logs go to the LogRing (first and every
 // 1000th occurrence of a repeated event).
@@ -88,7 +92,6 @@ struct StopReason
 
 struct AgentSettings
 {
-    int marketCount = domain::forwarder::TICK_MARKETS; // FWD_MARKET_COUNT
     std::int64_t identity = 0; // FWD_INSTANCE_ID (diagnostics only at the core)
     std::uint8_t driverMode = 0;           // DriverMode: /health driverMode, forwarder_driver_mode
     std::uint64_t driverDirReclaimed = 0;  // 1 when the embedded per-instance dir was a stale one reused at start
@@ -110,6 +113,7 @@ public:
     static constexpr int CORE_POLL_LIMIT = 256;
     static constexpr int ME_POLL_LIMIT = 256;
     static constexpr int DRAIN_OFFERS_PER_CYCLE = 64;
+    static constexpr int MARKET_DATA_POLL_LIMIT = 64;
     static constexpr std::int64_t ME_EGRESS_READY_AGE_NS = 5'000'000'000LL;
     // Without a usable command session at the ME for this long the core session ends: the core takes a registered
     // forwarder as proof that orders reach the ME. An ME that is not proved to be as new as the core is not usable, so
@@ -129,7 +133,9 @@ public:
         m_coreWire(domain::MONEY_WIRE_LOWEST, settings.newestMoneyWire),
         m_meWire(domain::ORDER_WIRE_LOWEST, settings.newestOrderWire),
         m_resync(m_ring),
-        m_stitcher(settings.marketCount),
+        m_marketData(me, { .schemaId = sbe_adapter::forwarder_codec::MATCH_SCHEMA_ID,
+            .schemaVersion = sbe_adapter::forwarder_codec::MATCH_VERSION },
+            client::AfterUnreadable::RESET_LADDERS),
         m_tickSink(*this),
         m_coreBackoff(settings.reconnectBackoffInitialNs, settings.reconnectBackoffMaxNs),
         m_meBackoff(settings.reconnectBackoffInitialNs, settings.reconnectBackoffMaxNs)
@@ -215,24 +221,34 @@ public:
         }
 
         m_resync.tick(m_now);
-        // Step 5 (the resync request) keeps its priority on the shared core publication; step 5a
-        // offers ticks after it and before the ME drain
+        // The orders go first, on both links: the resync request before the ticks on the shared core publication, the
+        // ME drain before the market data is read
+        const bool marketDataFirst = domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_MARKET_DATA_LAST);
         const bool ticksFirst = domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_TICK_BEFORE_REQUEST);
         if (ticksFirst)
         {
+            work += stepMarketData();
             work += stepTicks(); // RED shape: ticks ahead of the 65
         }
         work += offerRequest();
-        work += stepStartCheck(); // before the ticks and the drain: a deep ring cannot hold it up
+        work += stepStartCheck(); // before the drain: a deep ring cannot hold it up
         work += stepMatchProof();
-        if (!ticksFirst)
+        if (marketDataFirst)
         {
-            work += stepTicks();
+            work += stepMarketData(); // RED shape: the orders wait for the market data
         }
         work += drainRing();
         if (m_ring.empty())
         {
             m_ringHeadSinceNs = m_now; // the next push becomes a head that has waited 0
+        }
+        if (!marketDataFirst && !ticksFirst)
+        {
+            work += stepMarketData();
+        }
+        if (!ticksFirst)
+        {
+            work += stepTicks();
         }
         return work;
     }
@@ -313,8 +329,8 @@ public:
         s.resync = m_resync.counters();
         s.counters = m_counters;
         s.logDropped = nullptr == m_log ? 0 : m_log->dropped();
-        s.marketCount = m_stitcher.marketCount();
-        for (int m = 1; m <= m_stitcher.marketCount(); m++)
+        s.highestMarket = m_stitcher.highestMarket();
+        for (int m = 1; m <= m_stitcher.highestMarket(); m++)
         {
             const domain::forwarder::BookLadder &l = m_stitcher.ladder(m);
             BookView &b = s.books[m - 1];
@@ -328,11 +344,25 @@ public:
             b.pendingAgeMs = m_emitter.pendingAgeNs(m, m_now) / 1'000'000;
             b.lastTradeId = m_stitcher.mark(m).tradeId();
             b.tradeMalformed = m_stitcher.counters().tradeMalformed[m - 1];
+            b.tradeOld = m_stitcher.counters().tradeOld[m - 1];
             b.ladder = l.counters();
             b.tick = m_emitter.counters(m);
         }
         s.bookForeignMarket = m_stitcher.counters().foreignMarket;
         s.bookMalformedNoMarket = m_stitcher.counters().malformedNoMarket;
+        const client::MarketDataStreamCounters &md = m_marketData.counters();
+        s.marketData.connected = m_marketData.connected();
+        s.marketData.live = m_marketData.live();
+        s.marketData.silentMs = m_marketData.silentNs(m_now) / 1'000'000;
+        s.marketData.frames = md.frames;
+        s.marketData.staleTerm = md.staleTermDropped;
+        s.marketData.foreignEpoch = md.foreignEpoch;
+        s.marketData.sessionsBehind = md.sessionsBehind;
+        s.marketData.reconnects = md.reconnects;
+        s.marketData.renewals = md.renewals;
+        s.marketData.unreadable = m_marketData.unreadable();
+        s.marketData.unreadableFrames = m_marketDataUnreadable;
+        s.marketData.subscriptionFailures = m_me.counters().marketDataSubscriptionFailures;
         const TicksReadiness t = ticksReadiness();
         s.ticksReady = t.ready;
         s.ticksNotReadyMarket = t.market;
@@ -344,6 +374,17 @@ public:
 
     CoreLink coreLink() const noexcept { return m_coreLink; }
     MeLink meLink() const noexcept { return m_meLink; }
+
+    // Whether a command could go to the ME now: its epoch is verified, the session has a leader (m_meLink stays BOUND
+    // while it waits for a new one), and that leader is not one of an ended term. Everything that acts on a lost ME
+    // command session asks here. Nothing else about the market data counts: not its silence, not its subscription, not
+    // a frame that cannot be read.
+    bool meCommandSessionUsable() const noexcept
+    {
+        return MeLink::BOUND == m_meLink && !m_marketData.sessionBehind() &&
+            (client::ClientState::CONNECTED == m_me.state() ||
+                domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_ME_SESSION_HAS_LEADER));
+    }
     const domain::forwarder::ResyncMachine &resync() const noexcept { return m_resync; }
     const domain::forwarder::SendRing &ring() const noexcept { return m_ring; }
     const domain::forwarder::EpochBinder &epochBinder() const noexcept { return m_binder; }
@@ -354,6 +395,7 @@ public:
     const domain::forwarder::MatchProof &matchProof() const noexcept { return m_matchProof; }
     const domain::forwarder::BookStitcher &stitcher() const noexcept { return m_stitcher; }
     const domain::forwarder::TickEmitter &emitter() const noexcept { return m_emitter; }
+    const client::MarketDataStream<MeClient> &marketData() const noexcept { return m_marketData; }
 
     // BOOK_STALE (tick readiness, never the dispatch /ready): the first market and condition that clear it.
     // EMPTY markets never set it.
@@ -371,7 +413,26 @@ public:
         {
             return r; // RED shape: no BOOK_STALE condition, a stuck stitcher reads healthy
         }
-        for (int m = 1; m <= m_stitcher.marketCount(); m++)
+        if (m_marketData.unreadable())
+        {
+            return TicksReadiness{ false, 0, ticks_not_ready::MARKET_DATA_UNREADABLE };
+        }
+        // Across sessions, not only while one is up: a reconnect does not make a silent stream ready again.
+        if (marketKnown() && m_marketData.stale(m_now))
+        {
+            return TicksReadiness{ false, 0, ticks_not_ready::MARKET_DATA_SILENT_30S };
+        }
+        // An exchange without a market sends nothing, but its leader is connected all the same.
+        if (m_haveMeSession && m_now - m_marketDataConnectedNs >= ticks_not_ready::MARKET_DATA_CONNECT_NS)
+        {
+            return TicksReadiness{ false, 0, ticks_not_ready::MARKET_DATA_DOWN_30S };
+        }
+        if (!marketKnown() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_NO_MARKET_IS_UNKNOWN))
+        {
+            return TicksReadiness{ false, 0, ticks_not_ready::NO_MARKET_NAMED };
+        }
+        for (int m = 1; m <= m_stitcher.highestMarket(); m++)
         {
             const domain::forwarder::BookLadder &l = m_stitcher.ladder(m);
             std::uint8_t c = ticks_not_ready::NONE;
@@ -383,10 +444,13 @@ public:
             {
                 c = ticks_not_ready::PENDING_5S;
             }
-            else if (LadderState::OK == l.state() && MeLink::BOUND == m_meLink &&
-                l.snapshotAgeNs(m_now) >= ticks_not_ready::SNAPSHOT_AGE_NS)
+            else if (LadderState::BROKEN != l.state() && MeLink::BOUND == m_meLink && l.snapshotOverdue(m_now))
             {
                 c = ticks_not_ready::SNAPSHOT_AGE_30S;
+            }
+            else if (LadderState::EMPTY == l.state() && !l.hasSnapshot() && snapshotMissing(m))
+            {
+                c = ticks_not_ready::SNAPSHOT_MISSING_30S;
             }
             if (ticks_not_ready::NONE != c)
             {
@@ -903,6 +967,11 @@ private:
         m_meLink = MeLink::UNVERIFIED;
         seeMeLeader();
         m_binder.onSessionStart(m_now);
+        if (!m_haveMeSession)
+        {
+            m_haveMeSession = true;
+            m_marketDataConnectedNs = m_now;
+        }
         log(LogLevel::INFO, "ME session %lld open, term %lld: waiting for the epoch",
             static_cast<long long>(m_me.clusterSessionId()), static_cast<long long>(m_meTerm));
     }
@@ -911,13 +980,9 @@ private:
     {
         if (MeLink::UNVERIFIED == m_meLink || MeLink::BOUND == m_meLink)
         {
-            // An ME session end empties every ladder and trade mark (frames between two sessions
-            // are lost; the next session's open triggers a snapshot); step 5a sees every market once (E11, 6.0)
-            m_stitcher.onMeSessionEnd(m_now);
-            for (bool &t : m_touched)
-            {
-                t = true;
-            }
+            // An ME session end empties every ladder (frames between two sessions are lost; the next session's
+            // stream starts with a snapshot)
+            resetLadders();
         }
         m_binder.onSessionEnd();
         m_startCheck.onMatchChanged();
@@ -1107,7 +1172,8 @@ private:
             haltUnknownFrame(domain::forwarder::CLUSTER_CORE, m, ordinal, "a known-ignored template whose shape is not the schema's");
             return;
         }
-        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId)
+        if (codec::T_ORDER_FAULT == h.templateId || codec::T_CONFIG_APPLIED == h.templateId ||
+            codec::T_EXCHANGE_HOLD_STATE == h.templateId)
         {
             m_counters.coreControlFrames++; // CH_CONTROL, not a trigger
             return;
@@ -1171,6 +1237,8 @@ private:
                     static_cast<unsigned long long>(perRule));
             }
         }
+        m_marketDispatched = m_marketDispatched ||
+            (domain::forwarder::DispatchClass::PASS == c.cls && domain::forwarder::BookStitcher::marketInRange(d.marketId));
         m_resync.onDispatch(d, c, m_now);
     }
 
@@ -1222,7 +1290,15 @@ private:
             m_registrationLost = true; // C3 -> C2 at supervision (if the re-registration is refused)
             return;
         }
+        // The core answers this question in every state, also while it is paused or closed: a defect, or a core that
+        // knows more reasons than this build. The question is asked again on its timer; nothing else depends on it.
         m_counters.unknown(domain::forwarder::CLUSTER_CORE, codec::T_ORDER_REJECT);
+        if (shouldLog(++m_pendingRefused[r.reason]))
+        {
+            log(LogLevel::ERROR, "the core refused our question for its pending commands (reason %u %s): no command is "
+                "sent before it answers", static_cast<unsigned>(r.reason),
+                sbe_adapter::coreRejectReasonName(r.reason).c_str());
+        }
     }
 
     // The core refuses a 60 only by session authority (DMX:455-466). UNREGISTERED / UNAUTHORIZED
@@ -1289,6 +1365,10 @@ private:
                 return;
             }
             onEpochVerdict(m_binder.onHeartbeat(meEpoch, m_now), meEpoch);
+            if (MeLink::BOUND == m_meLink && !m_stopReason.set())
+            {
+                m_marketData.bindEpoch(meEpoch); // the binder accepted it, for this session
+            }
             return;
         }
         if (codec::T_JOURNAL_HEAD == h.templateId)
@@ -1302,79 +1382,204 @@ private:
             onJournalHead(answer, m.leadershipTermId);
             return;
         }
-        onMeMarketData(m, h, ordinal);
+        haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a template this binary does not read");
     }
 
-    // The book egress. The emission decision is NOT taken here: step 5a decides once
-    // per iteration after the whole poll, on the newest state of the burst.
-    void onMeMarketData(const client::EgressMessage &m, const sbe_adapter::forwarder_codec::Header &h, std::uint64_t ordinal)
+    // ------------------------------------------------------------------ the ME market data stream
+
+    // The book and the last trades, one bounded read per iteration, after the orders. The emission decision is NOT taken
+    // here: step 5a decides once per iteration, on the newest state of the burst.
+    int stepMarketData()
+    {
+        const bool flood = domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_MARKET_DATA_LAST);
+        if (MeLink::BOUND != m_meLink || !m_marketData.live())
+        {
+            m_snapshotsDueSinceNs = m_now; // nothing can come yet
+        }
+        const int polled = m_marketData.poll(m_marketDataSink, flood ? 1 << 20 : MARKET_DATA_POLL_LIMIT); // RED shape: no bound
+        for (; m_marketsTimed < m_stitcher.highestMarket(); m_marketsTimed++)
+        {
+            m_marketSinceNs[m_marketsTimed] = m_now;
+        }
+        if (MeLink::BOUND == m_meLink && m_marketData.connected())
+        {
+            m_marketDataConnectedNs = m_now;
+        }
+        if (m_marketDataFailuresSeen != m_me.counters().marketDataSubscriptionFailures)
+        {
+            m_marketDataFailuresSeen = m_me.counters().marketDataSubscriptionFailures;
+            if (shouldLog(m_marketDataFailuresSeen))
+            {
+                log(LogLevel::ERROR, "ME %s (%llu): no ticks, commands go on, it is tried again",
+                    m_me.marketDataError().c_str(), static_cast<unsigned long long>(m_marketDataFailuresSeen));
+            }
+        }
+        if (m_stopReason.set())
+        {
+            return polled;
+        }
+        if (m_marketData.reconnectDue(m_now))
+        {
+            m_marketData.noteReconnect();
+            log(LogLevel::WARN, "ME session of term %lld, its leader's term has ended (now %lld): reconnecting (%llu)",
+                static_cast<long long>(m_me.leadershipTermId()), static_cast<long long>(m_marketData.currentTerm()),
+                static_cast<unsigned long long>(m_marketData.counters().reconnects));
+            m_me.close();
+            meDown(true); // the stream keeps its own backoff
+        }
+        else if (m_marketData.renewDue(m_now, marketKnown()))
+        {
+            const std::int64_t silentMs = m_marketData.silentNs(m_now) / 1'000'000;
+            m_marketData.renew();
+            if (shouldLog(m_marketData.counters().renewals))
+            {
+                log(LogLevel::WARN, "ME market data: no frame for %lld ms: a new subscription, the session stays (%llu)",
+                    static_cast<long long>(silentMs), static_cast<unsigned long long>(m_marketData.counters().renewals));
+            }
+            if (domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_MARKET_DATA_RENEW))
+            {
+                m_me.close(); // RED shape: silence costs the command session
+                meDown(true);
+            }
+        }
+        return polled;
+    }
+
+    // A market of the ME (ids are dense, so every one up to the highest it named) that has sent no full book since the
+    // ladders were emptied. The wait starts at that moment, and for a market the ME lists later at its first frame. The
+    // core's list is not known here, and not needed: the ME sends the book of a market whether the core has it or not.
+    bool snapshotMissing(int market) const noexcept
+    {
+        return !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_SNAPSHOT_MISSING) &&
+            m_now - std::max(m_snapshotsDueSinceNs, m_marketSinceNs[market - 1]) >= domain::forwarder::SNAPSHOT_OVERDUE_NS;
+    }
+
+    // Without a market the ME has nothing to send, and silence says nothing. Two inputs name one: a market data frame and
+    // a dispatched order. No other does: the ME's heartbeat carries its epoch, and the core gives its list of markets
+    // (CoreConfigReport) to gateways and admins only.
+    bool marketKnown() const noexcept { return m_stitcher.highestMarket() > 0 || m_marketDispatched; }
+
+    struct MarketDataSink
+    {
+        ForwarderAgent &a;
+        void onMarketDataTerm(std::int64_t term) { a.onMarketDataTerm(term); }
+        void onMarketDataFrame(const client::MarketDataFrame &f) { a.onMarketDataFrame(f); }
+        void onMarketDataForeignEpoch(const client::MarketDataFrame &f) { a.onMarketDataForeignEpoch(f); }
+        void onMarketDataRefused(const client::MarketDataRefused &r) { a.onMarketDataRefused(r); }
+    };
+
+    void onMarketDataTerm(std::int64_t term)
+    {
+        log(LogLevel::INFO, "ME market data of term %lld: every ladder waits for its snapshot", static_cast<long long>(term));
+        resetLadders();
+    }
+
+    void resetLadders()
+    {
+        m_stitcher.resetLadders(m_now);
+        m_snapshotsDueSinceNs = m_now;
+        for (bool &t : m_touched)
+        {
+            t = true; // step 5a sees every market once (E11, 6.0)
+        }
+    }
+
+    // Counted, never used and never a reason to stop: a leader of another genesis can still send to this address.
+    // The heartbeat of the session decides about the epoch.
+    void onMarketDataForeignEpoch(const client::MarketDataFrame &f)
+    {
+        const std::uint64_t n = m_marketData.counters().foreignEpoch;
+        if (shouldLog(n))
+        {
+            log(LogLevel::ERROR, "ME market data template %u of epoch %lld dropped (bound to %lld; %llu)",
+                static_cast<unsigned>(f.templateId), static_cast<long long>(f.meEpoch),
+                static_cast<long long>(m_marketData.boundEpoch()), static_cast<unsigned long long>(n));
+        }
+    }
+
+    void onMarketDataRefused(const client::MarketDataRefused &r)
+    {
+        unreadableMarketData(r, client::MarketDataRefusal::VERSION == r.why ? "another version of the order schema" :
+            client::MarketDataRefusal::SCHEMA == r.why ? "not the order schema" :
+            client::MarketDataRefusal::SHORT_HEADER == r.why ? "shorter than a message header" :
+            "no room for the leadership term and the epoch");
+    }
+
+    // The ticks stop (the stream is not live) and it is reported, and that is all: orders, cancels and resends need
+    // nothing of this stream, so a frame of it is no reason to end the process.
+    void unreadableMarketData(const client::MarketDataRefused &r, const char *why)
+    {
+        m_counters.unknown(domain::forwarder::CLUSTER_ME, r.templateId);
+        m_marketDataUnreadable++;
+        if (shouldLog(m_marketDataUnreadable))
+        {
+            log(LogLevel::ERROR, "ME market data frame #%llu (stream term %lld) cannot be read: %s (schema %u template %u "
+                "version %u block %u, %zu bytes): no ticks until 30 s pass without one, commands go on (%llu)",
+                static_cast<unsigned long long>(r.ordinal), static_cast<long long>(m_marketData.currentTerm()), why,
+                static_cast<unsigned>(r.schemaId), static_cast<unsigned>(r.templateId), static_cast<unsigned>(r.version),
+                static_cast<unsigned>(r.blockLength), r.length, static_cast<unsigned long long>(m_marketDataUnreadable));
+        }
+        if (domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_MARKET_DATA_NEVER_HALTS))
+        {
+            stop(EXIT_CONFIG, "F11_UNKNOWN_FRAME", "%s", why); // RED shape: a price frame ends the order flow
+        }
+    }
+
+    void onMarketDataFrame(const client::MarketDataFrame &f)
     {
         namespace codec = sbe_adapter::forwarder_codec;
-        namespace seams = domain::forwarder::test_seams;
-        const std::uint16_t t = h.templateId;
-        if (codec::T_BOOK_SNAPSHOT == t || codec::T_BOOK_DELTA == t || codec::T_TRADE_EXECUTION_BATCH == t)
+        if (m_stopReason.set())
         {
-            // A frame of an ended ME term (a stopped old leader's late egress) never reaches the
-            // ladder; rule 1's lower-version acceptance is only safe within one term. 21 is not filtered (binder).
-            if (m.leadershipTermId < m_me.leadershipTermId() && !seams::disabled(seams::Rule::AGENT_ME_STALE_TERM_FILTER))
+            return;
+        }
+        const codec::Header h{ f.blockLength, f.templateId, codec::MATCH_SCHEMA_ID, codec::MATCH_VERSION };
+        if (codec::T_LAST_TRADE == f.templateId)
+        {
+            codec::decodeLastTrade(f.payload, f.length, h, m_tradeFrame); // a malformed one is counted and dropped
+            m_stitcher.onTradeFrame(m_tradeFrame);
+            return; // The mark rides on ticks only, it never makes one
+        }
+        if (codec::T_BOOK_SNAPSHOT == f.templateId)
+        {
+            codec::decodeBookSnapshot(f.payload, f.length, h, m_bookFrame); // malformed: the market's ladder breaks
+        }
+        else if (codec::T_BOOK_DELTA == f.templateId)
+        {
+            codec::decodeBookDelta(f.payload, f.length, h, m_bookFrame);
+#ifdef CT_FORWARDER_TC_BOOKDROP
+            // ct_forwarder_tc_bookdrop (T1 row TK-D, never published): every 40th BookDelta of market 1 is
+            // dropped before the ladder, a stand-in for a lossy drop at the ME (case B): the next delta's
+            // fromVersion no longer matches and the ladder breaks until the periodic snapshot repairs it.
+            if (1 == m_bookFrame.marketId && 0 == ++m_tcBookDeltasSeen % 40)
             {
-                if (shouldLog(++m_counters.meStaleTerm))
-                {
-                    log(LogLevel::WARN, "ME book frame %u of ended term %lld dropped (client term %lld)", static_cast<unsigned>(t),
-                        static_cast<long long>(m.leadershipTermId), static_cast<long long>(m_me.leadershipTermId()));
-                }
+                log(LogLevel::INFO, "tc_bookdrop: BookDelta market 1 version %lld dropped (drop %llu)",
+                    static_cast<long long>(m_bookFrame.bookVersion), static_cast<unsigned long long>(m_tcBookDeltasSeen / 40));
                 return;
             }
-            int market = 0;
-            if (codec::T_TRADE_EXECUTION_BATCH == t)
-            {
-                codec::decodeTradeBatch(m.payload, m.length, h, m_tradeFrame); // a malformed batch is counted, dropped whole
-                m_stitcher.onTradeFrame(m_tradeFrame);
-                return; // The mark rides on ticks only, it never makes one
-            }
-            if (codec::T_BOOK_SNAPSHOT == t)
-            {
-                codec::decodeBookSnapshot(m.payload, m.length, h, m_bookFrame); // malformed: the market's ladder breaks
-            }
-            else
-            {
-                codec::decodeBookDelta(m.payload, m.length, h, m_bookFrame);
-#ifdef CT_FORWARDER_TC_BOOKDROP
-                // ct_forwarder_tc_bookdrop (T1 row TK-D, never published): every 40th BookDelta of market 1 is
-                // dropped before the ladder, a stand-in for a lossy drop at the ME (case B): the next delta's
-                // fromVersion no longer matches and the ladder breaks until the periodic snapshot repairs it.
-                if (1 == m_bookFrame.marketId && 0 == ++m_tcBookDeltasSeen % 40)
-                {
-                    log(LogLevel::INFO, "tc_bookdrop: BookDelta market 1 version %lld dropped (drop %llu)",
-                        static_cast<long long>(m_bookFrame.bookVersion), static_cast<unsigned long long>(m_tcBookDeltasSeen / 40));
-                    return;
-                }
 #endif
-            }
-            market = m_stitcher.onBookFrame(m_bookFrame, m_now);
-            if (market > 0)
+        }
+        else
+        {
+            client::MarketDataRefused r;
+            r.blockLength = f.blockLength;
+            r.templateId = f.templateId;
+            r.schemaId = codec::MATCH_SCHEMA_ID;
+            r.version = codec::MATCH_VERSION;
+            r.length = f.length;
+            r.ordinal = m_marketData.counters().frames;
+            m_marketData.markUnreadable();
+            unreadableMarketData(r, "a template this binary does not read on the market data stream");
+            return;
+        }
+        const int market = m_stitcher.onBookFrame(m_bookFrame, m_now);
+        if (market > 0)
+        {
+            m_touched[market - 1] = true;
+            if (domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_TICK_AFTER_POLL))
             {
-                m_touched[market - 1] = true;
-                if (seams::disabled(seams::Rule::AGENT_TICK_AFTER_POLL))
-                {
-                    stepMarket(market, tickGate()); // RED shape: decided per frame, inside the poll
-                }
+                stepMarket(market, tickGate()); // RED shape: decided per frame, inside the poll
             }
-            return;
         }
-        const int known = codec::T_TRADES_BATCH == t ? 0 : codec::T_ORDER_STATUS_BATCH == t ? 1 :
-            codec::T_OPEN_ORDERS_SNAPSHOT == t ? 2 : -1;
-        if (known < 0 || seams::disabled(seams::Rule::AGENT_KNOWN_TEMPLATES)) // RED shape: 23 / 24 / 27 are unknown
-        {
-            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a template this binary neither reads nor ignores");
-            return;
-        }
-        if (!codec::ignoredMeFrameExact(m.payload, m.length))
-        {
-            haltUnknownFrame(domain::forwarder::CLUSTER_ME, m, ordinal, "a known-ignored template whose shape is not the schema's");
-            return;
-        }
-        m_counters.meKnownIgnored[known]++; // Known, not used by the forwarder
     }
 
     // ------------------------------------------------------------------ the start check
@@ -1470,10 +1675,11 @@ private:
             char answered[48];
             std::snprintf(answered, sizeof(answered), m_startCheck.haveHead() ? "answered head %lld" : "has not answered",
                 static_cast<long long>(m_startCheck.head()));
-            log(LogLevel::WARN, "start check of core term %lld (time %lld) open for over 5 s: the ME %s; waiting for%s%s%s%s",
+            log(LogLevel::WARN, "start check of core term %lld (time %lld) open for over 5 s: the ME %s; waiting for%s%s%s%s%s",
                 static_cast<long long>(m_startCheck.check().term), static_cast<long long>(m_startCheck.check().timeUs), answered,
                 0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MATCH) ? " match" : "",
                 0 != (m_startCheckView.openParts & codec::START_CHECK_PART_MONEY) ? " money" : "",
+                0 != (m_startCheckView.openParts & codec::START_CHECK_PART_OPERATOR) ? " operator" : "",
                 0 != (m_startCheckView.olderParts & codec::START_CHECK_PART_MATCH) ? ", the ME is older than the core" : "",
                 m_startCheckView.checksDropped ? ", too many checks at once: only an operator can pass" : "");
         }
@@ -1521,7 +1727,7 @@ private:
     // ------------------------------------------------------------------ step 5a: ticks
 
     // Section 3 gate: REGISTERED, the registration not lost (7.3), MeLink BOUND (E != 0) and the ME proved not older than
-    // the core, a core leader, no stop.
+    // the core, the market data stream live, a core leader, no stop.
     domain::forwarder::TickGate tickGate() const noexcept
     {
         using domain::forwarder::TickGate;
@@ -1532,6 +1738,13 @@ private:
         if (MeLink::BOUND != m_meLink || (!m_matchProof.maySend() &&
             !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_UNPROVED_HOLDS_TICKS)))
         {
+            return TickGate::UNBOUND;
+        }
+        if (!m_marketData.live() &&
+            !domain::forwarder::test_seams::disabled(domain::forwarder::test_seams::Rule::AGENT_MARKET_DATA_LIVE_GATE))
+        {
+            // the session's leader is of an ended term, no subscription stands, no ladder was reset for them yet, or
+            // frames come that cannot be read
             return TickGate::UNBOUND;
         }
         if (CoreLink::REGISTERED != m_coreLink || m_registrationLost || m_stopRequested || m_stopReason.set() ||
@@ -1556,7 +1769,7 @@ private:
         const bool gateChanged = gate != m_lastTickGate;
         m_lastTickGate = gate;
         const std::uint64_t before = m_tickOffersAccepted;
-        for (int m = 1; m <= m_stitcher.marketCount(); m++)
+        for (int m = 1; m <= m_stitcher.highestMarket(); m++)
         {
             if (m_touched[m - 1] || gateChanged || m_emitter.due(m, m_now))
             {
@@ -1781,7 +1994,17 @@ private:
     sbe_adapter::forwarder_codec::StartCheckView m_startCheckView; // the last 120, for the log line
     std::int64_t m_startCheckCoreTerm = -1;                        // the core term that 120 was sent in
     std::int64_t m_startCheckCorrelation = 0;
-    // Heap only, a restart starts EMPTY: the configured ladders and trade marks, the emitter, the decode scratch
+    client::MarketDataStream<MeClient> m_marketData;
+    MarketDataSink m_marketDataSink{ *this };
+    std::uint64_t m_marketDataUnreadable = 0;     // frames this binary cannot read
+    std::uint64_t m_marketDataFailuresSeen = 0;   // subscription failures reported so far
+    std::int64_t m_marketDataConnectedNs = 0; // when the leader's publication was last connected (first: the first session)
+    std::int64_t m_snapshotsDueSinceNs = 0;   // when the ladders were emptied last, or could not be filled last
+    std::int64_t m_marketSinceNs[domain::forwarder::MAX_TICK_MARKETS] = {}; // when the market became known, up to m_marketsTimed
+    int m_marketsTimed = 0;
+    bool m_haveMeSession = false;
+    bool m_marketDispatched = false;          // the core sent a valid order of some market
+    // Heap only, a restart starts EMPTY: every market's ladder and trade mark, the emitter, the decode scratch
     domain::forwarder::BookStitcher m_stitcher;
     domain::forwarder::TickEmitter m_emitter;
     domain::forwarder::BookFrame m_bookFrame;
@@ -1795,6 +2018,7 @@ private:
     CoreTickSink m_tickSink;
     domain::forwarder::ForwarderCounters m_counters;
     std::uint64_t m_invalidPerRule[domain::forwarder::RULE_COUNT] = {};
+    std::uint64_t m_pendingRefused[256] = {}; // OrderReject naming our 65, by the raw reason
     std::optional<Registrar> m_registrar;
 
     CoreLink m_coreLink = CoreLink::DOWN;

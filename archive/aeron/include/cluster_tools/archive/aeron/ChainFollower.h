@@ -18,9 +18,9 @@ class ChainFollower
 public:
     ChainFollower(std::size_t sourceIndex, ArchiveSourceConfig config, FollowSettings settings, ResumeMemo &memo,
         std::shared_ptr<::aeron::Aeron> aeron, std::shared_ptr<client::aeron_transport::AeronFatalMonitor> monitor,
-        Invoker invoker, ArchiveMetrics *metrics, FollowObserver *observer, ArchiveSourceSeams seams = {},
+        ArchiveMetrics *metrics, FollowObserver *observer, ArchiveSourceSeams seams = {},
         ExitAction exit = &client::aeron_transport::AeronFatalMonitor::exitProcess) :
-        m_source(std::move(config), std::move(aeron), std::move(monitor), std::move(invoker), metrics, std::move(seams),
+        m_source(withAlias(std::move(config), settings.profile), std::move(aeron), std::move(monitor), metrics, std::move(seams),
             std::move(exit)),
         // a credentialed source (a reader) backs off at least READER_RECONNECT_BACKOFF (ArchiveSource.h)
         m_policy(sourceIndex, sourceFollowSettings(settings, m_source.config()), memo, metrics, observer),
@@ -34,6 +34,12 @@ public:
     FollowPolicy &policy() noexcept { return m_policy; }
 
 private:
+    static ArchiveSourceConfig withAlias(ArchiveSourceConfig config, const JournalProfile &profile)
+    {
+        config.recordingAlias = profile.recordingAlias;
+        return config;
+    }
+
     ArchiveSource m_source;
     FollowPolicy m_policy;
     FollowerLoop<ArchiveSource> m_loop;

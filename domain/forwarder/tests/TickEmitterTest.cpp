@@ -67,7 +67,7 @@ struct Rig
         now = t;
         return l.apply(f, t);
     }
-    void trade(std::int64_t id, std::int64_t price) { mark.onBatch(trades(1, id, price)); }
+    void trade(std::int64_t id, std::int64_t price) { mark.onTrade(trades(1, id, price)); }
     const TickCandidate &lastOffered() const { return em.lastOffered(1); }
     std::int64_t pendingAgeNs(std::int64_t t) const { return em.pendingAgeNs(1, t); }
     const TickSlotCounters &counters() const { return em.counters(1); }
@@ -302,6 +302,7 @@ TEST_CASE("TickEmitterTest.versionNotAboveLastOfferedIsSuppressed")
     primed(e, 100);
     auto &offers = e.sink.offers;
     // the new ME leader's service trails (case V): a lower version with another top is applied but never offered
+    e.l.reset(500 * MS);
     REQUIRE(e.book(snapshot(1, 90, { { 95, 1 } }, { { 110, 7 } }), 500 * MS) == LadderOutcome::SNAPSHOT_APPLIED);
     e.step(500 * MS);
     CHECK(offers.size() == 1);
@@ -319,6 +320,45 @@ TEST_CASE("TickEmitterTest.versionNotAboveLastOfferedIsSuppressed")
     REQUIRE(offers.size() == 2);
     CHECK(offers.back().version == 101);
     CHECK(offers.back().bid == 97);
+}
+
+TEST_CASE("TickEmitterTest.aBookWithoutSnapshotsMakesNoTick")
+{
+    // every way to an offer: a re-offer after a re-registration, a change, a retry, a trailing edge
+    Rig e;
+    primed(e, 100); // the snapshot is of t = 0
+    auto &offers = e.sink.offers;
+    REQUIRE(offers.size() == 1);
+    e.step(29 * S);
+    e.em.onRegistered();
+    e.step(29 * S);
+    REQUIRE(offers.size() == 2); // 29 s: still trusted
+    e.em.onRegistered();
+    e.step(30 * S);
+    CHECK( offers.size() == 2 );
+    REQUIRE(e.book(topMove(100, 101, 97), 31 * S) == LadderOutcome::DELTA_APPLIED); // a delta is no snapshot
+    e.step(31 * S);
+    e.step(32 * S);
+    CHECK(offers.size() == 2);
+    CHECK(e.counters().suppressedFor(TickSuppressed::SNAPSHOT_OVERDUE) == 1); // one episode
+    CHECK(e.pendingAgeNs(32 * S) == 0);
+    CHECK(e.em.due(1, 32 * S)); // held, not forgotten
+    // the snapshot returns: one tick, the newest book
+    REQUIRE(e.book(snapshot(1, 105, { { 98, 1 } }, { { 110, 7 } }), 33 * S) == LadderOutcome::SNAPSHOT_APPLIED);
+    e.step(33 * S);
+    e.step(34 * S);
+    REQUIRE(offers.size() == 3);
+    CHECK(offers.back().version == 105);
+    CHECK(offers.back().bid == 98);
+    // a second silence is a second episode; a retry and a trailing edge wait too
+    e.sink.accept = false;
+    REQUIRE(e.book(snapshot(1, 106, { { 99, 1 } }, { { 110, 7 } }), 40 * S) == LadderOutcome::SNAPSHOT_APPLIED);
+    e.step(40 * S);
+    CHECK(e.em.retryDue(1));
+    e.sink.accept = true;
+    e.step(70 * S);
+    CHECK(offers.size() == 3);
+    CHECK(e.counters().suppressedFor(TickSuppressed::SNAPSHOT_OVERDUE) == 2);
 }
 
 TEST_CASE("TickEmitterTest.failedOfferKeepsTheCandidateAndRetriesNextIteration")
@@ -448,7 +488,7 @@ TEST_CASE("TickEmitterTest.slotSurvivesTwoMeSessionEnds")
         REQUIRE(e.book(topMove(v + 1, v + 2, 102), t0 - 5 * S + 10 * MS) == LadderOutcome::DELTA_APPLIED);
         e.step(t0 - 5 * S + 10 * MS);
         REQUIRE(e.em.trailingDue(1)); // a change inside the window, then the session ends
-        e.l.reset(t0); // 4.1 rule 6 (the stitcher's onMeSessionEnd)
+        e.l.reset(t0); // 4.1 rule 6 (the stitcher's resetLadders)
         e.step(t0);
         CHECK_FALSE(e.em.trailingDue(1)); // EMPTY clears the trailing edge (6.0)
         CHECK(e.pendingAgeNs(t0) == 0);
@@ -457,6 +497,7 @@ TEST_CASE("TickEmitterTest.slotSurvivesTwoMeSessionEnds")
         CHECK(e.em.haveOffered(1));
         // the new session's open snapshot from a trailing service: below the offered version, suppressed
         const std::size_t before = offers.size();
+        e.l.reset(t0 + 1 * S);
         REQUIRE(e.book(snapshot(1, kept - 5, { { 95, 1 } }, { { 110, 1 } }), t0 + 1 * S) == LadderOutcome::SNAPSHOT_APPLIED);
         e.step(t0 + 1 * S);
         CHECK(offers.size() == before);

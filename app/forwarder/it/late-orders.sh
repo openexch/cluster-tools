@@ -61,7 +61,7 @@ late_snap() { # name: balances with holds, every order, the resting legs, the me
     t1core invariants > "$LATE/$1.invariants" 2>&1
     sed -n 's/^ANSWER .* ACK \([0-9]*\) .*/\1/p' "$LATE/shell.log" | sort -un > "$LATE/$1.ids"
     t1core dump --orders "$LATE/$1.ids" > "$LATE/$1.dump" 2>&1
-    leader_of me > /dev/null && me_driver open-orders "$DRIVER_DIR" "$ME_INGRESS" "$LATE/$1.open" > "$LATE/$1.open.log" 2>&1
+    leader_of me > /dev/null && open_orders "$LATE/$1.open" 2> "$LATE/$1.open.log"
     for i in 0 1 2; do
         curl -s --max-time 2 "http://127.0.0.1:$(node_port $CORE_BASE $i)/metrics" > "$LATE/$1.core$i"
         curl -s --max-time 2 "http://127.0.0.1:$(node_port $ME_BASE $i)/metrics" > "$LATE/$1.match$i"
@@ -98,8 +98,8 @@ late_case() { # case (in-time | forwarders | match | match-lost) seconds
     t0=$(late_now)
     case "$c" in
     forwarders) kill -TERM "${PID[fwdA]}" "${PID[fwdB]}"; wait_exit fwdA 5; wait_exit fwdB 5 ;;
-    match) for i in 0 1 2; do kill -TERM "${PID[me$i]}"; done; for i in 0 1 2; do wait_exit "me$i" 10 || log "me$i did not stop"; done ;;
-    match-lost) for i in 0 1 2; do kill -9 "${PID[me$i]}"; done; for i in 0 1 2; do wait_exit "me$i" 5; done ;;
+    match) for i in 0 1 2; do kill -TERM "${PID[me$i]}"; done; for i in 0 1 2; do wait_exit "me$i" 10 || log "me$i did not stop"; member_down "me$i"; done ;;
+    match-lost) for i in 0 1 2; do kill -9 "${PID[me$i]}"; done; for i in 0 1 2; do kill_member "me$i"; done ;;
     esac
     late_order "$c" market 2 BUY MARKET GTC 0 1 0
     late_order "$c" fok 2 BUY LIMIT FOK 1100 3 0
@@ -136,9 +136,12 @@ late_case() { # case (in-time | forwarders | match | match-lost) seconds
     late_snap "$c.after"
     kill "${PID[late-gate]}"; wait_exit late-gate 2
     echo "$t0 ${t1:-0}" > "$LATE/$c.times"
+    local whole=1; [[ "$c" != match* ]] || cluster_whole me 3 || whole=0
     local out rc; out=$(python3 -I "$HERE/late-orders-check.py" "$LATE" "$c" 2>&1); rc=$?
     while IFS= read -r i; do log "  $i"; done <<< "$out"
     oracle "late-$c" 24001 24002 || { rc=1; log "  FAIL the delivery oracle"; }
+    [[ "$c" != match* ]] || log "  $MEMBER_BACK"
+    [ $whole = 1 ] || { rc=1; out="$out"$'\n'"FAIL $MEMBER_BACK"; }
     if [ $rc = 0 ]; then result "late-$c" ok "$(grep -c '^ok' <<< "$out") checks; $ORACLE_DETAIL"
     else result "late-$c" fail "$(grep '^FAIL' <<< "$out" | tr '\n' ';') $ORACLE_DETAIL"; fi
 }

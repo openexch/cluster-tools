@@ -861,6 +861,75 @@ TEST_CASE("JournalProfileTest.archiveIdLeftOutOfTheKeyByDefault")
     CHECK((r.sink.seqs == std::vector<std::int64_t>{ 1, 2, 3, 4, 5 }));
 }
 
+// A core member that lost the end of its log writes those events again in a new recording, which names its first event.
+TEST_CASE("JournalProfileTest.eventsTheCoreWroteAgainAreReadFromTheNewerRecordingOnly")
+{
+    FollowSettings settings = coreSettings();
+    settings.authoritative = true;
+    Rig<> r(settings);
+    r.policy->expectEpoch(E, r.now);
+    const auto name = [](const char *channel) { return recordingName(channel, CORE_ORDER_JOURNAL.recordingAlias); };
+    SimRecording &old = r.archive.record();
+    old.rec.name = name("aeron:ipc?term-length=64m|alias=coj.v1.s1.g9");
+    appendCore(r.archive, old, 1, 10);
+    r.archive.stop(old);
+    r.policy->attach(r.now);
+    for (int i = 0; i < 200; ++i)
+    {
+        r.step();
+    }
+    CHECK_MESSAGE(r.sink.seqs.empty(), "read while nobody knows where the next recording starts");
+    CHECK(r.policy->archiveWait() == ArchiveWait::NEWEST_STOPPED);
+    SimRecording &next = r.archive.record();
+    next.rec.name = name("aeron:ipc?term-length=64m|alias=coj.v1.s7.g9");
+    appendCore(r.archive, next, 7, 6);
+    r.runUntil([&] { return r.sink.has(12); });
+    const std::vector<std::int64_t> want{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    CHECK_MESSAGE(r.sink.seqs == want,
+        "an event the core wrote again was read twice or from the older recording");
+    // the name of another journal, or none, is no start
+    SimRecording &money = r.archive.record();
+    money.rec.name = name("aeron:ipc?term-length=64m|alias=cmj.v1.s13.g9");
+    r.archive.stop(*r.archive.find(1));
+    CHECK(r.runUntil([&] { return r.policy->archiveWait() == ArchiveWait::NAME_UNREADABLE; }));
+}
+
+// A reader that stored 1..10 before the core lost 7..10 gets 7..10 again as the core wrote them, so it can compare them
+// with what it stored: while it runs, and when it starts after the loss.
+TEST_CASE("JournalProfileTest.aStoredTailTheCoreReplacedIsHandedOnAgain")
+{
+    const auto name = [](const char *channel) { return recordingName(channel, CORE_ORDER_JOURNAL.recordingAlias); };
+    for (const bool running : { true, false })
+    {
+        CAPTURE(running);
+        FollowSettings settings = coreSettings();
+        settings.authoritative = true;
+        Rig<> r(settings);
+        r.policy->expectEpoch(E, r.now);
+        SimRecording &old = r.archive.record();
+        old.rec.name = name("aeron:ipc?alias=coj.v1.s1.g9");
+        appendCore(r.archive, old, 1, 10);
+        if (running)
+        {
+            r.policy->attach(r.now);
+            REQUIRE(r.runUntil([&] { return r.sink.seqs.size() == 10; }));
+        }
+        r.memo.onReport(E, 10);
+        r.archive.stop(*r.archive.find(0));
+        SimRecording &next = r.archive.record();
+        next.rec.name = name("aeron:ipc?alias=coj.v1.s7.g9");
+        appendCore(r.archive, next, 7, 6);
+        r.sink.seqs.clear();
+        if (!running)
+        {
+            r.policy->attach(r.now);
+        }
+        r.runUntil([&] { return r.sink.has(12); });
+        const std::vector<std::int64_t> want{ 7, 8, 9, 10, 11, 12 };
+        CHECK_MESSAGE(r.sink.seqs == want, "a record the core replaced is not handed on again");
+    }
+}
+
 TEST_CASE("JournalProfileTest.expectedEpochFilter")
 {
     FollowSettings s = coreSettings();

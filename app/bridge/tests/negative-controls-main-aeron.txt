@@ -1,4 +1,5 @@
 # The RED column for ct_bridge_main_aeron_tests (real drivers, the real binaries).
 MainAeronTest.embeddedDirIsPerInstance|EMBEDDED_DIR_PER_PID|the embedded driver dir per pid: a stale sibling is left behind|CHECK( reclaimed )
-MainAeronTest.conductorStallExits70|CONDUCTOR_WATCH_OFF|no conductor heartbeat check: a wedged conductor stays alive|CHECK( exited70 )
+MainAeronTest.conductorStallExits70|CONDUCTOR_WATCH_OFF|no conductor heartbeat check: only the duty watchdog ends a wedged conductor|CHECK( byTheWatch )
+MainAeronTest.conductorStallEndsOnTheDutyWatchdog|WATCHDOG_OFF|neither watch: a wedged conductor stays alive|CHECK( endedByAWatch )
 MainAeronTest.heldInstanceLockRefusesTheStart|EMBEDDED_INSTANCE_LOCK|no instance lock: a second same-id start reclaims the dir under the holder|CHECK( refused )

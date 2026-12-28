@@ -6,7 +6,7 @@
 # from the same CT_TEST_DISABLE_* variables by the test itself). The ctest run uses CT_BRIDGE_TWOLANE_RUNS=400; the
 # failing seeds are deterministic (seed base 0x2a4e5eed).
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|HALT_CONFIRM_OFF|(c): no confirming report: a lane halts GAP after the other lane delivered e|GAP record written while the other lane could deliver e
-TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|ROTATE_PAST_CURSOR|(e): a rotation past the cursor instead of the lane_ahead fence: a cold walk the fence would not take|cold walks per lane_ahead fence > 1
+TwoLaneDomainPropertyTest.pinnedSeeds|ROTATE_PAST_CURSOR|(e): a rotation past the cursor instead of the lane_ahead fence: a cold walk the fence would not take|cold walks per lane_ahead fence > 1
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|FENCE_OFF|(a): offers continue after an election lost the tail: entries above cursor + 1 once the lane was told|frame below cursor + 1 after a restart
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|STALE_RULE_OFF|(c): the stub core latches a GAP FeedHalt although cursor >= seen - 1|a stale FeedHalt latched
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|SINGLE_SLOT|(f): today's single slot forgets the second lane's record and reopens at the first reach-clear|the bit cleared with a record open
@@ -14,3 +14,7 @@ TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhe
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|RESCAN_EXIT_A_OFF|9.4 exit (a): a re-scan report with C' >= seen - 1 does not leave the halt at a quiet head|a halted lane kept its GAP halt after the cursor passed seen - 1
 TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReopensOnlyWhenEveryHoleCleared|GAP_RELATCH_OFF|(f'): after a premature 76 {GAP, 0} and open, a halted lane never re-offers its acked FeedHalt|the gate open with a hole open for > 5 s
 TwoLaneDomainPropertyTest.pinnedSeeds|FOLLOW_ROW9A_UNKNOWN_RELIST|(c): archive row 9a off: a re-journal that deletes the followed recording marks the source UNREACHABLE, and the lane halts GAP while that node holds e|although a memo-free read of the lane's own node delivers it
+OtherHistoryPropertyTest.noBridgeBooksAnotherHistoryBehindTheCores|CURSOR_CHECK_OFF|a source is read on without the comparison: records of two histories are booked in one row|REQUIRE( run.failure.empty() )
+OtherHistoryPropertyTest.noBridgeBooksAnotherHistoryBehindTheCores|QUERY_STATES_LAST_COUNT|a query on its way when a differing record follows ends the core's block|REQUIRE( run.failure.empty() )
+OtherHistoryPropertyTest.noBridgeBooksAnotherHistoryBehindTheCores|CURSOR_SKIPPED_ASKED|the core takes any copy of a skipped record, and that is taken for an agreement|REQUIRE( run.failure.empty() )
+OtherHistoryPropertyTest.noBridgeBooksAnotherHistoryBehindTheCores|CURSOR_ASKED_UNCOVERED|a member is taken for another history for the record of the one before|REQUIRE( run.failure.empty() )

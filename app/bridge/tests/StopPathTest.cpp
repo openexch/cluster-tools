@@ -1,6 +1,5 @@
 // StopPathTest, the stop-path cases that need the real agent: the real Supervisor (bridge settings) around runBridgeDuty over the
-// real BridgeAgent, its real invoker and RigSources whose archive calls block:
-//   invokerBeatsDuringABlockedArchiveCall   a 6 s blocked call whose invoker beats: no watchdog exit (RED INVOKER_NO_BEAT)
+// real BridgeAgent and RigSources whose duty step or stop is slow:
 //   sigtermReturns0WhileTheArchiveIsDead    SIGTERM with the current source ARCHIVE_GONE: 0 within 2 s, no stopReplay;
 //                                           on a live slow archive (stopReplay blocks 5 s): 0 within 7 s
 //   anEscapedExceptionIs70                  an exception out of the duty iteration: 70 through the catch-all, never 78
@@ -46,14 +45,9 @@ struct Supervised
     }
 };
 
-void blockFor(std::chrono::milliseconds d, AppRig &r)
+void blockFor(std::chrono::milliseconds d)
 {
-    const auto end = std::chrono::steady_clock::now() + d;
-    while (std::chrono::steady_clock::now() < end)
-    {
-        r.agent->invoke(); // the archive client calls the invoker after every yield
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    std::this_thread::sleep_for(d);
 }
 
 double since(std::chrono::steady_clock::time_point t)
@@ -63,35 +57,13 @@ double since(std::chrono::steady_clock::time_point t)
 
 }
 
-TEST_CASE("StopPathTest.invokerBeatsDuringABlockedArchiveCall")
-{
-    // the heartbeat is the board, as main.cpp wires it
-    Supervised s([](app::AgentSettings &) {});
-    app::AgentSettings settings;
-    settings.identity = 0xB1;
-    settings.sourceCount = 1;
-    s.rig.agent = std::make_unique<AppRig::Agent>(*s.rig.client, s.rig.sources, s.rig.tap, *s.rig.memo, s.rig.archiveMetrics,
-        s.rig.encoder, settings, &s.rig.log, &s.board);
-    s.rig.observer.target = s.rig.agent.get();
-    s.rig.sources.duringDoWork = [&] { blockFor(std::chrono::milliseconds(6000), s.rig); };
-    std::thread killer([] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(6600));
-        ::kill(::getpid(), SIGTERM);
-    });
-    const int code = s.run();
-    killer.join();
-    const bool survivedTheBlockedCall = 0 == code && -1 == s.exitCode.load();
-    CHECK(survivedTheBlockedCall); // INVOKER_NO_BEAT RED: the watchdog fires at 5 s
-    CHECK(s.rig.agent->invokes() > 1000);
-}
-
 TEST_CASE("StopPathTest.sigtermReturns0WhileTheArchiveIsDead")
 {
     for (const bool dead : { true, false })
     {
         CAPTURE(dead);
         Supervised s;
-        s.rig.sources.duringStop = [&] { blockFor(std::chrono::milliseconds(5000), s.rig); }; // stopReplay blocks 5 s
+        s.rig.sources.duringStop = [&] { blockFor(std::chrono::milliseconds(5000)); }; // stopReplay blocks 5 s
         // the hook re-arms itself with a copy of `hook` on every duty iteration until the stop: it must live as long as
         // the run, not only as long as the if block (a copy of a destroyed std::function is undefined behaviour; on
         // aarch64 the re-armed copy came out empty, the fault was never injected and the stop ran stopReplay)
@@ -145,7 +117,7 @@ TEST_CASE("StopPathTest.sigtermReturns0WhileTheArchiveIsDead")
 TEST_CASE("StopPathTest.sigtermDuringABlockedCallOnASlowArchiveReturns0")
 {
     Supervised s;
-    s.rig.sources.duringStop = [&] { blockFor(std::chrono::milliseconds(4500), s.rig); }; // a slow, live archive
+    s.rig.sources.duringStop = [&] { blockFor(std::chrono::milliseconds(4500)); }; // a slow, live archive
     const auto t0 = std::chrono::steady_clock::now();
     std::atomic<bool> blocked{ false };
     std::function<void()> hook; // the rig's hook is one-shot: re-armed until it has blocked once
@@ -153,7 +125,7 @@ TEST_CASE("StopPathTest.sigtermDuringABlockedCallOnASlowArchiveReturns0")
         if (since(t0) > 0.2)
         {
             blocked.store(true);
-            blockFor(std::chrono::milliseconds(4500), s.rig); // a startReplay / listRecordings in a 4.5 s GC pause
+            blockFor(std::chrono::milliseconds(4500)); // a startReplay / listRecordings in a 4.5 s GC pause
             return;
         }
         s.rig.sources.duringDoWork = hook;

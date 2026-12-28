@@ -11,23 +11,26 @@
 #include <string>
 #include <vector>
 
+#include "cluster_tools/adapters/sbe/CoreReasons.h"
 #include "cluster_tools/build_info.h"
 #include "cluster_tools/domain/CoreNames.h"
 
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
-#include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
-#include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
-#include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
-#include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
 #include "com_openexchange_core_infrastructure_generated/FeedHaltReason.h"
+#include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
 #include "com_openexchange_core_infrastructure_generated/GateReason.h"
 #include "com_openexchange_core_infrastructure_generated/GateState.h"
 #include "com_openexchange_core_infrastructure_generated/HaltedBy.h"
 #include "com_openexchange_core_infrastructure_generated/MarketTick.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatch.h"
+#include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
+#include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
+#include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
+#include "com_openexchange_core_infrastructure_generated/QueryFeedPosition.h"
+#include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestPendingDispatch.h"
 #include "com_match_infrastructure_generated/BookDelta.h"
 #include "com_match_infrastructure_generated/BookSnapshot.h"
@@ -35,9 +38,9 @@
 #include "com_match_infrastructure_generated/DurableOrderCommand.h"
 #include "com_match_infrastructure_generated/EngineConfig.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
-#include "com_match_infrastructure_generated/OrderStatusBatch.h"
 #include "com_match_infrastructure_generated/ReleaseCommandIds.h"
-#include "com_match_infrastructure_generated/TradeExecutionBatch.h"
+#include "com_match_infrastructure_generated/LastTrade.h"
+#include "com_match_infrastructure_mejournal_generated/MarketAdded.h"
 #include "com_match_infrastructure_mejournal_generated/MessageHeader.h"
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
 #include "com_match_infrastructure_mejournal_generated/Terminal.h"
@@ -67,10 +70,10 @@ TEST_CASE("build info names the schemas this binary speaks")
     CHECK(money::MessageHeader::sbeSchemaId() == 2);
     CHECK(me::MessageHeader::sbeSchemaId() == 1);
     CHECK(journal::MessageHeader::sbeSchemaId() == 4);
-    // The pins of / dependencies.lock: money v14, order v14, ME journal v2.
-    CHECK(money::MessageHeader::sbeSchemaVersion() == 14);
-    CHECK(me::MessageHeader::sbeSchemaVersion() == 14);
-    CHECK(journal::MessageHeader::sbeSchemaVersion() == 2);
+    // The pins of / dependencies.lock: money v15, order v15, ME journal v3.
+    CHECK(money::MessageHeader::sbeSchemaVersion() == 15);
+    CHECK(me::MessageHeader::sbeSchemaVersion() == 15);
+    CHECK(journal::MessageHeader::sbeSchemaVersion() == 3);
 }
 
 TEST_CASE("block lengths: the layouts the engines encode")
@@ -79,6 +82,8 @@ TEST_CASE("block lengths: the layouts the engines encode")
     CHECK(money::CoreConfigReport::Markets::sbeBlockLength() == 103); // haltedBy (1) appended in v14
     CHECK(money::CoreConfigReport::Markets::haltedByEncodingOffset() == 102);
     CHECK(money::RegisterSession::sbeBlockLength() == 31);
+    CHECK(money::QueryFeedPosition::sbeBlockLength() == 16);  // differingDuplicatesSeen
+    CHECK(money::FeedPositionReport::sbeBlockLength() == 75); // the differing duplicates (count, seq, identity), the last comparable seq
     CHECK(money::MeDispatchBatch::Dispatches::sbeBlockLength() == 97); // v7 was 89: executeBeforeUs appended in v14
     CHECK(me::ClusterHeartbeat::sbeBlockLength() == 17);     // v11 was 9: meEpoch appended
     CHECK(me::EngineConfig::sbeBlockLength() == 35);         // v11 was 17: four v12 root fields
@@ -254,7 +259,7 @@ TEST_CASE("MeDispatch entry -> DurableOrderCommand: the one-to-one copy equals m
     mine.resize(me::MessageHeader::encodedLength() + command.encodedLength());
     CHECK(mine == JAVA_DURABLE_ORDER_COMMAND);
     me::MessageHeader meHeader(bytes(mine), 0, mine.size(), 0);
-    CHECK(meHeader.version() == 14); // this build speaks v14, the ME's wire floor
+    CHECK(meHeader.version() == 15); // this build speaks v15, the ME's wire floor
 }
 
 TEST_CASE("ClusterHeartbeat (block 17, sentAtUs) decodes with the frame's own blockLength and version")
@@ -263,7 +268,7 @@ TEST_CASE("ClusterHeartbeat (block 17, sentAtUs) decodes with the frame's own bl
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 21);
     CHECK(h.blockLength() == 17);
-    CHECK(h.version() == 14);
+    CHECK(h.version() == 15);
     me::ClusterHeartbeat hb(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(hb.nodeId() == 2);
     CHECK(hb.sentAtUs() == 1'700'000'000'123'456LL);
@@ -280,43 +285,13 @@ TEST_CASE("ClusterHeartbeat (block 17, sentAtUs) decodes with the frame's own bl
     CHECK(mine == golden);
 }
 
-TEST_CASE("OrderStatusBatch: Java golden decodes entry by entry through the generated codec")
-{
-    std::vector<std::uint8_t> golden = JAVA_ORDER_STATUS_BATCH;
-    me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
-    CHECK(h.templateId() == 24);
-    CHECK(h.version() == 14);
-    me::OrderStatusBatch batch(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
-    CHECK(batch.marketId() == 7);
-    CHECK(batch.sentAtUs() == 1'700'000'000'456'789LL);
-    auto &orders = batch.orders();
-    REQUIRE(orders.count() == 2);
-    int i = 0;
-    while (orders.hasNext())
-    {
-        orders.next();
-        CHECK(orders.orderId() == 9000 + i);
-        CHECK(orders.userId() == 3000 + i);
-        CHECK(orders.status() == me::OrderStatus::PARTIALLY_FILLED);
-        CHECK(orders.price() == 700'000'000LL + i);
-        CHECK(orders.remainingQty() == 100 + i);
-        CHECK(orders.filledQty() == 200 + i);
-        CHECK(orders.side() == me::OrderSide::ASK);
-        CHECK(orders.omsOrderId() == 4000 + i);
-        CHECK(orders.statusSeq() == 500 + i);
-        CHECK(orders.rejectReason() == 0);
-        CHECK(orders.egressSeq() == 600 + i);
-        CHECK(orders.clusterTimeUs() == 1'700'000'000'000'000LL + i);
-        i++;
-    }
-    CHECK(i == 2);
-}
-
-TEST_CASE("ME journal codecs are generated: schemaId 4 v2, templates 1..5")
+TEST_CASE("ME journal codecs are generated: schemaId 4 v3, templates 1..6")
 {
     CHECK(journal::Trade::sbeTemplateId() == 1);
     CHECK(journal::Trade::sbeSchemaId() == 4);
-    CHECK(journal::Trade::sbeSchemaVersion() == 2);
+    CHECK(journal::Trade::sbeSchemaVersion() == 3);
+    CHECK(journal::MarketAdded::sbeTemplateId() == 6);
+    CHECK(journal::MarketAdded::sbeBlockLength() == 72);
     // v2: the cluster time is clusterTimeUs (epoch microseconds), at the offsets the v1 timestamp had
     CHECK(journal::Trade::clusterTimeUsEncodingOffset() == 85);
     CHECK(journal::Terminal::clusterTimeUsEncodingOffset() == 45);
@@ -324,37 +299,30 @@ TEST_CASE("ME journal codecs are generated: schemaId 4 v2, templates 1..5")
 }
 
 // ============================================================================================================
-// The templates. The forwarder reads 22 / 25 / 26 by raw offsets and writes 60 with the
+// The templates. The forwarder reads 22 / 25 / 30 by raw offsets and writes 60 with the
 // generated encoder; these are the numbers the raw reads rest on (ForwarderCodec.cpp static_asserts the same).
 // ============================================================================================================
 
-TEST_CASE("market-data floors: ids, block lengths and group headers of 22, 25, 26 and 60")
+TEST_CASE("market-data floors: ids, block lengths and group headers of 22, 25, 30 and 60")
 {
     CHECK(me::BookSnapshot::sbeTemplateId() == 22);
-    CHECK(me::BookSnapshot::sbeBlockLength() == 44); // v13: clusterTimeUs ends the root (36 -> 44)
-    CHECK(me::BookSnapshot::bookVersionSinceVersion() == 4);
+    CHECK(me::BookSnapshot::sbeBlockLength() == 44); // term and epoch lead the root
     CHECK(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
-    CHECK(me::BookSnapshot::clusterTimeUsSinceVersion() == 13);
     CHECK(me::BookSnapshot::Bids::sbeBlockLength() == 20);
     CHECK(me::BookSnapshot::Asks::sbeBlockLength() == 20);
     CHECK(me::BookSnapshot::Bids::sbeHeaderSize() == 4);
     CHECK(me::BookSnapshot::Asks::sbeHeaderSize() == 4);
     CHECK(me::BookDelta::sbeTemplateId() == 25);
-    CHECK(me::BookDelta::sbeBlockLength() == 52); // v13: clusterTimeUs ends the root (44 -> 52)
-    CHECK(me::BookDelta::bookVersionSinceVersion() == 4);
+    CHECK(me::BookDelta::sbeBlockLength() == 52); // term and epoch lead the root
     CHECK(me::BookDelta::clusterTimeUsEncodingOffset() == 44);
-    CHECK(me::BookDelta::clusterTimeUsSinceVersion() == 13);
-    CHECK(me::BookDelta::fromVersionSinceVersion() == 4);
     CHECK(me::BookDelta::Changes::sbeBlockLength() == 22);
     CHECK(me::BookDelta::Changes::sbeHeaderSize() == 4);
-    CHECK(me::TradeExecutionBatch::sbeTemplateId() == 26);
-    CHECK(me::TradeExecutionBatch::sbeBlockLength() == 12);
-    CHECK(me::TradeExecutionBatch::Trades::sbeBlockLength() == 89);
-    CHECK(me::TradeExecutionBatch::Trades::sbeHeaderSize() == 4);
+    CHECK(me::LastTrade::sbeTemplateId() == 30);
+    CHECK(me::LastTrade::sbeBlockLength() == 44);
     CHECK(money::MarketTick::sbeTemplateId() == 60);
     CHECK(money::MarketTick::sbeBlockLength() == 52);
     CHECK(money::MarketTick::sbeSchemaId() == 2);
-    CHECK(money::MarketTick::sbeSchemaVersion() == 14);
+    CHECK(money::MarketTick::sbeSchemaVersion() == 15);
 }
 
 TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
@@ -363,7 +331,7 @@ TEST_CASE("BookSnapshot 20x20: Java golden decodes through the generated codec")
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 22);
     CHECK(h.blockLength() == 44);
-    CHECK(h.version() == 14);
+    CHECK(h.version() == 15);
     me::BookSnapshot s(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(s.marketId() == 3);
     CHECK(s.sentAtUs() == 1'700'000'000'000'000LL + 0x0000010203040506LL);
@@ -400,7 +368,7 @@ TEST_CASE("BookDelta 80 changes: Java golden decodes through the generated codec
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
     CHECK(h.templateId() == 25);
     CHECK(h.blockLength() == 52);
-    CHECK(h.version() == 14);
+    CHECK(h.version() == 15);
     me::BookDelta d(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
     CHECK(d.marketId() == 3);
     CHECK(d.sentAtUs() == 1'700'000'000'555'000LL);
@@ -429,44 +397,20 @@ TEST_CASE("BookDelta 80 changes: Java golden decodes through the generated codec
     CHECK(golden.size() == 8 + 52 + 4 + 80 * 22);
 }
 
-TEST_CASE("TradeExecutionBatch: Java golden decodes through the generated codec; the bad-group golden states 88")
+TEST_CASE("LastTrade: Java golden decodes through the generated codec")
 {
-    std::vector<std::uint8_t> golden = JAVA_TRADE_EXECUTION_BATCH_3;
+    std::vector<std::uint8_t> golden = JAVA_LAST_TRADE;
     me::MessageHeader h(bytes(golden), 0, golden.size(), 0);
-    CHECK(h.templateId() == 26);
-    CHECK(h.blockLength() == 12);
-    me::TradeExecutionBatch t(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
+    CHECK(h.templateId() == 30);
+    CHECK(h.blockLength() == 44);
+    CHECK(h.version() == 15);
+    me::LastTrade t(bytes(golden), 8, golden.size(), h.blockLength(), h.version());
+    CHECK(t.leadershipTermId() == 0x4142434445464748LL);
+    CHECK(t.meEpoch() == 0x5152535455565758LL);
     CHECK(t.marketId() == 3);
-    CHECK(t.sentAtUs() == 1'700'000'000'777'000LL);
-    auto &trades = t.trades();
-    REQUIRE(trades.count() == 3);
-    const std::int64_t ids[3] = { 41, 43, 42 };
-    int i = 0;
-    while (trades.hasNext())
-    {
-        trades.next();
-        CHECK(trades.tradeId() == ids[i]);
-        CHECK(trades.takerOrderId() == 9000 + i);
-        CHECK(trades.makerOrderId() == 9100 + i);
-        CHECK(trades.takerUserId() == 3000 + i);
-        CHECK(trades.makerUserId() == 3100 + i);
-        CHECK(trades.price() == 1'499'000'000LL + 10 * i);
-        CHECK(trades.quantity() == 50'000'000LL + i);
-        CHECK(trades.takerSide() == me::OrderSide::ASK);
-        CHECK(trades.takerOmsOrderId() == 4000 + i);
-        CHECK(trades.makerOmsOrderId() == 4100 + i);
-        CHECK(trades.egressSeq() == 600 + i);
-        CHECK(trades.clusterTimeUs() == 1'700'000'000'000'000LL + i);
-        i++;
-    }
-    CHECK(i == 3);
-    // the golden is the same bytes except the group header's blockLength (offset 20) = 88
-    std::vector<std::uint8_t> bad = JAVA_TRADE_EXECUTION_BATCH_BAD_GROUP_BL;
-    REQUIRE(bad.size() == golden.size());
-    CHECK(bad[20] == 88);
-    CHECK(bad[21] == 0);
-    golden[20] = 88;
-    CHECK(bad == golden);
+    CHECK(t.tradeId() == 43);
+    CHECK(t.price() == 1'499'000'010LL);
+    CHECK(t.clusterTimeUs() == 1'699'999'999'777'000LL);
 }
 
 TEST_CASE("MarketTick 60: Java golden decodes, C++ re-encodes byte-equal")
@@ -476,7 +420,7 @@ TEST_CASE("MarketTick 60: Java golden decodes, C++ re-encodes byte-equal")
     CHECK(h.templateId() == 60);
     CHECK(h.blockLength() == 52);
     CHECK(h.schemaId() == 2);
-    CHECK(h.version() == 14);
+    CHECK(h.version() == 15);
     money::MarketTick t(bytes(golden), money::MessageHeader::encodedLength(), golden.size(), h.blockLength(), h.version());
     CHECK(t.marketId() == 3);
     CHECK(t.bookVersion() == 0x0102030405060708LL);
@@ -520,6 +464,15 @@ std::string schemaName(std::uint8_t raw)
 
 }
 
+TEST_CASE("the core's refusal reasons are named from the schema, a later one by its number")
+{
+    using cluster_tools::sbe_adapter::coreRejectReasonName;
+    CHECK(coreRejectReasonName(money::CoreRejectReason::UNREGISTERED_SESSION) == "UNREGISTERED_SESSION");
+    CHECK(coreRejectReasonName(cluster_tools::sbe_adapter::CORE_REJECT_EXCHANGE_HELD) == "EXCHANGE_HELD");
+    CHECK(coreRejectReasonName(cluster_tools::sbe_adapter::CORE_REJECT_EXCHANGE_SEALED) == "EXCHANGE_SEALED");
+    CHECK(coreRejectReasonName(200) == "unknown 200");
+}
+
 TEST_CASE("the printed names of the gate and halt codes are the money schema's, for every byte")
 {
     namespace names = cluster_tools::domain::core_names;
@@ -534,7 +487,7 @@ TEST_CASE("the printed names of the gate and halt codes are the money schema's, 
     }
     CHECK(names::gateReasons(0) == "none");
     CHECK(names::gateReasons((1u << 9) | (1u << 10) | (1u << 11)) == "START_CHECK, CORE_BEHIND, MATCH_BEHIND");
+    CHECK(names::gateReasons((1u << 0) | (1u << 12)) == "ADMIN, BOOK_PENDING");
     CHECK(names::gateReasons((1u << 5) | (1u << 13)) == "GENESIS, NO_MATCHING");
-    CHECK(names::gateReasons(1u << 12) == "unknown 12"); // reserved
     CHECK(names::gateReasons((1u << 5) | (1u << 31)) == "GENESIS, unknown 31");
 }

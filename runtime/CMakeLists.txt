@@ -3,7 +3,7 @@
 #
 #   cluster_tools::runtime                  (every configuration, pure POSIX) Supervisor (main's sigtimedwait loop,
 #                                           duty watchdog, stop path, exit seam, NonBlockingLogWriter), HttpServer,
-#                                           LogRing, JournalLine, StatusBoardT, IdleStrategy, DriverTimeout,
+#                                           LogRing, JournalLine, RepeatedErrorLog, StatusBoardT, IdleStrategy, DriverTimeout,
 #                                           DirProbe, StorageStarvation; header-only parts plus one static library.
 #   cluster_tools::runtime_aeron            (WITH_AERON) ConductorWatch, the client-conductor heartbeat check.
 #   cluster_tools::runtime_embedded_driver  (WITH_AERON and CT_BUILD_MEDIA_DRIVER) the embedded media driver: an
@@ -18,7 +18,7 @@
 #
 # Headers install under include/cluster_tools/runtime/; the namespace is cluster_tools::runtime.
 
-add_library(ct_runtime STATIC src/HttpServer.cpp src/JournalLine.cpp src/Supervisor.cpp)
+add_library(ct_runtime STATIC src/HttpServer.cpp src/JournalLine.cpp src/RepeatedErrorLog.cpp src/Supervisor.cpp)
 add_library(cluster_tools::runtime ALIAS ct_runtime)
 set_target_properties(ct_runtime PROPERTIES EXPORT_NAME runtime)
 target_include_directories(ct_runtime PUBLIC
@@ -42,6 +42,13 @@ if(BUILD_TESTING)
     target_include_directories(ct_runtime_journal_line_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
     target_compile_options(ct_runtime_journal_line_tests PRIVATE -Wall -Wextra)
     add_test(NAME runtime.journal_line COMMAND ct_runtime_journal_line_tests)
+
+    # A flood of log lines hides neither the first error of a kind nor a CRITICAL record
+    add_executable(ct_runtime_log_flood_tests tests/LogFloodTest.cpp)
+    target_link_libraries(ct_runtime_log_flood_tests PRIVATE ct_runtime)
+    target_include_directories(ct_runtime_log_flood_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    target_compile_options(ct_runtime_log_flood_tests PRIVATE -Wall -Wextra)
+    add_test(NAME runtime.log_flood COMMAND ct_runtime_log_flood_tests)
 endif()
 
 # The embedded driver's one source file: the build tree's ct-forwarder and ct-bridge compile it into their final targets

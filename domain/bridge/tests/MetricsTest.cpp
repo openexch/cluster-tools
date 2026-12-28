@@ -7,29 +7,6 @@
 
 using namespace ct_bridge_test;
 
-TEST_CASE("MetricsTest.recordingStartStepBackIsCounted")
-{
-    // 11a.13: a later recording of a source whose first seq is below an earlier recording's first seq
-    Rig rig(1);
-    rig.core.bound = EPOCH;
-    rig.core.cursor = 2;
-    SimRecording &a = rig.archive(0).record();
-    for (std::int64_t s = 3; s <= 10; ++s)
-    {
-        rig.archive(0).append(a, makeFrame(TEMPLATE_TRADE, s, EPOCH, 64 * s));
-    }
-    rig.archive(0).stop(a);
-    SimRecording &b = rig.archive(0).record();
-    for (std::int64_t s = 2; s <= 20; ++s) // starts at 2, below the earlier recording's first seq 3
-    {
-        rig.archive(0).append(b, makeFrame(TEMPLATE_TRADE, s, EPOCH, 64 * s));
-    }
-    rig.up();
-    REQUIRE(rig.runUntil([&] { return rig.core.cursor == 20; }));
-    const std::uint64_t stepbacks = BridgeMetrics::get(rig.metrics.recordingStartStepBack);
-    CHECK(stepbacks == 1);
-}
-
 TEST_CASE("MetricsTest.everySeriesHasItsFixedLabels")
 {
     for (unsigned i = 0; i < static_cast<unsigned>(FrameKind::COUNT); ++i)
@@ -45,7 +22,7 @@ TEST_CASE("MetricsTest.everySeriesHasItsFixedLabels")
         CHECK(std::strcmp(badReasonLabel(static_cast<BadReason>(i)), "?") != 0);
     }
     // The BadReason table grew by one (COUNT-indexed metric arrays and labels resize)
-    CHECK(static_cast<unsigned>(BadReason::COUNT) == 13);
+    CHECK(static_cast<unsigned>(BadReason::COUNT) == 14);
     CHECK(std::strcmp(badReasonLabel(BadReason::FOREIGN_JOURNAL_HEAD), "foreign_journal_head") == 0);
     CHECK(std::strcmp(badReasonLabel(BadReason::STALE_EPOCH_PREFIX), "stale_epoch_prefix") == 0);
     CHECK(std::strcmp(haltDetailName(HaltDetail::NONE), "NONE") == 0);
@@ -66,16 +43,18 @@ TEST_CASE("MetricsTest.everySeriesHasItsFixedLabels")
     }
     CHECK(std::strcmp(bridgeHaltName(BridgeHalt::CORE_BEHIND), "CORE_BEHIND") == 0);
     BridgeMetrics m;
-    CHECK(m.forwarded.size() == 6);
-    CHECK(m.skipped.size() == 5);
+    CHECK(m.forwarded.size() == 7);
+    CHECK(m.skipped.size() == 6);
     CHECK(m.feedHaltsSent.size() == 6); // no slot for CORE_BEHIND: a bridge never sends it
-    CHECK(m.haltRecovered.size() == 6);
-    CHECK(m.fences.size() == 9);
-    CHECK(m.settleRejected.size() == 10);
+    CHECK(m.haltRecovered.size() == 7);
+    CHECK(m.fences.size() == 11);
+    CHECK(m.settleRejected.size() == 11);
     CHECK(m.sourceVerdicts.size() == MAX_SOURCES);
-    CHECK(m.sourceBad.size() == 13); // + foreign_journal_head
+    CHECK(m.sourceBad.size() == 14);
     CHECK(frameKindOf(61) == FrameKind::K61);
     CHECK(frameKindOf(68) == FrameKind::K68);
+    CHECK(frameKindOf(69) == FrameKind::K69);
+    CHECK(frameKindOf(70) == FrameKind::COUNT);
     CHECK(frameKindOf(66) == FrameKind::COUNT);
     // a run moves the series it owns
     Rig rig(1);

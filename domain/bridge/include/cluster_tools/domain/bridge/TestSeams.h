@@ -59,6 +59,19 @@ enum class Rule : unsigned
     GRACE_OFF,              // RED shape: a hole with a lagging source halts at once
     BEHIND_PARK_FIRST_CONFIGURED, // RED shape (pre)
     DWELL_FROM_ATTACH,      // RED shape (pre): the dwell starts at the attach (a stale backlog counts)
+    SCOUT_OFF,              // no second reader: a lagging source is never noticed
+    SCOUT_UNUSABLE_FOR_GOOD, // RED shape: a source found unusable at e is not looked at again while the feed stands still
+    SILENCE_IS_PROOF,       // RED shape: a quiet source is BEHIND, the bridge leaves it for the next one
+    SCOUT_GRACE_OFF,        // RED shape: the scout takes over at once, the followed source gets no time
+    SCOUT_ANY_EPOCH,        // RED shape: a record of another epoch is taken as the missing one
+    SCOUT_ADOPT_BLIND,      // RED shape: the old source is released although the record was not forwarded
+    SCOUT_CLOSES_AT_ONCE,   // RED shape: the scout is closed as soon as the followed source delivers
+    SCOUT_NEVER_HURRIES,    // RED shape: a core cursor past ours does not shorten the visits
+    SCOUT_VERDICT_OFF,      // RED shape: a hole the scout sees is no verdict: the bridge waits silently
+    SCOUT_LOOKS_AGAIN_AT_ONCE, // RED shape: an unusable source is opened again at every new record
+    SCOUT_DURING_A_SWITCH,  // RED shape: a scout opens on the source a switch is on its way to
+    STRAY_ATTACH_FOLLOWED,  // RED shape: the late attach of a closed scout is taken for the followed source
+    SCOUT_VERDICT_HALTS,    // RED shape: the scout's verdicts alone decide a halt
     // Halt machine (13.7)
     HALT_FIELDS_ZERO,       // RED shape: GAP with seen == expected
     HALT_FLUSH_OFF,         // RED shape: the FeedHalt is offered before the pre-halt staging
@@ -76,7 +89,6 @@ enum class Rule : unsigned
     FENCE_PER_REJECT,       // RED shape (pre): one fence (and query) per SettleRejected
     HALT_KEEP_ALWAYS,       // RED shape: a fence keeps the halt even when C' < e - 1
     REGISTRATION_GATE_OFF,  // a sync starts without the new term's registration
-    STEPBACK_COUNTER_OFF,
     // the 2026-10-31 review fixes
     CONFIRM_REQUERY,        // RED shape: every decision re-queries and the source keeps reading
     STORM_TRIED_AT_SWITCH,  // RED shape: a source is "tried" when switched to; no CORE_REFUSED retry
@@ -84,26 +96,42 @@ enum class Rule : unsigned
     STALE_PREFIX_FOREIGN,   // RED shape: a foreign frame before any own-epoch frame is FOREIGN
     REFUSAL_VERIFY_OFF,     // a refusal on a memo read is believed at once (a false SOURCE_SCHEMA)
     // 4.1 rule 8 and 3.3
-    SUCCESSOR_WALK_OFF, // R1 off: a halted re-scan decides HOLED / BAD on the holed recording
-    STEP_BACK_OFF, // R2 off: no memo-free re-read after a FILL successor's f + 1 is missing
     SCHEMA_RESCAN_OFF, // R0 off: HALTED(SOURCE_SCHEMA) never re-scans
-    SEEN_FROM_FIRST_RECORDING_ONLY, // RED shape: the walk keeps the first recording's seen (not the min)
-    MARKER_NEVER_RESET, // RED shape: successorsTried / steppedBack survive a sync start
     RELIST_ON_EPOCH_HALT, // RED shape: HALTED(EPOCH_MISMATCH) re-scans and re-lists
     RELIST_EVERY_TICK, // RED shape: a halted bridge re-lists its source on every tick
     GENESIS_EXIT_UNCOUNTED, // Off: the genesis exit of EPOCH_MISMATCH is not counted
-    SUCCESSOR_WALK_WHILE_STREAMING, // RED shape: a streaming hole walks the later recordings instead of rotating
     FEEDHALT_PROMPT, // a timing seam, not a rule (tc_slowhalt): off = the FeedHalt is offered 5 s after HALTING
     RESCAN_EXIT_A_OFF, // RED shape: a re-scan's reports never take exit (a) at a quiet head
     MIRROR_FIRST_HALT_REASON, // RED shape (4R rule 6): the core halt mirror keeps the first halted report's reason
     // the fixes
-    TAINT_VERIFY_OFF, // Taint rule off: a non-linear read of a source a walk passed a bad recording on is believed
-    TAINT_HALTED_EXEMPT, // RED shape: the taint rule skips every read while a halt is active
-    TAINT_NEVER_CLEARS, // RED shape (C4): the taint survives a linear read past the bad recording
     GAP_RELATCH_OFF, // RED shape: an acked GAP FeedHalt is never re-offered after a premature 76 {GAP, 0}
     CORE_BEHIND_HOLD_OFF, // RED shape: a report halted with CORE_BEHIND is treated like any other halt of the core
     //
-    FOREIGN_HEAD_WALKS, // RED shape (off): a SCHEMA refusal of the first frame of a read is a bad copy the re-scan walks past
+    FOREIGN_HEAD_WALKS, // RED shape (off): a SCHEMA refusal of the first frame of a read is an ordinary bad copy
+    CURSOR_CHECK_OFF, // the record at the cursor is not offered again after a change of the source or its recording
+    CURSOR_DIFFERENCE_IGNORED, // RED shape: whatever the core counts after that offer, the record agrees
+    OLD_GENESIS_NOT_SEEN, // a new genesis is judged by the frames read alone
+    CURSOR_CHECK_LATE,     // the record at the cursor is compared only when the next one is there
+    CURSOR_ASKED_UNCOVERED, // the next record is offered although the core has not answered for what was sent before it
+    CURSOR_ASKED_AHEAD,    // the record at `last` is offered although the core may not have it, or what was sent before it
+    EARLY_ATTACH_KEPT, // an attach asked for before the cursor was known reads from the oldest recording
+    CURSOR_CHECK_OVERTAKEN, // a source that agreed sends the next record while the core is asked about another one
+    CURSOR_AGREED_ONCE, // RED shape: one agreement for all sources: two that hold the next record ask for ever
+    CURSOR_SYNC_TRUSTED, // a new sync goes on without the comparison
+    CURSOR_ANSWER_OF_ANY_LANE, // RED shape: another bridge's differing record is taken for this one's
+    CURSOR_SKIPPED_ASKED, // RED shape: the record at the cursor is offered also where the core knows none (an operator skipped it)
+    CURSOR_WINDOW_OFF, // an unchanged count agrees although the cursor may have left the record behind before it arrived
+    CURSOR_NUMBER_GONE, // an unchanged count agrees although the core does not name the record any more
+    NOTHING_TO_COMPARE_AGREES, // RED shape: a core that knows none of the records it applied is taken for one that agrees
+    CURSOR_ABSENT_AGREES, // after a difference of its own, an archive without the record at the cursor is read on
+    DIFFERENCES_IGNORED,  // a differing record that no question is open about is not noticed in the reports
+    LANE_DIFFERS_IGNORED, // the core's refusal of a differing bridge is only counted
+    QUERY_STATES_LAST_COUNT, // RED shape: every query states the last report's count, compared or not
+    OTHER_HISTORY_FORGOTTEN, // the recording that differed is asked about at every re-scan
+    OTHER_HISTORY_FOR_EVER,  // no re-scan of a halt for another history
+    OTHER_HISTORY_HALTS_AGAIN, // RED shape: each such re-scan ends in a new FeedHalt
+    REFUSAL_PROVES_E, // RED shape: any refusal of a source counts as proof that e exists
+    SCOUT_NEEDS_BACKLOG_ZERO, // RED shape: an emptied archive is judged by its old backlog
     // adapters/sbe BridgeCodec (13.11-13.16)
     CODEC_SWAP_TAKER_MAKER_ORDER, // RED shape: takerOrderId and makerOrderId swapped
     CODEC_ENUM_GET,         // RED shape: an E::get path (raw 2..255 throws or clamps)

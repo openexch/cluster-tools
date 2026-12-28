@@ -111,8 +111,7 @@ int main(int argc, char **argv)
     sink.epoch = epoch;
     int failures = 0;
     {
-        aa::SourceSet set(*parsed.settings, aeron, monitor, [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); },
-            metrics, nullptr, {}, follow);
+        aa::SourceSet set(*parsed.settings, aeron, monitor, metrics, nullptr, {}, follow);
         set.start(std::chrono::steady_clock::now());
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (sink.seqs.size() < want && std::chrono::steady_clock::now() < deadline)

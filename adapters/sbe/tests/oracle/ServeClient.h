@@ -112,6 +112,8 @@ public:
     enum Op : std::uint8_t { BOOT = 1, OPEN_BRIDGE = 2, FRAME = 3, QUERY = 4, ROUND = 5, FINISH = 6, QUIT = 7, DUMP = 8,
         ADMIN_OPEN = 9, ERR = 0xFF };
 
+    static constexpr std::uint32_t MAX_REPLY = 16 * 1024 * 1024;
+
     ServeClient(const std::string &java, const std::string &jar, const std::string &errLog)
     {
         int in[2], out[2];
@@ -181,9 +183,26 @@ public:
         msg.insert(msg.end(), payload.begin(), payload.end());
         writeAll(msg.data(), msg.size());
         std::uint8_t head[5];
-        readAll(head, 5);
-        const std::uint32_t length = static_cast<std::uint32_t>(head[0]) | (static_cast<std::uint32_t>(head[1]) << 8) |
-            (static_cast<std::uint32_t>(head[2]) << 16) | (static_cast<std::uint32_t>(head[3]) << 24);
+        std::uint32_t length = 0;
+        for (;;)
+        {
+            readAll(head, 5);
+            length = static_cast<std::uint32_t>(head[0]) | (static_cast<std::uint32_t>(head[1]) << 8) |
+                (static_cast<std::uint32_t>(head[2]) << 16) | (static_cast<std::uint32_t>(head[3]) << 24);
+            if (length >= 1 && length <= MAX_REPLY)
+            {
+                break;
+            }
+            // no reply is that long: the core's own log goes to the same stdout, a line ("[WARN ] ...") at a time
+            if ('[' != head[0])
+            {
+                throw std::runtime_error("serve reply length " + std::to_string(length));
+            }
+            for (std::uint8_t c = head[4]; '\n' != c;)
+            {
+                readAll(&c, 1);
+            }
+        }
         Bytes body(length - 1);
         if (!body.empty())
         {

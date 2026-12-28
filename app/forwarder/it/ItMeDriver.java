@@ -3,12 +3,10 @@
 // ItMeDriver.java ...), split from ItCoreDriver because the two jars pin different Aeron versions (assumption 3).
 //
 //   genesis <aeronDir> <ingress> <genesisId> <ledgerCapacity>
-//       ME ADMIN: EngineConfig FRESH, behaviour 2, the given genesisId and commandLedgerCapacity, maxWireVersion 14,
+//       ME ADMIN: EngineConfig FRESH, behaviour 2, the given genesisId and commandLedgerCapacity, maxWireVersion 15,
 //       market 1 (the one the T1 load trades); then waits for a ClusterHeartbeat carrying meEpoch = genesisId.
 //   epoch <aeronDir> <ingress>
 //       prints "EPOCH <meEpoch>" from the first ClusterHeartbeat with a non-zero epoch (an ADMIN session).
-//   open-orders <aeronDir> <ingress> <outFile>
-//       ME ADMIN RequestOpenOrdersSnapshot 7: writes "orderId omsOrderId" per resting leg; prints "OPEN legs=N".
 //   resend <aeronDir> <meIngress> <frame.bin> [count]
 //       For the T1-F re-send drill: opens an ME FORWARDER session on T1_ME_FORWARDER_KEY (the
 //       runner's 8:FORWARDER, a key no forwarder uses; the ADMIN session of `epoch` is NOT reused) and takes it through
@@ -20,7 +18,7 @@
 //       "REPLY template=T count=K" per template (or "REPLY none"). A hello refusal exits 78 with the reason
 //       ("HELLO REFUSED <reason>": the credential rejected, or no hello within 10 s).
 //   book <aeronDir> <ingress>
-//       Opens an ME ADMIN session (the open itself triggers a resnapshot, ACS:1613-1616), waits
+//       Opens an ME FORWARDER session on T1_ME_FORWARDER_KEY with its market data stream (the open itself triggers a resnapshot), waits
 //       for one BookSnapshot 22 of every configured market (T1_ME_MARKETS) or 2 s, prints per market
 //       "BOOK market=<m> version=<v> bid=<b> ask=<a>" (bid=0 ask=0 for a versioned empty book after) or
 //       "BOOK market=<m> none" (no snapshot: the market was never versioned), closes. Raw little-endian reads.
@@ -39,16 +37,16 @@ import com.match.infrastructure.generated.EngineConfigEncoder;
 import com.match.infrastructure.generated.EngineImpl;
 import com.match.infrastructure.generated.MessageHeaderDecoder;
 import com.match.infrastructure.generated.MessageHeaderEncoder;
-import com.match.infrastructure.generated.OpenOrdersSnapshotDecoder;
-import com.match.infrastructure.generated.RequestOpenOrdersSnapshotEncoder;
 import com.openexchange.cluster.auth.ClusterCredentials;
+import io.aeron.Aeron;
+import io.aeron.FragmentAssembler;
+import io.aeron.Subscription;
 import io.aeron.cluster.client.AeronCluster;
 import io.aeron.cluster.client.EgressListener;
 import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
-import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -62,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 public final class ItMeDriver {
 
     private static final long TIMEOUT_MS = 30_000;
+    private static final int MARKET_DATA_STREAM_ID = 1103;
     // Only market 1 carries the T1 load (ItCoreDriver load), so the ME creates one book (the array book allocates
     // every price level up front: 0.01 .. 100.00 in 0.01 steps = 1e4 levels).
     // T1_ME_MARKETS (1..5) configures more markets, which no command touches (the markets 2..5 lines).
@@ -83,19 +82,40 @@ public final class ItMeDriver {
         final UnsafeBuffer out = new UnsafeBuffer(new byte[4096]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         long lastKeepAlive = System.currentTimeMillis();
+        Aeron ownAeron;            // null without market data: AeronCluster opens its own
+        Subscription marketData;
+        final FragmentAssembler marketDataAssembler = new FragmentAssembler(this::onMarketData);
 
         Session(final String aeronDir, final String ingress) throws InterruptedException, HelloRefused {
-            this(aeronDir, ingress, "T1_ME_ADMIN_KEY", false);
+            this(aeronDir, ingress, "T1_ME_ADMIN_KEY", false, false);
+        }
+
+        /** With the market data stream, which only a FORWARDER or a GATEWAY session gets. */
+        static Session withMarketData(final String aeronDir, final String ingress) throws InterruptedException, HelloRefused {
+            return new Session(aeronDir, ingress, "T1_ME_FORWARDER_KEY", false, true);
         }
 
         /** failFastOnAuth: an authentication rejection is a HelloRefused at once (resend), not a retried connect. */
-        Session(final String aeronDir, final String ingress, final String keyEnv, final boolean failFastOnAuth)
+        Session(final String aeronDir, final String ingress, final String keyEnv, final boolean failFastOnAuth,
+                final boolean withMarketData)
                 throws InterruptedException, HelloRefused {
             final String spec = System.getenv(keyEnv);
             if (spec == null) {
                 throw new IllegalStateException(keyEnv + " is not set");
             }
             final ClusterCredentials credentials = ClusterCredentials.fromSpec(spec);
+            final String host = System.getenv().getOrDefault("T1_LOCAL_HOST", "localhost");
+            String egressChannel = "aeron:udp?endpoint=" + host + ":0";
+            if (withMarketData) {
+                // both streams come to one address and port: a free port, named by both subscriptions
+                try (java.net.DatagramSocket socket = new java.net.DatagramSocket(0)) {
+                    egressChannel = "aeron:udp?endpoint=" + host + ":" + socket.getLocalPort();
+                } catch (final java.net.SocketException e) {
+                    throw new IllegalStateException("no free port", e);
+                }
+                ownAeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(aeronDir));
+                marketData = ownAeron.addSubscription(egressChannel, MARKET_DATA_STREAM_ID);
+            }
             AeronCluster c = null;
             RuntimeException last = null;
             final long deadline = System.currentTimeMillis() + 60_000;
@@ -104,7 +124,8 @@ public final class ItMeDriver {
                     c = AeronCluster.connect(new AeronCluster.Context()
                             .credentialsSupplier(credentials.sessionSupplier())
                             .egressListener(this)
-                            .egressChannel("aeron:udp?endpoint=" + System.getenv().getOrDefault("T1_LOCAL_HOST", "localhost") + ":0")
+                            .aeron(ownAeron)
+                            .egressChannel(egressChannel)
                             .ingressChannel("aeron:udp?term-length=4m|mtu=8192")
                             .aeronDirectoryName(aeronDir)
                             .ingressEndpoints(ingress)
@@ -133,8 +154,17 @@ public final class ItMeDriver {
             frames.add(b);
         }
 
+        private void onMarketData(final DirectBuffer buffer, final int offset, final int length, final Header h) {
+            final byte[] b = new byte[length];
+            buffer.getBytes(offset, b);
+            frames.add(b);
+        }
+
         void poll() {
             client.pollEgress();
+            if (marketData != null) {
+                marketData.poll(marketDataAssembler, 64);
+            }
             final long now = System.currentTimeMillis();
             if (now - lastKeepAlive >= 500) {
                 client.sendKeepAlive();
@@ -179,6 +209,9 @@ public final class ItMeDriver {
         @Override
         public void close() {
             client.close();
+            if (ownAeron != null) {
+                ownAeron.close();
+            }
         }
     }
 
@@ -208,7 +241,7 @@ public final class ItMeDriver {
         }
         System.out.println("FRAME bytes=" + frame.length + " template=" + fh.templateId() + " version=" + fh.version()
                 + " sha256=" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(frame)));
-        try (Session fwd = new Session(aeronDir, ingress, "T1_ME_FORWARDER_KEY", true)) {
+        try (Session fwd = new Session(aeronDir, ingress, "T1_ME_FORWARDER_KEY", true, false)) {
             // M2: wait for the hello on this session; nothing is offered before it
             final long start = System.currentTimeMillis();
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
@@ -263,7 +296,7 @@ public final class ItMeDriver {
             final EngineConfigEncoder e = new EngineConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
                     .configVersion(1L).impl(EngineImpl.ARRAY).bookCapacity(65_536L).maxMatchesPerOrder(10_000L)
                     .maxOrdersPerLevel(0L).behaviorVersion(2L).commandLedgerCapacity(capacity).genesisId(genesisId)
-                    .maxWireVersion(14);
+                    .maxWireVersion(15);
             final EngineConfigEncoder.MarketsEncoder m = e.marketsCount(SYMBOLS.length);
             for (int i = 0; i < SYMBOLS.length; i++) {
                 m.next().marketId(i + 1).minPrice(1_000_000L).maxPrice(10_000_000_000L).tickSize(1_000_000L).symbol(SYMBOLS[i]);
@@ -280,56 +313,11 @@ public final class ItMeDriver {
         }
     }
 
-    private static void openOrders(final String aeronDir, final String ingress, final Path outFile) throws Exception {
-        try (Session admin = new Session(aeronDir, ingress)) {
-            final long requestId = System.nanoTime();
-            final RequestOpenOrdersSnapshotEncoder e = new RequestOpenOrdersSnapshotEncoder()
-                    .wrapAndApplyHeader(admin.out, 0, admin.header).requestId(requestId);
-            admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
-            final MessageHeaderDecoder h = new MessageHeaderDecoder();
-            final OpenOrdersSnapshotDecoder d = new OpenOrdersSnapshotDecoder();
-            final List<long[]> legs = new ArrayList<>();
-            boolean last = false;
-            int seen = 0;
-            final long deadline = System.currentTimeMillis() + TIMEOUT_MS;
-            while (!last && System.currentTimeMillis() < deadline) {
-                admin.poll();
-                for (; seen < admin.frames.size(); seen++) {
-                    final UnsafeBuffer b = new UnsafeBuffer(admin.frames.get(seen));
-                    h.wrap(b, 0);
-                    if (h.templateId() != OpenOrdersSnapshotDecoder.TEMPLATE_ID) {
-                        continue;
-                    }
-                    d.wrapAndApplyHeader(b, 0, h);
-                    if (d.requestId() != requestId) {
-                        continue;
-                    }
-                    for (final OpenOrdersSnapshotDecoder.OrdersDecoder o : d.orders()) {
-                        legs.add(new long[] {o.orderId(), o.omsOrderId()});
-                    }
-                    if (d.isLast() != 0) {
-                        last = true;
-                    }
-                }
-                Thread.onSpinWait();
-            }
-            if (!last) {
-                throw new IllegalStateException("OpenOrdersSnapshot incomplete");
-            }
-            try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(outFile))) {
-                for (final long[] l : legs) {
-                    w.println(l[0] + " " + l[1]);
-                }
-            }
-            System.out.println("OPEN legs=" + legs.size());
-        }
-    }
-
     private static final java.nio.ByteOrder LE = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     /** One BookSnapshot per configured market (or 2 s), then the BOOK lines. */
     private static void book(final String aeronDir, final String ingress) throws Exception {
-        try (Session admin = new Session(aeronDir, ingress)) {
+        try (Session admin = Session.withMarketData(aeronDir, ingress)) {
             final int n = SYMBOLS.length;
             final String[] line = new String[n + 1];
             int have = 0;
@@ -344,11 +332,11 @@ public final class ItMeDriver {
                     }
                     final int block = b.getShort(0, LE) & 0xFFFF;
                     final int p = 8;
-                    final int market = b.getInt(p, LE);
+                    final int market = b.getInt(p + 16, LE);
                     if (market < 1 || market > n || line[market] != null) {
                         continue;
                     }
-                    final long version = b.getLong(p + 28, LE);
+                    final long version = b.getLong(p + 44, LE);
                     final int bidsAt = p + block;
                     final int bidBlock = b.getShort(bidsAt, LE) & 0xFFFF;
                     final int nBids = b.getShort(bidsAt + 2, LE) & 0xFFFF;
@@ -369,9 +357,9 @@ public final class ItMeDriver {
         }
     }
 
-    /** (evidence): the book and trade frames of one ADMIN session for a while. */
+    /** (evidence): the book and trade frames of one FORWARDER session for a while. */
     private static void listen(final String aeronDir, final String ingress, final long seconds) throws Exception {
-        try (Session admin = new Session(aeronDir, ingress)) {
+        try (Session admin = Session.withMarketData(aeronDir, ingress)) {
             System.out.println("LISTEN open T=" + System.currentTimeMillis());
             int seen = 0;
             final long end = System.currentTimeMillis() + seconds * 1000;
@@ -389,25 +377,14 @@ public final class ItMeDriver {
                     if (tpl == 22) {
                         final int nb = b.getShort(p + block + 2, LE) & 0xFFFF;
                         final int at = p + block + 4 + nb * (b.getShort(p + block, LE) & 0xFFFF);
-                        System.out.println(t + " market=" + b.getInt(p, LE) + " bookVersion=" + b.getLong(p + 28, LE)
+                        System.out.println(t + " market=" + b.getInt(p + 16, LE) + " bookVersion=" + b.getLong(p + 44, LE)
                                 + " bids=" + nb + " asks=" + (b.getShort(at + 2, LE) & 0xFFFF));
                     } else if (tpl == 25) {
-                        System.out.println(t + " market=" + b.getInt(p, LE) + " bookVersion=" + b.getLong(p + 28, LE)
-                                + " from=" + b.getLong(p + 36, LE) + " changes=" + (b.getShort(p + block + 2, LE) & 0xFFFF));
-                    } else if (tpl == 26) {
-                        final int eb = b.getShort(p + block, LE) & 0xFFFF;
-                        final int cnt = b.getShort(p + block + 2, LE) & 0xFFFF;
-                        long maxId = 0;
-                        long price = 0;
-                        for (int i = 0; i < cnt; i++) {
-                            final long id = b.getLong(p + block + 4 + i * eb, LE);
-                            if (id > maxId) {
-                                maxId = id;
-                                price = b.getLong(p + block + 4 + i * eb + 40, LE);
-                            }
-                        }
-                        System.out.println(t + " market=" + b.getInt(p, LE) + " trades=" + cnt + " maxTradeId=" + maxId
-                                + " price=" + price);
+                        System.out.println(t + " market=" + b.getInt(p + 16, LE) + " bookVersion=" + b.getLong(p + 44, LE)
+                                + " from=" + b.getLong(p + 52, LE) + " changes=" + (b.getShort(p + block + 2, LE) & 0xFFFF));
+                    } else if (tpl == 30) {
+                        System.out.println(t + " market=" + b.getInt(p + 16, LE) + " tradeId=" + b.getLong(p + 20, LE)
+                                + " price=" + b.getLong(p + 28, LE));
                     }
                 }
                 Thread.onSpinWait();
@@ -423,9 +400,6 @@ public final class ItMeDriver {
                     break;
                 case "epoch":
                     epoch(args[1], args[2]);
-                    break;
-                case "open-orders":
-                    openOrders(args[1], args[2], Path.of(args[3]));
                     break;
                 case "book":
                     book(args[1], args[2]);

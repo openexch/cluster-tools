@@ -22,16 +22,15 @@ enum class Rule : unsigned
     CONFIG_MTU_DEFAULT,         // the ingress channel without mtu=8192 (the 2026-09-02 B shape)
     CONFIG_RETIRED_NAMES_IGNORED, // a retired name (AE_AUTH_CREDENTIAL, BRIDGE_AE_*) is not looked at
     HEALTH_HALTED_FROM_STATE,   // /health halted from the state (DOWN with a kept halt reads false)
-    ACKMAP_UNBOUNDED,           // the ack map grows without the 1M bound
     // 12.2 the agent
     REGISTRATION_GATE_OFF,      // onSessionUp at CONNECTED, before the registration ack
     FENCE_WAITS_REPORT_OFF,     // a NewLeaderEvent re-ups the session (onSessionUp) instead of fencing
     FENCE_DEFERRED,             // the NewLeader fence is applied after poll() returned (a flag)
     UP_FLAG_NEVER_RESET,        // upReportedFor is never reset (a re-registration in the same term is not re-upped)
     C4_RESTORES_PREVIOUS,       // C4 -> CONNECTED restores C3 without the new term's ack
-    LINK_MACHINE_IN_CALLBACK,   // onStateChange runs the link machine (domain calls inside the invoker)
     TERM_FILTER_OFF,            // rule S off: frames of another term reach the domain
     UNREGISTERED_IGNORED,       // OrderReject UNREGISTERED_SESSION is only counted
+    CLOSED_CORE_IS_A_BUG,       // the FeedHalt refusal of a closed core goes to the domain, which ends 70 (restarted)
     EXIT_CODES_ALL_70,          // every stop is 70 (the earlier reading)
     MALFORMED_IS_CONFIG_ERROR,  // a malformed 17 / 110 / 114 stops the process 78
     RECONNECT_WITHOUT_SESSION_DOWN, // a session loss reconnects without onSessionDown
@@ -43,12 +42,15 @@ enum class Rule : unsigned
     TAP_SWALLOWS,               // the observer tap counts a fault but does not forward it
     RESEND_NEW_CORRELATION,     // the app re-registers (new correlation id) when an ack is late
     DUPLICATE_IDENTITY_EXITS,   // A REJECTED DUPLICATE_IDENTITY exits 78 at once (no bounded retry)
+    DUPLICATE_BUDGET_CONNECTED_ONLY, // RED shape: a session the core closes with its refusal adds next to nothing
+    DUPLICATE_RETRY_GROWS,      // RED shape: the wait between two retries doubles up to 4 s
+    ALL_SLOTS_FULL_SILENT,      // RED shape: nobody says that every member refuses
+    REFUSED_REPLAY_EACH_LOGGED, // RED shape: every refused replay is logged
     DUPLICATE_BUDGET_WALL_CLOCK, // The 44 budget counts wall time (also disconnected), no new-session retry
     INFERRED_READS_LAST_ACK,    // The refusal kind is read from the cumulative acksRejected > 0
     DUP_EPISODE_NEVER_RESET,    // A registration does not end the DUPLICATE_IDENTITY episode
     // main
     WATCHDOG_OFF,               // the duty watchdog never fires
-    INVOKER_NO_BEAT,            // the archive invoker does not store the heartbeat
     CONDUCTOR_WATCH_OFF,        // the client-conductor heartbeat check never fires
     EMBEDDED_DIR_PER_PID,       // the embedded driver dir is per pid (a stale sibling is left behind)
     EMBEDDED_INSTANCE_LOCK,     // no instance lock: two same-id embedded starts both reclaim the dir

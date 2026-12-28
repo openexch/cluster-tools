@@ -18,7 +18,7 @@
 //
 // Duty: one agent iteration, the heartbeat every iteration (main's watchdog), the StatusBoard snapshot every
 // 100 ms, then the idle strategy when the iteration did no work (BRIDGE_IDLE_MODE, bridgeIdlePolicy: backoff =
-// runtime::BRIDGE_IDLE, spin 0, yield 10, park 1 ms; sleep = park 1 ms; busy_spin = never a yield or a sleep).
+// runtime::BRIDGE_IDLE, spin 100, yield 100, park 100 us; sleep = park 1 ms; busy_spin = never a yield or a sleep).
 // The stop flag is main's (SIGTERM / SIGINT). SIGHUP is the Supervisor's COUNT_ONLY policy: nothing reaches the agent.
 
 namespace cluster_tools { namespace app { namespace bridge {

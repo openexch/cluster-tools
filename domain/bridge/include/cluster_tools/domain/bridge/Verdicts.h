@@ -23,6 +23,7 @@ struct Verdict
     std::int64_t epoch = 0; // FOREIGN_EPOCH
     archive::FaultKind fault = archive::FaultKind::NONE;
     TimePoint since{};
+    bool provesE = false; // the source holds a record at or past e: e was written, whoever has it (HOLED always does)
 };
 
 class VerdictTable

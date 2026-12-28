@@ -459,7 +459,7 @@ TEST_CASE("ForwarderConfigTest.readmeExampleParses")
     CHECK(r.config.driverMode == DriverMode::EXTERNAL);
     // the env table names every driver key and the embedded tmpfs minimum
     for (const char *key : { "FWD_DRIVER_MODE", "AERON_DIR", "FWD_DRIVER_DIR", "FWD_DRIVER_TIMEOUT_MS", "FWD_INSTANCE_ID",
-             "FWD_IDLE_MODE", "FWD_MARKET_COUNT" })
+             "FWD_IDLE_MODE" })
     {
         CAPTURE(key);
         CHECK(section.find(std::string("| `") + key + "`") != std::string::npos);
@@ -574,6 +574,7 @@ TEST_CASE("ForwarderConfigTest.unknownFwdVariablesAreRefusedNamed")
     // ... and a typo is refused by name, once, sorted; a test build's own key passes only when it says so
     names.push_back("FWD_IDLE_MOD");
     names.push_back("FWD_CAPTURE_DIR");
+    CHECK(unknownForwarderSettings({ "FWD_MARKET_COUNT" }).size() == 1); // no market list: every id 1..64 is followed
     names.push_back("FWD_IDLE_MOD");
     const std::vector<std::string> refused = unknownForwarderSettings(names);
     REQUIRE(refused.size() == 2);
@@ -582,23 +583,4 @@ TEST_CASE("ForwarderConfigTest.unknownFwdVariablesAreRefusedNamed")
     const std::vector<std::string> capture = unknownForwarderSettings(names, { "FWD_CAPTURE_DIR" });
     REQUIRE(capture.size() == 1);
     CHECK(capture[0].find("FWD_IDLE_MOD") != std::string::npos);
-}
-
-TEST_CASE("ForwarderConfigTest.marketCountIsBoundedAndDefaultsToTheLegacyCatalog")
-{
-    auto env = validEnv();
-    CHECK(5 == parse(env).config.marketCount);
-    for (int count : { 1, 5, 6, 64 })
-    {
-        env["FWD_MARKET_COUNT"] = std::to_string(count);
-        const auto result = parse(env);
-        REQUIRE(result.ok());
-        CHECK(count == result.config.marketCount);
-    }
-    for (const char *bad : { "", " ", "0", "-1", " 5", "4.5", "2,3", "65", "2147483648" })
-    {
-        CAPTURE(bad);
-        env["FWD_MARKET_COUNT"] = bad;
-        CHECK(mentions(parse(env), "FWD_MARKET_COUNT must be an integer in 1..64"));
-    }
 }

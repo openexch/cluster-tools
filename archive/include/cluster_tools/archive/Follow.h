@@ -26,8 +26,8 @@ enum class SinkAction : std::uint8_t
     CONTINUE, // accepted, the poll goes on
     BREAK,    // accepted, the poll stops after it
     ABORT,    // not accepted, redelivered
-    // R1: consumed (the read moves past it, the poll goes on) but never a memo proof: a halted bridge's
-    // re-scan walks past a hole or a bad copy without letting a later resume land behind that bad copy
+    // Accepted, the poll goes on, but the record proves nothing: an owner that has yet to verify or commit it (the
+    // gateway's order projector) gives the proof itself, ResumeMemo::prove, when that is done.
     CONSUME
 };
 
@@ -43,14 +43,12 @@ struct JournalFrame
 {
     std::size_t sourceIndex = 0;
     RecordingKey key;
+    std::int64_t startPosition = 0;  // where the frame begins in the recording
     std::int64_t endPosition = 0;    // header position after the frame
     const std::uint8_t *bytes = nullptr; // valid during the call only
     std::size_t length = 0;
     Peek peek;
     bool readWasMemoFree = true;     // this attach started at chain index 0 at its start (5.2 rule 5)
-    // R1: the listing this read walks has a recording after this frame's (a halted bridge's re-scan walks
-    // past a hole or a refusal into it instead of deciding HOLED / BAD on this recording)
-    bool laterRecordings = false;
 };
 
 struct RefusedFrame
@@ -63,7 +61,6 @@ struct RefusedFrame
     std::size_t length = 0;
     bool hasPeek = false;            // rows 1-6 passed (a HEAD refusal)
     Peek peek;
-    bool laterRecordings = false;    // as JournalFrame::laterRecordings (R0 / R1)
     bool readWasMemoFree = true;     // as JournalFrame::readWasMemoFree
 };
 
@@ -157,6 +154,9 @@ public:
     virtual void onChainEmpty(std::size_t /*source*/) noexcept {}
     virtual void onChainExhausted(std::size_t /*source*/) noexcept {}
     virtual void onSourceRefused(std::size_t /*source*/, const Recording & /*recording*/) noexcept {}
+    // The archive gives nothing for now, or gives records again (ArchiveWait::NONE); each change once. A waiting source
+    // also reports onChainExhausted at every listing, like one that has nothing more to read.
+    virtual void onArchiveWait(std::size_t /*source*/, ArchiveWait /*wait*/, const RecordingKey &) noexcept {}
     // The epoch filter found a recording of another epoch (once per recording): it is not walked.
     virtual void onForeignEpochRecording(std::size_t /*source*/, const Recording & /*recording*/,
         std::int64_t /*epoch*/) noexcept {}
@@ -170,9 +170,11 @@ struct ConnectPoll
     ArchiveError error;
 };
 
+// list, startReplay and probe may answer "pending": the request is out, the same call is made again next iteration.
 struct ListResult
 {
     bool ok = false;
+    bool pending = false;
     std::vector<Recording> recordings;
     ArchiveError error;
 };
@@ -195,6 +197,7 @@ struct EndpointPoll
 struct StartResult
 {
     bool ok = false;
+    bool pending = false;
     std::int64_t replaySessionId = 0;
     ArchiveError error;
 };
@@ -216,7 +219,7 @@ struct AsyncErrorPoll
 
 struct ProbeResult
 {
-    enum class State : std::uint8_t { ACTIVE, STOPPED, FAILED } state = State::FAILED;
+    enum class State : std::uint8_t { PENDING, ACTIVE, STOPPED, FAILED } state = State::FAILED;
     std::int64_t position = 0; // recorded position (ACTIVE) or stop position (STOPPED)
     ArchiveError error;
 };

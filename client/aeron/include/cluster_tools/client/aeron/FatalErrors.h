@@ -9,6 +9,8 @@
 #include <mutex>
 #include <string>
 
+#include "cluster_tools/runtime/RepeatedErrorLog.h"
+
 namespace aeron { class Aeron; }
 
 // Fatal Aeron errors end the process, loudly and at once (P5): the
@@ -40,11 +42,16 @@ public:
     // Default action: log to stderr and std::_Exit(FATAL_EXIT_CODE).
     AeronFatalMonitor();
     explicit AeronFatalMonitor(FatalAction action);
+    ~AeronFatalMonitor();
 
-    // The aeron::Context errorHandler.
+    // The aeron::Context errorHandler. Counts every error; the lines of errors that are not fatal go through
+    // RepeatedErrorLog.
     void onError(const std::exception &error);
     // The aeron::Context closeClientHandler.
     void onClientClosed();
+    // Prints the counts of repeated errors that are still open, without blocking on a stuck stderr. The fatal action,
+    // beginDeliberateClose and the destructor do it too; a process calls it before the line it ends with.
+    void printOpenCounts();
     // Call before releasing the aeron::Aeron on purpose (shutdown), so its close is not fatal.
     void beginDeliberateClose();
 
@@ -65,6 +72,7 @@ private:
     mutable std::mutex m_lock;
     std::string m_fatalMessage;
     std::string m_lastError;
+    runtime::RepeatedErrorLog m_repeated;
 };
 
 struct AeronClientOptions

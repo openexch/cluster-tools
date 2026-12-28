@@ -44,7 +44,7 @@ function(ct_verify_me_journal_fixtures fixture_dir lock_file)
         endif()
         list(APPEND names "${name}")
     endforeach()
-    set(required java-command.conflict.bin java-command.first.bin java-config.bin java-release.bin
+    set(required java-command.conflict.bin java-command.first.bin java-config.bin java-market.bin java-release.bin
         java-terminal.bin java-trade.bin)
     if(NOT names STREQUAL required)
         message(FATAL_ERROR "ME journal fixture SHA256SUMS must list exactly: ${required}; lists ${names}")

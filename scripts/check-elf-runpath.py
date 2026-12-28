@@ -31,6 +31,11 @@ import tempfile
 SYSTEM_LIBRARY = re.compile(
     r'^(ld-linux[-a-z0-9_.]*\.so\.\d+|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1'
     r'|libstdc\+\+\.so\.6|libgcc_s\.so\.1)$')
+# Aeron links these when the build host has their development package: the build is fine, but not to be published.
+LINKED_BY_THE_BUILD_HOST = {
+    'libuuid.so.1': '; this build host has uuid-dev installed and Aeron links it then: a fact about the host, not about '
+                    'the code. The published build comes from a host without it',
+}
 DYNAMIC_ENTRY = re.compile(r'^\s*0x[0-9a-fA-F]+\s+\((NEEDED|RUNPATH|RPATH)\)\s+.*?\[(.*)\]\s*$')
 ORIGIN = re.compile(r'^\$(ORIGIN|\{ORIGIN\})(/.*)?$')
 
@@ -95,8 +100,9 @@ def check(files):
             found = [os.path.join(d, lib) for d in dirs if os.path.isfile(os.path.join(d, lib))]
             if not found:
                 where = ', '.join(runpath) if runpath else 'no RUNPATH'
+                why = LINKED_BY_THE_BUILD_HOST.get(lib, '')
                 problems.append(f'{name}: needs {lib}, which is not a stock system library and is not found '
-                                f'through its RUNPATH ({where})')
+                                f'through its RUNPATH ({where}){why}')
                 continue
             queue.append(found[0])
     return problems

@@ -16,6 +16,7 @@ using namespace cluster_tools::domain::forwarder::book_fixtures;
 
 namespace {
 
+constexpr int TEST_MARKETS = 5;
 constexpr std::int64_t MS = 1'000'000LL;
 constexpr std::int64_t S = 1000 * MS;
 
@@ -456,8 +457,8 @@ TEST_CASE("BookLadderTest.malformedFrameRuleInEveryState")
         { "25 UPDATE qty 0", [] { return delta(1, 100, 101, { bidUpd(100, 0) }); } },
         { "25 UPDATE count 0", [] { return delta(1, 100, 101, { bidUpd(100, 1, 0) }); } },
         { "25 DELETE price 0", [] { return delta(1, 100, 101, { bidDel(0) }); } },
-        { "22 unordered bids", [] { return snapshot(1, 7, { { 90, 1 }, { 100, 1 } }, {}); } },
-        { "22 duplicate ask", [] { return snapshot(1, 7, {}, { { 110, 1 }, { 110, 2 } }); } },
+        { "22 unordered bids", [] { return snapshot(1, 107, { { 90, 1 }, { 100, 1 } }, {}); } },
+        { "22 duplicate ask", [] { return snapshot(1, 107, {}, { { 110, 1 }, { 110, 2 } }); } },
     };
     for (const Case &c : cases)
     {
@@ -495,7 +496,7 @@ TEST_CASE("BookLadderTest.malformedFrameRuleInEveryState")
     nm.headerBlockLength = 3;
     CHECK(st.onBookFrame(nm, 1) == 0);
     CHECK(st.counters().malformedNoMarket == 1);
-    for (int m = 1; m <= TICK_MARKETS; m++)
+    for (int m = 1; m <= TEST_MARKETS; m++)
     {
         CHECK(st.ladder(m).state() == LadderState::EMPTY);
     }
@@ -528,7 +529,7 @@ TEST_CASE("BookLadderTest.allDeleteDeltaEmptiesTheLadder")
     CHECK(l.bestAsk() == 0);
 }
 
-TEST_CASE("BookLadderTest.unversionedEmptySnapshotIsEmptyNotBrokenInEveryState")
+TEST_CASE("BookLadderTest.unversionedEmptySnapshotIsEmptyNotBroken")
 {
     const BookFrame u = snapshot(1, 0, {}, {});
     // from EMPTY
@@ -536,23 +537,31 @@ TEST_CASE("BookLadderTest.unversionedEmptySnapshotIsEmptyNotBrokenInEveryState")
         BookLadder l;
         CHECK(l.apply(u, 1) == LadderOutcome::UNVERSIONED);
         CHECK(l.state() == LadderState::EMPTY);
-        CHECK(l.counters().unversioned == 1);
-        CHECK(l.counters().breaks(BreakCause::MALFORMED) == 0);
-        CHECK(l.snapshotAgeNs(5) == -1);
+        const std::int64_t age = l.snapshotAgeNs(5);
+        CHECK( age == 4 ); // a snapshot of a market that never had an order is a snapshot
+        CHECK(l.hasSnapshot());
+        CHECK_FALSE(BookLadder().hasSnapshot());
+        CHECK(l.apply(delta(1, 0, 3, { bidNew(100, 1) }), 6) == LadderOutcome::IGNORED); // the first change is a snapshot
+        CHECK(l.apply(u, 10 * S) == LadderOutcome::UNVERSIONED);
+        CHECK_FALSE(l.snapshotOverdue(39 * S));
+        CHECK(l.snapshotOverdue(40 * S));
+        l.reset(41 * S);
+        CHECK_FALSE(l.hasSnapshot());
+        CHECK_FALSE(l.snapshotOverdue(99 * S)); // nothing to be overdue against
     }
     // from OK
     {
         BookLadder l = okLadder(100);
-        CHECK(l.apply(u, 1) == LadderOutcome::UNVERSIONED);
-        CHECK(l.state() == LadderState::EMPTY);
-        CHECK(l.version() == 0);
-        CHECK(l.bidCount() == 0);
-        CHECK(l.counters().unversioned == 1);
+        CHECK(l.apply(u, 1) == LadderOutcome::OLD); // a market does not lose its version within a term
+        CHECK(l.state() == LadderState::OK);
+        CHECK(l.version() == 100);
+        CHECK(l.counters().unversioned == 0);
         CHECK(l.counters().breaks(BreakCause::MALFORMED) == 0);
     }
-    // from BROKEN: the episode closes, no recovery is counted (EMPTY is not OK)
+    // from BROKEN before any version: the episode closes, no recovery is counted (EMPTY is not OK)
     {
-        BookLadder l = brokenLadder(100);
+        BookLadder l;
+        REQUIRE(l.apply(snapshot(1, 5, { { 120, 5 } }, { { 110, 7 } }), 0) == LadderOutcome::BROKE); // crossed
         CHECK(l.apply(u, 3 * S) == LadderOutcome::UNVERSIONED);
         CHECK(l.state() == LadderState::EMPTY);
         CHECK(l.breakCause() == BreakCause::NONE);
@@ -618,81 +627,67 @@ TEST_CASE("BookLadderTest.foreignMarketIsCountedNotMalformed")
 {
     BookStitcher st;
     REQUIRE(st.onBookFrame(snapshot(1, 10, { { 100, 1 } }, {}), 0) == 1);
-    CHECK(st.onBookFrame(snapshot(6, 11, { { 100, 1 } }, {}), 1) == 0);
+    CHECK(st.onBookFrame(snapshot(65, 11, { { 100, 1 } }, {}), 1) == 0);
     CHECK(st.onBookFrame(delta(0, 10, 11, { bidUpd(100, 2) }), 2) == 0);
     CHECK(st.onBookFrame(snapshot(-3, 11, {}, {}), 3) == 0);
     CHECK(st.counters().foreignMarket == 3);
     CHECK(st.counters().malformedNoMarket == 0);
-    for (int m = 1; m <= TICK_MARKETS; m++)
+    for (int m = 1; m <= TEST_MARKETS; m++)
     {
         CHECK(st.ladder(m).counters().breaksTotal() == 0);
         CHECK(st.ladder(m).counters().snapshots == (1 == m ? 1u : 0u));
     }
     CHECK(st.ladder(1).state() == LadderState::OK);
     CHECK(st.ladder(1).version() == 10);
-    // a foreign-market 26 is counted the same way and moves no mark
-    CHECK(st.onTradeFrame(trades(7, 55, 100)) == 0);
+    // a foreign-market 30 is counted the same way and moves no mark
+    CHECK(st.onTradeFrame(trades(66, 55, 100)) == 0);
     CHECK(st.counters().foreignMarket == 4);
     CHECK(st.mark(1).tradeId() == 0);
     // a malformed frame of a foreign market is a foreign market (the range is checked first; no ladder to break)
-    BookFrame bad = snapshot(9, -1, { { 100, 1 } }, {});
+    BookFrame bad = snapshot(70, -1, { { 100, 1 } }, {});
     CHECK(st.onBookFrame(bad, 4) == 0);
     CHECK(st.counters().foreignMarket == 5);
     CHECK(st.counters().malformedNoMarket == 0);
+    CHECK(st.highestMarket() == 1); // a foreign id adds no market
 }
 
-TEST_CASE("BookLadderTest.tradeBatchMalformedRules")
+TEST_CASE("BookLadderTest.lastTradeMalformedRules")
 {
     BookStitcher st;
     TradeMark &m = st.mark(1);
-    TradeFrame a = trades(1, 5, 100);
-    a.headerBlockLength = 11;
-    CHECK(st.onTradeFrame(a) == 0);
-    TradeFrame b = trades(1, 5, 100);
-    b.entryBlockLength = 88;
-    CHECK(st.onTradeFrame(b) == 0);
-    TradeFrame c = trades(1, 5, 100, 3);
-    c.lengthOk = false; // a count whose entries do not fit the frame
-    CHECK(st.onTradeFrame(c) == 0);
-    TradeFrame d = trades(1, 5, 100, 2);
-    d.entryInvalid = true; // an entry with tradeId 0 (the max is still 5)
-    CHECK(st.onTradeFrame(d) == 0);
-    TradeFrame e = trades(1, 5, 0);
-    e.entryInvalid = true; // price 0
-    CHECK(st.onTradeFrame(e) == 0);
-    CHECK(m.tradeId() == 0);
-    CHECK(m.price() == 0);
-    CHECK(st.counters().tradeMalformed[0] == 5);
-    CHECK(st.counters().tradeBatches[0] == 0);
-    CHECK(st.ladder(1).state() == LadderState::EMPTY); // the ladder is unchanged by a trade frame
-    // a LARGER entry or root block is malformed too (exact); a well-formed batch moves the mark
+    REQUIRE(st.onTradeFrame(trades(1, 4, 90)) == 1);
+    TradeFrame narrow = trades(1, 5, 100);
+    narrow.headerBlockLength = LAST_TRADE_BLOCK_LENGTH - 1;
+    CHECK(st.onTradeFrame(narrow) == 0);
     TradeFrame wide = trades(1, 5, 100);
-    wide.entryBlockLength = TRADE_BATCH_ENTRY_LENGTH + 1;
+    wide.headerBlockLength = LAST_TRADE_BLOCK_LENGTH + 1; // a larger root block is malformed too (exact)
     CHECK(st.onTradeFrame(wide) == 0);
-    TradeFrame wideRoot = trades(1, 5, 100);
-    wideRoot.headerBlockLength = TRADE_BATCH_BLOCK_LENGTH + 1;
-    CHECK(st.onTradeFrame(wideRoot) == 0);
-    CHECK(st.counters().tradeMalformed[0] == 7);
-    TradeFrame ok = trades(1, 5, 100);
-    CHECK(st.onTradeFrame(ok) == 1);
+    TradeFrame cut = trades(1, 5, 100);
+    cut.lengthOk = false;
+    CHECK(st.onTradeFrame(cut) == 0);
+    CHECK(st.onTradeFrame(trades(1, 0, 100)) == 0);
+    CHECK(st.onTradeFrame(trades(1, 5, 0)) == 0);
+    CHECK( m.tradeId() == 4 );
+    CHECK(m.price() == 90);
+    CHECK(st.counters().tradeMalformed[0] == 5);
+    CHECK(st.counters().trades[0] == 1);
+    CHECK(st.ladder(1).state() == LadderState::EMPTY); // the ladder is unchanged by a trade frame
+    CHECK(st.onTradeFrame(trades(1, 5, 100)) == 1);
     CHECK(m.tradeId() == 5);
     CHECK(m.price() == 100);
-    CHECK(st.counters().tradeBatches[0] == 1);
-    // an empty batch is well formed and a no-op
-    CHECK(st.onTradeFrame(trades(1, 0, 0, 0)) == 1);
-    CHECK(m.tradeId() == 5);
 }
 
-TEST_CASE("BookLadderTest.resentTradeEntryIsANoOp")
+TEST_CASE("BookLadderTest.anOlderOrRepeatedLastTradeMovesNothing")
 {
     BookStitcher st;
     REQUIRE(st.onTradeFrame(trades(1, 10, 101)) == 1);
     REQUIRE(st.onTradeFrame(trades(1, 12, 103)) == 1);
     CHECK(st.mark(1).tradeId() == 12);
     CHECK(st.mark(1).price() == 103);
-    // a promoted ME leader re-sends warm-standby entries (ACS:388-397): max-by-tradeId ignores them
-    CHECK(st.onTradeFrame(trades(1, 10, 101)) == 1);
-    CHECK(st.onTradeFrame(trades(1, 12, 103)) == 1);
+    // a new leader, or a new session, can send a trade this process already has, or an older one
+    CHECK(st.onTradeFrame(trades(1, 10, 101)) == 0); // dropped and counted
+    CHECK(st.onTradeFrame(trades(1, 12, 103)) == 1); // the known one again: nothing new
+    CHECK(st.counters().tradeOld[0] == 1);
     CHECK(st.mark(1).tradeId() == 12);
     CHECK(st.mark(1).price() == 103);
     CHECK(st.onTradeFrame(trades(1, 13, 99)) == 1);
@@ -704,39 +699,85 @@ TEST_CASE("BookLadderTest.resentTradeEntryIsANoOp")
     CHECK(st.mark(1).tradeId() == 13);
 }
 
-TEST_CASE("BookLadderTest.versionRegressingSnapshotIsAppliedAndCounted")
+TEST_CASE("BookLadderTest.theBacklogOfAnEarlierStreamChangesNothing")
 {
-    BookLadder l = okLadder(100);
-    REQUIRE(l.apply(delta(1, 100, 150, { bidUpd(100, 9) }), 1) == LadderOutcome::DELTA_APPLIED);
-    // the new ME leader's service trails the old one's (case V): applied, counted, the chain continues
-    CHECK(l.apply(snapshot(1, 140, { { 100, 5 } }, { { 110, 7 } }), 2) == LadderOutcome::SNAPSHOT_APPLIED);
+    // the new stream's snapshot at 100, then the old stream's frames mixed with the new one's
+    BookLadder l;
+    REQUIRE(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 1 * S) == LadderOutcome::SNAPSHOT_APPLIED);
+    const LadderOutcome lowerSnapshot = l.apply(snapshot(1, 60, { { 90, 5 } }, { { 95, 7 } }), 2 * S);
+    CHECK( lowerSnapshot == LadderOutcome::OLD );
+    CHECK(l.apply(delta(1, 60, 70, { bidUpd(90, 9) }), 2 * S) == LadderOutcome::OLD);
+    CHECK(l.apply(delta(1, 100, 101, { bidUpd(100, 6) }), 3 * S) == LadderOutcome::DELTA_APPLIED);
+    CHECK(l.apply(delta(1, 95, 101, { bidUpd(100, 1) }), 3 * S) == LadderOutcome::OLD); // ends AT the version
+    CHECK(l.apply(snapshot(1, 0, {}, {}), 3 * S) == LadderOutcome::OLD);              // from before the market's first order
+    CHECK(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 3 * S) == LadderOutcome::OLD);
+    CHECK(l.apply(delta(1, 101, 102, { bidUpd(100, 8) }), 4 * S) == LadderOutcome::DELTA_APPLIED);
     CHECK(l.state() == LadderState::OK);
-    CHECK(l.version() == 140);
-    CHECK(l.bid(0).quantity == 5);
-    CHECK(l.counters().versionRegressions == 1);
-    CHECK(l.apply(delta(1, 140, 141, { bidUpd(100, 6) }), 3) == LadderOutcome::DELTA_APPLIED);
-    CHECK(l.counters().versionRegressions == 1);
-    // an equal version is not a regression, a higher one neither; a snapshot onto a BROKEN ladder neither
-    CHECK(l.apply(snapshot(1, 141, { { 100, 6 } }, { { 110, 7 } }), 4) == LadderOutcome::SNAPSHOT_APPLIED);
-    CHECK(l.counters().versionRegressions == 1);
-    BookLadder b = brokenLadder(100);
-    CHECK(b.apply(snapshot(1, 50, { { 100, 6 } }, {}), 5) == LadderOutcome::SNAPSHOT_APPLIED);
-    CHECK(b.counters().versionRegressions == 0);
-    CHECK(b.counters().recoveries == 1);
+    CHECK(l.version() == 102);
+    CHECK(l.bidCount() == 1);
+    CHECK(l.bid(0).price == 100);
+    CHECK(l.bid(0).quantity == 8);
+    CHECK(l.bestAsk() == 110);
+    CHECK(l.counters().old == 5);
+    CHECK(l.counters().breaksTotal() == 0);
+    CHECK(l.snapshotAgeNs(5 * S) == 4 * S); // an old snapshot is no sign of life
+    // a gap ahead of the ladder is a gap, as ever
+    CHECK(l.apply(delta(1, 110, 111, { bidUpd(100, 1) }), 5 * S) == LadderOutcome::BROKE);
 }
 
-TEST_CASE("BookLadderTest.sessionEndResetsEveryLadderAndTradeMark")
+TEST_CASE("BookLadderTest.aSnapshotAtTheVersionRenewsTheAgeOnly")
+{
+    BookLadder l;
+    REQUIRE(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 1 * S) == LadderOutcome::SNAPSHOT_APPLIED);
+    CHECK(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 11 * S) == LadderOutcome::SNAPSHOT_APPLIED);
+    CHECK(l.snapshotAgeNs(12 * S) == 1 * S);
+    CHECK(l.version() == 100);
+    CHECK(l.bid(0).quantity == 5);
+    CHECK(l.counters().old == 0);
+}
+
+TEST_CASE("BookLadderTest.anOldSnapshotDoesNotRepairABrokenLadder")
+{
+    BookLadder l;
+    REQUIRE(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 1) == LadderOutcome::SNAPSHOT_APPLIED);
+    REQUIRE(l.apply(delta(1, 105, 106, { bidUpd(100, 1) }), 2) == LadderOutcome::BROKE);
+    const LadderOutcome lower = l.apply(snapshot(1, 99, { { 90, 5 } }, { { 95, 7 } }), 3);
+    CHECK( lower == LadderOutcome::OLD );
+    CHECK(l.state() == LadderState::BROKEN);
+    CHECK(l.breakCause() == BreakCause::FROM_MISMATCH);
+    CHECK(l.apply(snapshot(1, 100, { { 100, 5 } }, { { 110, 7 } }), 4) == LadderOutcome::SNAPSHOT_APPLIED);
+    CHECK(l.state() == LadderState::OK);
+    CHECK(l.counters().recoveries == 1);
+}
+
+TEST_CASE("BookLadderTest.versionsStartLowerAfterAReset")
+{
+    // a member restored from a snapshot leads the next term behind the old leader's version
+    BookLadder l = okLadder(100);
+    l.reset(1);
+    CHECK(l.apply(snapshot(1, 40, { { 90, 5 } }, { { 95, 7 } }), 2) == LadderOutcome::SNAPSHOT_APPLIED);
+    CHECK(l.version() == 40);
+    CHECK(l.bestBid() == 90);
+    CHECK(l.apply(delta(1, 40, 41, { bidUpd(90, 6) }), 3) == LadderOutcome::DELTA_APPLIED);
+    CHECK(l.counters().old == 0);
+    // the same from BROKEN
+    BookLadder b = brokenLadder(100);
+    b.reset(1);
+    CHECK(b.apply(snapshot(1, 40, { { 90, 5 } }, { { 95, 7 } }), 2) == LadderOutcome::SNAPSHOT_APPLIED);
+}
+
+TEST_CASE("BookLadderTest.aResetEmptiesEveryLadderAndKeepsTheTradeMarks")
 {
     BookStitcher st;
-    for (int m = 1; m <= TICK_MARKETS; m++)
+    for (int m = 1; m <= TEST_MARKETS; m++)
     {
         REQUIRE(st.onBookFrame(snapshot(m, 10 * m, { { 100, 1 } }, { { 110, 1 } }), 0) == m);
         REQUIRE(st.onTradeFrame(trades(m, 3 * m, 100)) == m);
     }
     REQUIRE(st.onBookFrame(delta(3, 99, 100, { bidUpd(100, 2) }), 1) == 3); // market 3 BROKEN
     REQUIRE(st.ladder(3).state() == LadderState::BROKEN);
-    st.onMeSessionEnd(2 * S);
-    for (int m = 1; m <= TICK_MARKETS; m++)
+    st.resetLadders(2 * S);
+    for (int m = 1; m <= TEST_MARKETS; m++)
     {
         CAPTURE(m);
         const BookLadder &l = st.ladder(m);
@@ -747,8 +788,8 @@ TEST_CASE("BookLadderTest.sessionEndResetsEveryLadderAndTradeMark")
         CHECK(l.breakCause() == BreakCause::NONE);
         CHECK(l.snapshotAgeNs(3 * S) == -1);
         CHECK(l.brokenAgeNs(3 * S) == 0);
-        CHECK(st.mark(m).tradeId() == 0);
-        CHECK(st.mark(m).price() == 0);
+        CHECK(st.mark(m).tradeId() == 3 * m); // the epoch did not change
+        CHECK(st.mark(m).price() == 100);
         CHECK(l.counters().snapshots == 1); // counters survive
     }
     CHECK(st.ladder(3).counters().brokenNsTotal == 2 * S - 1);
@@ -759,21 +800,28 @@ TEST_CASE("BookLadderTest.sessionEndResetsEveryLadderAndTradeMark")
     CHECK(st.onBookFrame(snapshot(1, 12, { { 100, 3 } }, {}), 3 * S) == 1);
     CHECK(st.ladder(1).state() == LadderState::OK);
     // second cycle (C4)
-    st.onMeSessionEnd(4 * S);
+    st.resetLadders(4 * S);
     CHECK(st.ladder(1).state() == LadderState::EMPTY);
     CHECK(st.ladder(1).version() == 0);
 }
 
-TEST_CASE("BookLadderTest.catalogSessionResetCoversTheLastConfiguredLadder")
+TEST_CASE("BookLadderTest.everyMarketIdHasALadderFromItsFirstFrame")
 {
-    CHECK_THROWS_AS(BookStitcher(0), std::invalid_argument);
-    CHECK_THROWS_AS(BookStitcher(65), std::invalid_argument);
-    BookStitcher st(64);
+    BookStitcher st;
+    CHECK(st.highestMarket() == 0);
+    REQUIRE(st.onBookFrame(snapshot(5, 9, { { 100, 1 } }, {}), 0) == 5);
+    CHECK(st.highestMarket() == 5);
+    // a market added while running: its first frame reaches its own ladder and leaves the others alone
+    REQUIRE(st.onBookFrame(snapshot(6, 10, { { 100, 1 } }, {}), 0) == 6);
+    CHECK(st.highestMarket() == 6);
+    CHECK(st.ladder(6).state() == LadderState::OK);
+    CHECK(st.ladder(5).version() == 9);
     REQUIRE(st.onBookFrame(snapshot(64, 10, { { 100, 1 } }, {}), 0) == 64);
     REQUIRE(st.onTradeFrame(trades(64, 12, 100)) == 64);
     CHECK(st.onTradeFrame(trades(65, 12, 100)) == 0);
     CHECK(st.counters().foreignMarket == 1);
-    st.onMeSessionEnd(1);
+    st.resetLadders(1);
     CHECK(st.ladder(64).state() == LadderState::EMPTY);
-    CHECK(st.mark(64).tradeId() == 0);
+    CHECK(st.mark(64).tradeId() == 12);
+    CHECK(st.highestMarket() == 64); // the markets stay known across a session end
 }

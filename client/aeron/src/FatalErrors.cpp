@@ -1,13 +1,18 @@
 #include "cluster_tools/client/aeron/FatalErrors.h"
 
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <typeinfo>
+#include <utility>
 
 #include <Aeron.h>
 #include "aeron_client_error.h"
 
 #include "cluster_tools/runtime/JournalLine.h"
+#include "cluster_tools/runtime/Supervisor.h"
 
 namespace cluster_tools { namespace client { namespace aeron_transport {
 
@@ -50,12 +55,29 @@ bool isTransientRegistrationError(const std::exception &error) noexcept
     return AERON_ERROR_CODE_RESOURCE_TEMPORARILY_UNAVAILABLE == code;
 }
 
-AeronFatalMonitor::AeronFatalMonitor() : m_action(&AeronFatalMonitor::exitProcess)
+AeronFatalMonitor::AeronFatalMonitor() : AeronFatalMonitor(&AeronFatalMonitor::exitProcess)
 {
 }
 
-AeronFatalMonitor::AeronFatalMonitor(FatalAction action) : m_action(std::move(action))
+AeronFatalMonitor::AeronFatalMonitor(FatalAction action) :
+    m_action(std::move(action)),
+    m_repeated([](runtime::Priority priority, const std::string &text) {
+        runtime::stderrLine(priority, "aeron client error (non-fatal): %s\n", text.c_str());
+    })
 {
+}
+
+AeronFatalMonitor::~AeronFatalMonitor()
+{
+    printOpenCounts();
+}
+
+void AeronFatalMonitor::printOpenCounts()
+{
+    m_repeated.printOpenCounts([](runtime::Priority priority, const std::string &text) {
+        const std::string line = "aeron client error (non-fatal): " + text + "\n";
+        runtime::NonBlockingLogWriter(STDERR_FILENO).write(priority, line.data(), line.size());
+    });
 }
 
 void AeronFatalMonitor::exitProcess(const std::string &message)
@@ -67,7 +89,7 @@ void AeronFatalMonitor::exitProcess(const std::string &message)
 
 void AeronFatalMonitor::onError(const std::exception &error)
 {
-    m_errors.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t number = m_errors.fetch_add(1, std::memory_order_relaxed) + 1;
     {
         std::lock_guard<std::mutex> guard(m_lock);
         m_lastError = error.what();
@@ -77,7 +99,8 @@ void AeronFatalMonitor::onError(const std::exception &error)
         fatal(error.what());
         return;
     }
-    runtime::stderrLine(runtime::Priority::WARNING, "aeron client error (non-fatal): %s\n", error.what());
+    const auto *sourced = dynamic_cast<const ::aeron::util::SourcedException *>(&error);
+    m_repeated.onError(number, typeid(error).name(), nullptr == sourced ? "" : sourced->where(), error.what());
 }
 
 void AeronFatalMonitor::onClientClosed()
@@ -91,6 +114,7 @@ void AeronFatalMonitor::onClientClosed()
 void AeronFatalMonitor::beginDeliberateClose()
 {
     m_deliberateClose.store(true, std::memory_order_release);
+    printOpenCounts();
 }
 
 std::string AeronFatalMonitor::fatalMessage() const
@@ -117,6 +141,7 @@ void AeronFatalMonitor::fatal(const std::string &message)
     const bool first = !m_fatal.exchange(true, std::memory_order_acq_rel);
     if (first && m_action)
     {
+        printOpenCounts();
         m_action(message);
     }
 }

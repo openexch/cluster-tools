@@ -11,7 +11,7 @@
 // inside a step). `busySpin` instead never yields or sleeps (a CPU pause hint per idle iteration, no syscall). The
 // named policies, one implementation:
 //   FORWARDER_IDLE  spin 100, yield 100, park 100 us   (ct-forwarder, the backoff idle mode)
-//   BRIDGE_IDLE     spin 0, yield 10, park 1 ms        (ct-bridge, the backoff idle mode: no busy spin on a shared box)
+//   BRIDGE_IDLE     spin 100, yield 100, park 100 us   (ct-bridge, the backoff idle mode: a fill waits for this park)
 //   SLEEP_IDLE      spin 0, yield 0, park 1 ms         (the sleep idle mode of every process: Agrona's
 //                                                       SleepingMillisIdleStrategy(1), the Java engines' sleep)
 //   BUSY_SPIN_IDLE  never yields or sleeps             (the busy_spin idle mode of every process)
@@ -28,7 +28,7 @@ struct IdlePolicy
 };
 
 inline constexpr IdlePolicy FORWARDER_IDLE{ 100, 100, 100'000L, false };
-inline constexpr IdlePolicy BRIDGE_IDLE{ 0, 10, 1'000'000L, false };
+inline constexpr IdlePolicy BRIDGE_IDLE{ 100, 100, 100'000L, false };
 inline constexpr IdlePolicy SLEEP_IDLE{ 0, 0, 1'000'000L, false };
 inline constexpr IdlePolicy BUSY_SPIN_IDLE{ 0, 0, 0L, true };
 

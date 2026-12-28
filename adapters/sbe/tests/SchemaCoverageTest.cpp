@@ -143,25 +143,24 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
     const std::vector<Row> rows = {
         // ingress
         { 1, Kind::NOT_RECEIVED, INGRESS }, { 2, Kind::NOT_RECEIVED, INGRESS }, { 7, Kind::NOT_RECEIVED, INGRESS },
-        { 8, Kind::NOT_RECEIVED, INGRESS }, { 9, Kind::NOT_RECEIVED, INGRESS }, { 31, Kind::NOT_RECEIVED, INGRESS },
         { 32, Kind::NOT_RECEIVED, INGRESS }, { 50, Kind::NOT_RECEIVED, INGRESS }, { 51, Kind::NOT_RECEIVED, INGRESS },
         { 52, Kind::NOT_RECEIVED, INGRESS }, { 53, Kind::NOT_RECEIVED, INGRESS }, { 54, Kind::NOT_RECEIVED, INGRESS },
         { 55, Kind::NOT_RECEIVED, INGRESS }, { 56, Kind::NOT_RECEIVED, INGRESS }, { 60, Kind::NOT_RECEIVED, INGRESS },
         { 61, Kind::NOT_RECEIVED, INGRESS }, { 62, Kind::NOT_RECEIVED, INGRESS }, { 63, Kind::NOT_RECEIVED, INGRESS },
         { 64, Kind::NOT_RECEIVED, INGRESS }, { 65, Kind::NOT_RECEIVED, INGRESS }, { 66, Kind::NOT_RECEIVED, INGRESS },
-        { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 70, Kind::NOT_RECEIVED, INGRESS },
-        { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS }, { 73, Kind::NOT_RECEIVED, INGRESS },
-        { 74, Kind::NOT_RECEIVED, INGRESS }, { 75, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
-        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS }, { 81, Kind::NOT_RECEIVED, INGRESS },
-        { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS }, { 84, Kind::NOT_RECEIVED, INGRESS },
+        { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 69, Kind::NOT_RECEIVED, INGRESS },
+        { 70, Kind::NOT_RECEIVED, INGRESS }, { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS },
+        { 73, Kind::NOT_RECEIVED, INGRESS }, { 74, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
+        { 77, Kind::NOT_RECEIVED, INGRESS }, { 78, Kind::NOT_RECEIVED, INGRESS }, { 79, Kind::NOT_RECEIVED, INGRESS },
+        { 80, Kind::NOT_RECEIVED, INGRESS },
+        { 81, Kind::NOT_RECEIVED, INGRESS }, { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS },
+        { 84, Kind::NOT_RECEIVED, INGRESS }, { 85, Kind::NOT_RECEIVED, INGRESS }, { 86, Kind::NOT_RECEIVED, INGRESS },
+        { 87, Kind::NOT_RECEIVED, INGRESS }, { 88, Kind::NOT_RECEIVED, INGRESS }, { 89, Kind::NOT_RECEIVED, INGRESS },
+        { 90, Kind::NOT_RECEIVED, INGRESS },
         // ORIGIN replies to requests the forwarder never sends
         { 14, Kind::NOT_RECEIVED, "WithdrawReject: ORIGIN reply to a Withdraw" },
         { 15, Kind::NOT_RECEIVED, "DepositAck: ORIGIN reply to a Deposit" },
         { 16, Kind::NOT_RECEIVED, "WithdrawAck: ORIGIN reply to a Withdraw" },
-        { 18, Kind::NOT_RECEIVED, "BalanceSnapshotEnd: ORIGIN reply to RequestBalanceSnapshot" },
-        { 19, Kind::NOT_RECEIVED, "HoldSnapshotEntry: ORIGIN reply to RequestHoldSnapshot" },
-        { 20, Kind::NOT_RECEIVED, "HoldSnapshotEnd: ORIGIN reply to RequestHoldSnapshot" },
-        { 25, Kind::NOT_RECEIVED, "HoldSnapshotBatch: the batched 19, ORIGIN" },
         { 100, Kind::NOT_RECEIVED, "OrderAck: ORIGIN reply to an order command" },
         { 106, Kind::NOT_RECEIVED, "OrderSnapshotBatch: ORIGIN reply to RequestOrderSnapshot" },
         { 107, Kind::NOT_RECEIVED, "OrderSnapshotEnd: ORIGIN reply to RequestOrderSnapshot" },
@@ -171,6 +170,9 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         { 116, Kind::NOT_RECEIVED, "OrderEventsEnd: ORIGIN reply to RequestOrderEvents" },
         { 117, Kind::NOT_RECEIVED, "UserBalances: ORIGIN reply to RequestUserBalances" },
         { 118, Kind::NOT_RECEIVED, "CoreConfigReport: ORIGIN reply to RequestCoreConfig" },
+        { 121, Kind::NOT_RECEIVED, "LedgerPage: ORIGIN reply to RequestLedgerPage" },
+        { 122, Kind::NOT_RECEIVED, "HaltState: ORIGIN reply to RequestHaltState" },
+        { 123, Kind::NOT_RECEIVED, "LedgerPageEnd: ORIGIN reply to RequestLedgerPage" },
         // the ORDERS channel, never in the default mask nor in DISPATCH | CONTROL
         { 102, Kind::NOT_RECEIVED, "OrderEvent: BROADCAST on ORDERS, a channel the forwarder never holds" },
         { 103, Kind::NOT_RECEIVED, "OrderEventBatch: the batched 102, ORDERS" },
@@ -185,11 +187,10 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheForwarder")
         // known-ignored: BALANCES / SETTLEMENTS broadcasts before the RegisterSession mask, CONTROL frames not acted on
         { fc::T_BALANCE_UPDATE, Kind::IGNORED, "" },
         { fc::T_BALANCE_UPDATE_BATCH, Kind::IGNORED, "" },
-        { fc::T_SETTLEMENT_APPLIED, Kind::IGNORED, "" },
-        { fc::T_SETTLEMENT_APPLIED_BATCH, Kind::IGNORED, "" },
         { fc::T_SETTLE_FAULT, Kind::IGNORED, "" },
         { fc::T_CONFIG_APPLIED, Kind::IGNORED, "" },
         { fc::T_ORDER_FAULT, Kind::IGNORED, "" },
+        { fc::T_EXCHANGE_HOLD_STATE, Kind::IGNORED, "" },
         { fc::T_START_CHECK_STATE, Kind::READ, "" },
         // never sent to a forwarder, ignored all the same
         { fc::T_REFERENCE_PRICE_ACK, Kind::IGNORED, "" },
@@ -201,21 +202,19 @@ TEST_CASE("SchemaCoverageTest.everyMeTemplateIsPlacedByTheForwarder")
 {
     const auto schema = schemaMessages(CT_MATCH_SCHEMA_FILE);
     const std::vector<Row> rows = {
-        { 7, Kind::NOT_RECEIVED, INGRESS },
         { 8, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_DURABLE_ORDER_COMMAND, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_RELEASE_COMMAND_IDS, Kind::NOT_RECEIVED, INGRESS },
         { 11, Kind::NOT_RECEIVED, INGRESS },
+        { 12, Kind::NOT_RECEIVED, INGRESS },
+        { 13, Kind::NOT_RECEIVED, INGRESS },
         { fc::T_JOURNAL_HEAD, Kind::READ, "" },
         { fc::T_CLUSTER_HEARTBEAT, Kind::READ, "" },
         { fc::T_BOOK_SNAPSHOT, Kind::READ, "" },
         { fc::T_BOOK_DELTA, Kind::READ, "" },
-        { fc::T_TRADE_EXECUTION_BATCH, Kind::READ, "" },
-        { fc::T_TRADES_BATCH, Kind::IGNORED, "" },
-        { fc::T_ORDER_STATUS_BATCH, Kind::IGNORED, "" },
-        { fc::T_OPEN_ORDERS_SNAPSHOT, Kind::IGNORED, "" },
+        { fc::T_LAST_TRADE, Kind::READ, "" },
     };
-    requireCovered(problemsOf("ct-forwarder ME egress", schema, rows, setOf(fc::IGNORED_ME_TEMPLATES)));
+    requireCovered(problemsOf("ct-forwarder ME egress", schema, rows, {}));
 }
 
 TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheBridge")
@@ -225,25 +224,24 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheBridge")
     const std::vector<Row> rows = {
         // ingress
         { 1, Kind::NOT_RECEIVED, INGRESS }, { 2, Kind::NOT_RECEIVED, INGRESS }, { 7, Kind::NOT_RECEIVED, INGRESS },
-        { 8, Kind::NOT_RECEIVED, INGRESS }, { 9, Kind::NOT_RECEIVED, INGRESS }, { 31, Kind::NOT_RECEIVED, INGRESS },
         { 32, Kind::NOT_RECEIVED, INGRESS }, { 50, Kind::NOT_RECEIVED, INGRESS }, { 51, Kind::NOT_RECEIVED, INGRESS },
         { 52, Kind::NOT_RECEIVED, INGRESS }, { 53, Kind::NOT_RECEIVED, INGRESS }, { 54, Kind::NOT_RECEIVED, INGRESS },
         { 55, Kind::NOT_RECEIVED, INGRESS }, { 56, Kind::NOT_RECEIVED, INGRESS }, { 60, Kind::NOT_RECEIVED, INGRESS },
         { 61, Kind::NOT_RECEIVED, INGRESS }, { 62, Kind::NOT_RECEIVED, INGRESS }, { 63, Kind::NOT_RECEIVED, INGRESS },
         { 64, Kind::NOT_RECEIVED, INGRESS }, { 65, Kind::NOT_RECEIVED, INGRESS }, { 66, Kind::NOT_RECEIVED, INGRESS },
-        { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 70, Kind::NOT_RECEIVED, INGRESS },
-        { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS }, { 73, Kind::NOT_RECEIVED, INGRESS },
-        { 74, Kind::NOT_RECEIVED, INGRESS }, { 75, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
-        { 77, Kind::NOT_RECEIVED, INGRESS }, { 80, Kind::NOT_RECEIVED, INGRESS }, { 81, Kind::NOT_RECEIVED, INGRESS },
-        { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS }, { 84, Kind::NOT_RECEIVED, INGRESS },
+        { 67, Kind::NOT_RECEIVED, INGRESS }, { 68, Kind::NOT_RECEIVED, INGRESS }, { 69, Kind::NOT_RECEIVED, INGRESS },
+        { 70, Kind::NOT_RECEIVED, INGRESS }, { 71, Kind::NOT_RECEIVED, INGRESS }, { 72, Kind::NOT_RECEIVED, INGRESS },
+        { 73, Kind::NOT_RECEIVED, INGRESS }, { 74, Kind::NOT_RECEIVED, INGRESS }, { 76, Kind::NOT_RECEIVED, INGRESS },
+        { 77, Kind::NOT_RECEIVED, INGRESS }, { 78, Kind::NOT_RECEIVED, INGRESS }, { 79, Kind::NOT_RECEIVED, INGRESS },
+        { 80, Kind::NOT_RECEIVED, INGRESS },
+        { 81, Kind::NOT_RECEIVED, INGRESS }, { 82, Kind::NOT_RECEIVED, INGRESS }, { 83, Kind::NOT_RECEIVED, INGRESS },
+        { 84, Kind::NOT_RECEIVED, INGRESS }, { 85, Kind::NOT_RECEIVED, INGRESS }, { 86, Kind::NOT_RECEIVED, INGRESS },
+        { 87, Kind::NOT_RECEIVED, INGRESS }, { 88, Kind::NOT_RECEIVED, INGRESS }, { 89, Kind::NOT_RECEIVED, INGRESS },
+        { 90, Kind::NOT_RECEIVED, INGRESS },
         // ORIGIN replies to requests the bridge never sends
         { 14, Kind::NOT_RECEIVED, "WithdrawReject: ORIGIN reply to a Withdraw" },
         { 15, Kind::NOT_RECEIVED, "DepositAck: ORIGIN reply to a Deposit" },
         { 16, Kind::NOT_RECEIVED, "WithdrawAck: ORIGIN reply to a Withdraw" },
-        { 18, Kind::NOT_RECEIVED, "BalanceSnapshotEnd: ORIGIN reply to RequestBalanceSnapshot" },
-        { 19, Kind::NOT_RECEIVED, "HoldSnapshotEntry: ORIGIN reply to RequestHoldSnapshot" },
-        { 20, Kind::NOT_RECEIVED, "HoldSnapshotEnd: ORIGIN reply to RequestHoldSnapshot" },
-        { 25, Kind::NOT_RECEIVED, "HoldSnapshotBatch: the batched 19, ORIGIN" },
         { 100, Kind::NOT_RECEIVED, "OrderAck: ORIGIN reply to an order command" },
         { 104, Kind::NOT_RECEIVED, "MeDispatch: DISPATCH, a channel the bridge never holds; ORIGIN only to RequestPendingDispatch" },
         { 105, Kind::NOT_RECEIVED, "MeDispatchBatch: the batched 104, DISPATCH" },
@@ -257,23 +255,26 @@ TEST_CASE("SchemaCoverageTest.everyCoreTemplateIsPlacedByTheBridge")
         { 116, Kind::NOT_RECEIVED, "OrderEventsEnd: ORIGIN reply to RequestOrderEvents" },
         { 117, Kind::NOT_RECEIVED, "UserBalances: ORIGIN reply to RequestUserBalances" },
         { 118, Kind::NOT_RECEIVED, "CoreConfigReport: ORIGIN reply to RequestCoreConfig" },
+        { 121, Kind::NOT_RECEIVED, "LedgerPage: ORIGIN reply to RequestLedgerPage" },
+        { 122, Kind::NOT_RECEIVED, "HaltState: ORIGIN reply to RequestHaltState" },
+        { 123, Kind::NOT_RECEIVED, "LedgerPageEnd: ORIGIN reply to RequestLedgerPage" },
         { 102, Kind::NOT_RECEIVED, "OrderEvent: BROADCAST on ORDERS, a channel the bridge never holds" },
         { 103, Kind::NOT_RECEIVED, "OrderEventBatch: the batched 102, ORDERS" },
         // read (the domain: 17 / 110 / 114; the app: 13 / 101)
         { domain::T_FEED_POSITION_REPORT, Kind::READ, "" },
         { domain::T_ADMIN_ACK, Kind::READ, "" },
         { domain::T_SETTLE_REJECTED, Kind::READ, "" },
-        { bc::T_SETTLEMENT_APPLIED, Kind::READ, "" },
         { bc::T_ORDER_REJECT, Kind::READ, "" },
         // known-ignored: BALANCES before the mask, SETTLEMENTS broadcasts it does not act on, its registration's 109
         { 12, Kind::IGNORED, "" },
         { 22, Kind::IGNORED, "" },
         { 21, Kind::IGNORED, "" },
-        { 24, Kind::IGNORED, "" },
         { 109, Kind::IGNORED, "" },
         // never sent to a bridge (a price receiver's reply; CONTROL), ignored all the same
         { 119, Kind::IGNORED, "" },
         { 120, Kind::IGNORED, "" },
+        // a paused or closed core says so to every session; the bridge goes on with what the ME recorded
+        { 124, Kind::IGNORED, "" },
     };
     requireCovered(problemsOf("ct-bridge core egress", schema, rows, setOf(bc::IGNORED_EGRESS_TEMPLATES)));
 }

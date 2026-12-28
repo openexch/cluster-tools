@@ -16,7 +16,10 @@
 //                           {mode="sleep"}, the start line names the mode and the driver's sleep-ns; =yield exits 78
 //   conductorStallExits70   ct_bridge_tc_conductorstall on a live aeronmd: SIGUSR2 parks the client conductor; exit 70
 //                           within the driver timeout + 2 s with the "conductor heartbeat stale" line, although the duty
-//                           heartbeat kept advancing (RED CONDUCTOR_WATCH_OFF: alive after 30 s with /health 200)
+//                           heartbeat kept advancing (RED CONDUCTOR_WATCH_OFF: only the duty watchdog ends it, later)
+//   conductorStallEndsOnTheDutyWatchdog  the same stall without the conductor watch: the duty thread blocks at its next
+//                           call that needs the conductor, and the duty watchdog exits 70 (RED WATCHDOG_OFF: with both
+//                           watches off it is alive after 30 s)
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
@@ -547,7 +550,7 @@ TEST_CASE("MainAeronTest.conductorStallExits70")
     auto env = bridgeEnv("external", dir + "/aeron", 5000);
     if (cluster_tools::app::bridge::app_seams::disabled(cluster_tools::app::bridge::app_seams::Rule::CONDUCTOR_WATCH_OFF))
     {
-        env["CT_TEST_DISABLE_CONDUCTOR_WATCH_OFF"] = "1"; // the RED: the tc binary without the watch
+        env["CT_TEST_DISABLE_CONDUCTOR_WATCH_OFF"] = "1"; // the RED: only the duty watchdog is left
     }
     Process bridge = spawn(CT_BRIDGE_TC_CONDUCTORSTALL_BINARY, {}, env, dir + "/bridge.log");
     const int port = httpPort(bridge);
@@ -561,13 +564,52 @@ TEST_CASE("MainAeronTest.conductorStallExits70")
     const auto code = waitExit(bridge, 30000);
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - parkedAt).count();
     const bool exited70 = code.has_value() && 70 == *code;
-    CHECK(exited70); // CONDUCTOR_WATCH_OFF RED: alive after 30 s
+    CHECK(exited70);
     MESSAGE("conductor parked: exit " << (code ? *code : -999) << " after " << took << " s");
     if (exited70)
     {
         CHECK(took <= 7.5);
-        CHECK(slurp(bridge.log).find("conductor heartbeat stale") != std::string::npos);
+        const bool byTheWatch = slurp(bridge.log).find("conductor heartbeat stale") != std::string::npos;
+        CHECK(byTheWatch); // CONDUCTOR_WATCH_OFF RED: the duty watchdog ended it
         CHECK(during.find("bridge_duty_max_cycle_us") != std::string::npos);
+    }
+    kill9(bridge);
+    kill9(aeronmd);
+    fs::remove_all(dir);
+#endif
+}
+
+TEST_CASE("MainAeronTest.conductorStallEndsOnTheDutyWatchdog")
+{
+#ifndef CT_BRIDGE_TC_CONDUCTORSTALL_BINARY
+    FAIL("ct_bridge_tc_conductorstall was not built (configure with CT_BRIDGE_TEST_BUILDS=ON)");
+#else
+    const std::string dir = workDir("conductor-duty");
+    Process aeronmd = startAeronmd(dir + "/aeron", dir + "/aeronmd.log");
+    auto env = bridgeEnv("external", dir + "/aeron", 5000);
+    env["CT_TEST_DISABLE_CONDUCTOR_WATCH_OFF"] = "1";
+    if (cluster_tools::app::bridge::app_seams::disabled(cluster_tools::app::bridge::app_seams::Rule::WATCHDOG_OFF))
+    {
+        env["CT_TEST_DISABLE_WATCHDOG_OFF"] = "1"; // the RED: neither watch
+    }
+    Process bridge = spawn(CT_BRIDGE_TC_CONDUCTORSTALL_BINARY, {}, env, dir + "/bridge.log");
+    const int port = httpPort(bridge);
+    REQUIRE(port > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    REQUIRE(httpGet(port, "/health").rfind("HTTP/1.0 200", 0) == 0);
+    const auto parkedAt = std::chrono::steady_clock::now();
+    ::kill(bridge.pid, SIGUSR2);
+    const auto code = waitExit(bridge, 30000);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - parkedAt).count();
+    const bool endedByAWatch = code.has_value() && 70 == *code;
+    CHECK(endedByAWatch); // WATCHDOG_OFF RED: alive after 30 s
+    MESSAGE("conductor parked, no conductor watch: exit " << (code ? *code : -999) << " after " << took << " s");
+    if (endedByAWatch)
+    {
+        // up to 10 s until the duty thread needs the conductor, then the watchdog's 5 s
+        CHECK(took >= 5.0);
+        CHECK(took <= 17.5);
+        CHECK(slurp(bridge.log).find("duty heartbeat did not advance for 5 s") != std::string::npos);
     }
     kill9(bridge);
     kill9(aeronmd);

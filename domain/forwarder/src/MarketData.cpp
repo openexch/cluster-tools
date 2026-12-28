@@ -126,19 +126,15 @@ Malformed validateBookFrame(const BookFrame &f) noexcept
 
 Malformed validateTradeFrame(const TradeFrame &f) noexcept
 {
-    if (f.headerBlockLength != TRADE_BATCH_BLOCK_LENGTH && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
+    if (f.headerBlockLength != LAST_TRADE_BLOCK_LENGTH && !seams::disabled(seams::Rule::STITCH_HEADER_BLOCK))
     {
         return Malformed::HEADER_BLOCK;
-    }
-    if (f.entryBlockLength != TRADE_BATCH_ENTRY_LENGTH && !seams::disabled(seams::Rule::STITCH_GROUP_BLOCK_LENGTH))
-    {
-        return Malformed::GROUP_BLOCK;
     }
     if (!f.lengthOk && !seams::disabled(seams::Rule::STITCH_FRAME_LENGTH))
     {
         return Malformed::LENGTH;
     }
-    if (f.entryInvalid && !seams::disabled(seams::Rule::STITCH_TRADE_VALIDATE))
+    if ((f.tradeId <= 0 || f.price <= 0) && !seams::disabled(seams::Rule::STITCH_TRADE_VALIDATE))
     {
         return Malformed::VALUE;
     }

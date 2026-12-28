@@ -12,7 +12,10 @@
 #include <iomanip>
 #include <sstream>
 
+#include "genesis/AddMarket.h"
+#include "genesis/GenesisSeams.h"
 #include "genesis/Json.h"
+#include "genesis/LedgerRead.h"
 #include "genesis/MemberHealth.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
@@ -26,9 +29,12 @@ namespace {
 constexpr domain::MoneyWire MONEY_WIRE = domain::MONEY_WIRE_LOWEST;
 constexpr domain::OrderWire ORDER_WIRE = domain::ORDER_WIRE_LOWEST;
 
-// The core's genesis limits record (CoreLimitsSet description: version 0, 900000 ms, 256, 65536). Only the
-// LIMITS_STEP negative control judges against it.
-constexpr Limits GENESIS_LIMITS_RECORD{ 0, 900'000, 256, 65'536 };
+constexpr int LEDGER_ROUNDS = 20; // each has only the users that changed during the one before: an exchange at rest needs 2
+constexpr int LEDGER_TRIES = 3;   // of one page
+
+// What the core reports before a CoreLimitsSet: version 0, its own times and ring, no bound (0). Only the LIMITS_STEP
+// negative control judges against it.
+constexpr Limits GENESIS_LIMITS_RECORD{ 0, 60'000, 900'000, 65'536, 0, 0, 0 };
 
 std::string str(std::int64_t v)
 {
@@ -42,7 +48,8 @@ bool adminOk(std::uint8_t result, bool adoptedOk)
 
 std::string ackText(const CoreFrame &ack)
 {
-    return wire::adminResultName(ack.result) + " reason " + str(ack.reason) + " " + wire::coreReasonName(ack.reason);
+    return wire::adminResultName(ack.result) + " reason " + str(ack.reason) + " " + wire::coreReasonName(ack.reason) +
+        wire::pauseNote(ack.reason);
 }
 
 void noteMalformed(const CoreFrame &f, std::string &malformed)
@@ -297,7 +304,7 @@ bool GenesisRunner::adminCommand(const char *what, std::uint16_t refTemplateId, 
     if (rejected)
     {
         error = std::string(what) + ": refused by the core (OrderReject reason " + str(ack.reason) + " " +
-            wire::coreReasonName(ack.reason) + ")";
+            wire::coreReasonName(ack.reason) + ")" + wire::pauseNote(ack.reason);
         return false;
     }
     return true;
@@ -378,9 +385,57 @@ bool GenesisRunner::coreRequest(const wire::Bytes &frame, std::int64_t correlati
     if (rejected)
     {
         error = "template " + str(wire::templateIdOf(frame.data(), frame.size())) + " refused by the core (reason " +
-            str(end.reason) + " " + wire::coreReasonName(end.reason) + ")";
+            str(end.reason) + " " + wire::coreReasonName(end.reason) + ")" + wire::pauseNote(end.reason);
         return false;
     }
+    return true;
+}
+
+bool GenesisRunner::readLedger(CoreObserved &core, std::string &error)
+{
+    LedgerRead ledger;
+    int unanswered = 0;
+    while (!ledger.whole())
+    {
+        if (ledger.round() >= LEDGER_ROUNDS)
+        {
+            error = "RequestLedgerPage: the balances changed faster than they could be read in " + str(LEDGER_ROUNDS) + " rounds";
+            return false;
+        }
+        const std::int64_t corr = nextCorrelation();
+        CoreFrame end;
+        ledger.asked(corr);
+        const bool answered = coreRequest(wire::requestLedgerPage(corr, ledger.request(), MONEY_WIRE), corr,
+            CoreFrame::Kind::LEDGER_END, [&](const CoreFrame &f) {
+                if (CoreFrame::Kind::LEDGER_ROWS == f.kind)
+                {
+                    ledger.onPage(f.correlationId, f.ledger);
+                }
+            }, end, error);
+        if (answered)
+        {
+            ledger.onEnd(corr, end.ledgerEnd);
+        }
+        if (answered && ledger.take())
+        {
+            unanswered = 0;
+            continue;
+        }
+        // A leader change loses what the old leader had not sent yet. The question changes nothing: it is asked again.
+        if (CoreFrame::Kind::ORDER_REJECT == end.kind || ++unanswered >= LEDGER_TRIES)
+        {
+            error = "RequestLedgerPage: " + (answered ? std::string("rows of the page are missing") : error);
+            return false;
+        }
+    }
+    for (const LedgerBalance &b : ledger.balances())
+    {
+        if (0 != b.available || 0 != b.locked)
+        {
+            core.balances[{ b.userId, b.assetId }] = { b.available, b.locked };
+        }
+    }
+    core.holds = ledger.holds().size();
     return true;
 }
 
@@ -411,10 +466,7 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.configVersion = r.configVersion;
     core.behaviorVersion = r.behaviorVersion;
     core.genesisId = r.genesisId;
-    core.limitsVersion = r.limitsVersion;
-    core.requestTtlMs = r.requestTtlMs;
-    core.requestPerUserCap = r.requestPerUserCap;
-    core.orderEventRingCapacity = r.orderEventRingCapacity;
+    core.limits = r.limits;
     core.gateState = r.gateState;
     core.gateReasons = r.gateReasons;
     core.markets = r.markets;
@@ -422,34 +474,10 @@ bool GenesisRunner::readCore(CoreObserved &core, std::string &error)
     core.assets = r.assets;
     core.maxWireVersion = r.maxWireVersion;
 
-    corr = nextCorrelation();
-    if (!coreRequest(wire::requestBalanceSnapshot(corr, MONEY_WIRE), corr, CoreFrame::Kind::BALANCE_END,
-            [&](const CoreFrame &f) {
-                if (CoreFrame::Kind::BALANCE_ROWS == f.kind)
-                {
-                    for (const auto &b : f.balances)
-                    {
-                        core.balances[{ b.userId, b.assetId }] = { b.available, b.locked };
-                    }
-                }
-            },
-            end, error))
+    if (!readLedger(core, error))
     {
-        error = "RequestBalanceSnapshot: " + error;
         return false;
     }
-    for (auto it = core.balances.begin(); it != core.balances.end();)
-    {
-        it = (0 == it->second.first && 0 == it->second.second) ? core.balances.erase(it) : std::next(it);
-    }
-
-    corr = nextCorrelation();
-    if (!coreRequest(wire::requestHoldSnapshot(corr, MONEY_WIRE), corr, CoreFrame::Kind::HOLD_END, nullptr, end, error))
-    {
-        error = "RequestHoldSnapshot: " + error;
-        return false;
-    }
-    core.holds = static_cast<std::size_t>(end.count < 0 ? 0 : end.count);
 
     corr = nextCorrelation();
     if (!coreRequest(wire::requestOrderSnapshot(corr, 0, MONEY_WIRE), corr, CoreFrame::Kind::ORDER_END, nullptr, end, error))
@@ -502,16 +530,79 @@ bool GenesisRunner::readState(Observed &o, std::string &error)
         return false;
     }
     o.activation = m_store.read();
-    // The full table is compared once every planned row is recorded, with or without the limits record. Once this genesis is
+    // The full table is compared once every planned row is recorded. Once this genesis is
     // activated and open, later risk changes are allowed; a record left by an earlier genesis activates nothing.
     const bool activated = o.activation.present && o.activation.genesisId == m_plan.genesisId;
     const auto rows = std::count_if(o.core.markets.begin(), o.core.markets.end(),
         [](const MarketReport &m) { return 0 != m.riskConfigVersion; });
-    if (static_cast<std::size_t>(rows) >= m_plan.risk.size() && !(activated && openedGate(o.core)))
+    if (static_cast<std::size_t>(rows) >= m_plan.risk.size() && !(activated && openedBefore(m_plan, o.core)) &&
+        !readCatalogRisk(o.core, error))
     {
-        return readCatalogRisk(o.core, error);
+        return false;
     }
-    return true;
+    return !activatedGenesis(m_plan, o) || readMatchConfig(o, error);
+}
+
+bool GenesisRunner::readMatchConfig(Observed &o, std::string &error)
+{
+    if (!m_options.memberBuilds)
+    {
+        error = "no member reader for the ME's config";
+        return false;
+    }
+    // The core and the ME members are read one after the other, and a listing changes both. A state that does not fit is
+    // read again for up to a second before it is judged: two reads of one listing are closer together than that.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(std::min<std::int64_t>(m_options.timeouts.replyMs, 1'000));
+    for (;;)
+    {
+        if (m_observedMembers.empty()) m_observedMembers = m_options.memberBuilds();
+        o.match.clear();
+        std::string unread;
+        bool any = false;
+        for (const MemberBuild &m : m_observedMembers)
+        {
+            if ("ME" != m.cluster) continue;
+            MatchObserved seen{ m.memberId, m.meConfigHash, 0, m.problem };
+            const auto version = metricValue(m.metrics, "match_engine_effective_config_version");
+            if (seen.problem.empty() && (seen.configHash.empty() || !version))
+            {
+                seen.problem = std::string("/metrics has no match_engine_effective_config_") +
+                    (seen.configHash.empty() ? "hash" : "version");
+            }
+            seen.configVersion = version.value_or(0);
+            if (seen.problem.empty() && 0 == seen.configVersion)
+            {
+                // The endpoint answers before the member has replayed its log: it holds no rows yet, not other ones.
+                seen.problem = "no config recorded yet (match_engine_effective_config_version 0)";
+            }
+            any = any || seen.problem.empty();
+            if (!seen.problem.empty())
+            {
+                unread += (unread.empty() ? "" : "; ") + std::string("ME member ") + str(m.memberId) + ": " + seen.problem;
+            }
+            o.match.push_back(seen);
+        }
+        if (!any)
+        {
+            error = "no ME member's config could be read: " + (unread.empty() ? "no ME member is named" : unread);
+            return false;
+        }
+        if (matchGrowthIssue(m_plan, o).empty() || steady_clock::now() + milliseconds(50) >= deadline)
+        {
+            return true;
+        }
+        m_sessions->coreAdmin->pause(50);
+        m_sessions->meAdmin->pause(1);
+        const std::string riskDigest = o.core.riskDigest;
+        if (!readCore(o.core, error))
+        {
+            error = "core: " + error;
+            return false;
+        }
+        o.core.riskDigest = riskDigest;
+        m_observedMembers.clear();
+    }
 }
 
 bool GenesisRunner::expectDone(Phase phase, std::string &error)
@@ -582,6 +673,15 @@ int GenesisRunner::runPhase(Phase phase)
     {
         m_out << refusal.line << "\n" << refusal.recovery << "\n";
         return EXIT_REFUSED;
+    }
+    if (Phase::ME_GENESIS == phase || Phase::CORE_GENESIS == phase)
+    {
+        // the two that send an engine config, and this build can write only its own versions
+        if (const std::string other = otherVersions(m_plan); !other.empty())
+        {
+            m_out << "genesis refused: " << other << "\nrecovery: nothing was sent\n";
+            return EXIT_REFUSED;
+        }
     }
     if (m_options.buildCheck && !checkMembers(phaseName(phase), Phase::ME_GENESIS == phase))
     {
@@ -795,6 +895,26 @@ int GenesisRunner::phaseCoreGenesis()
             return fail(Phase::CORE_GENESIS, what + " refused: " + ackText(ack));
         }
     }
+    if (m_options.limitsStep)
+    {
+        // The core takes no deposit and no OPEN before its limits are recorded, and it records them after the CoreConfig.
+        CoreFrame ack;
+        const std::int64_t corr = nextCorrelation();
+        if (!adminCommand("CoreLimitsSet", wire::T_CORE_LIMITS_SET, wire::coreLimitsSet(corr, m_plan.limits, MONEY_WIRE), corr, ack,
+                error))
+        {
+            return fail(Phase::CORE_GENESIS, error);
+        }
+        if (!adminOk(ack.result, false))
+        {
+            return fail(Phase::CORE_GENESIS, "CoreLimitsSet refused: " + ackText(ack));
+        }
+        m_out << "ct-genesis: CoreLimitsSet " << limitsText(m_plan.limits) << " " << wire::adminResultName(ack.result) << "\n";
+        if (const std::string note = bookNote(m_plan); !note.empty())
+        {
+            m_out << "ct-genesis: " << note << "\n";
+        }
+    }
     if (GateMode::HELD_FOR_GO_LIVE == m_plan.gate)
     {
         // nothing opens the gate here: the go-live's open_gate sends the one ADMIN OPEN
@@ -806,7 +926,7 @@ int GenesisRunner::phaseCoreGenesis()
         return EXIT_OK;
     }
     {
-        // Verify ADOPT while the gate is still held, before an OPEN_AT_GENESIS can issue the first OPEN.
+        // Verify ADOPT and the limits while the gate is still held, before an OPEN_AT_GENESIS can issue the first OPEN.
         Observed recorded;
         if (!readState(recorded, error))
         {
@@ -817,7 +937,7 @@ int GenesisRunner::phaseCoreGenesis()
         const Assessment state = assess(held, recorded);
         if (!heldGate(recorded.core) || state.overall != Overall::PREFIX || state.next != Phase::CONFIGURE_RISK)
         {
-            return fail(Phase::CORE_GENESIS, "recorded catalog or gate is not the expected prefix: " + state.detail);
+            return fail(Phase::CORE_GENESIS, "recorded catalog, limits or gate is not the expected prefix: " + state.detail);
         }
     }
     // The global gate opens only once a bridge's bind of the ME epoch is in the log: retried, bounded by the setting
@@ -861,6 +981,10 @@ int GenesisRunner::phaseCoreGenesis()
             {
                 return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was " + ackText(last) + ": " + why);
             }
+        }
+        else if (!opened && wire::coreIsPaused(last.reason) && !seams::disabled(seams::Rule::PAUSE_CHECK))
+        {
+            return fail(Phase::CORE_GENESIS, "the ADMIN OPEN of the global gate was " + ackText(last)); // no retry opens it
         }
         else if (!opened)
         {
@@ -914,22 +1038,6 @@ int GenesisRunner::phaseConfigureRisk()
         }
     }
     m_out << "ct-genesis: " << m_plan.risk.size() << " risk row(s) at version " << m_plan.riskConfigVersion << "\n";
-    if (m_options.limitsStep)
-    {
-        CoreFrame ack;
-        const std::int64_t corr = nextCorrelation();
-        if (!adminCommand("CoreLimitsSet", wire::T_CORE_LIMITS_SET, wire::coreLimitsSet(corr, m_plan.limits, MONEY_WIRE), corr, ack,
-                error))
-        {
-            return fail(Phase::CONFIGURE_RISK, error);
-        }
-        if (!adminOk(ack.result, false))
-        {
-            return fail(Phase::CONFIGURE_RISK, "CoreLimitsSet refused: " + ackText(ack));
-        }
-        m_out << "ct-genesis: CoreLimitsSet version " << m_plan.limits.configVersion << " requestPerUserCap "
-              << m_plan.limits.requestPerUserCap << " " << wire::adminResultName(ack.result) << "\n";
-    }
     if (!expectDone(Phase::CONFIGURE_RISK, error))
     {
         return fail(Phase::CONFIGURE_RISK, error);
@@ -987,8 +1095,9 @@ int GenesisRunner::phaseFund(const Observed &observed)
         {
             return fail(Phase::FUND, "deposit " + str(static_cast<std::int64_t>(n)) + " (user " + str(row.userId) +
                 " asset " + str(row.assetId) + ") rejected: reason " + str(reply.reason) + " " +
-                (CoreFrame::Kind::ORDER_REJECT == reply.kind ? wire::coreReasonName(reply.reason) :
-                                                              wire::depositReasonName(reply.reason)));
+                (CoreFrame::Kind::ORDER_REJECT == reply.kind ?
+                        wire::coreReasonName(reply.reason) + wire::pauseNote(reply.reason) :
+                        wire::depositReasonName(reply.reason) + wire::depositPauseNote(reply.reason)));
         }
     }
     m_out << "ct-genesis: " << n << " deposit(s) acknowledged\n";
@@ -1026,11 +1135,11 @@ int GenesisRunner::phaseActivate()
     }
     // nothing to send: core_genesis ADOPTed the catalog; activate checks the genesis record and the funded state on
     // replicated state and writes the activation record
-    if (o.core.configVersion != CORE_GENESIS_CONFIG_VERSION || o.core.behaviorVersion != CORE_BEHAVIOR ||
+    if (o.core.configVersion != CORE_GENESIS_CONFIG_VERSION || o.core.behaviorVersion != m_plan.versions.coreBehavior ||
         o.core.genesisId != m_plan.genesisId)
     {
         return fail(Phase::ACTIVATE, "the core does not read the genesis record (config " +
-            str(CORE_GENESIS_CONFIG_VERSION) + ", behaviour " + str(CORE_BEHAVIOR) + ") of genesis " +
+            str(CORE_GENESIS_CONFIG_VERSION) + ", behaviour " + str(m_plan.versions.coreBehavior) + ") of genesis " +
             str(m_plan.genesisId) + ": config " + str(o.core.configVersion) + " behaviour " +
             str(o.core.behaviorVersion) + " genesisId " + str(o.core.genesisId));
     }
@@ -1071,9 +1180,11 @@ std::string GenesisRunner::activationRecord(const Observed &o) const
       << ", \"genesisId\": " << c.genesisId << ", \"gate\": \"" << domain::core_names::gateState(c.gateState)
       << "\", \"journalEnabled\": " << (c.journalEnabled ? "true" : "false") << ", \"feedMeEpoch\": " << c.feedMeEpoch
       << "},\n"
-      << "  \"limits\": {\"limitsVersion\": " << c.limitsVersion << ", \"requestTtlMs\": " << c.requestTtlMs
-      << ", \"requestPerUserCap\": " << c.requestPerUserCap << ", \"orderEventRingCapacity\": " << c.orderEventRingCapacity
-      << "},\n"
+      << "  \"limits\": {\"limitsVersion\": " << c.limits.configVersion << ", \"orderRequestTtlMs\": "
+      << c.limits.orderRequestTtlMs << ", \"moneyRequestTtlMs\": " << c.limits.moneyRequestTtlMs
+      << ", \"orderEventRingCapacity\": " << c.limits.orderEventRingCapacity << ", \"maxRememberedRequests\": "
+      << c.limits.maxRememberedRequests << ", \"maxUsers\": " << c.limits.maxUsers << ", \"maxOpenOrders\": "
+      << c.limits.maxOpenOrders << "},\n"
       << "  \"risk\": {\"configVersion\": " << m_plan.riskConfigVersion << ", \"markets\": " << m_plan.risk.size() << "},\n"
       << "  \"funding\": {\"deposits\": " << m_plan.funding.size() << ", \"balanceLines\": " << c.balances.size() << "},\n"
       << "  \"phases\": [\"me_genesis\", \"arm_money_journal\", \"core_genesis\", \"configure_risk\", \"fund\", "
@@ -1092,8 +1203,7 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
         m_out << "  " << std::left << std::setw(19) << phaseName(l.phase) << std::setw(13) << statusName(l.status)
               << l.detail << "\n";
     }
-    m_out << "limits: version " << o.core.limitsVersion << " requestPerUserCap " << o.core.requestPerUserCap
-          << " requestTtlMs " << o.core.requestTtlMs << " orderEventRingCapacity " << o.core.orderEventRingCapacity << "\n";
+    m_out << "limits: " << limitsText(o.core.limits) << "\n";
     m_out << "config: version " << o.core.configVersion << " behaviour " << o.core.behaviorVersion << " genesisId "
           << o.core.genesisId << ", gate " << domain::core_names::gateState(o.core.gateState) << " reasons 0x"
           << std::hex << o.core.gateReasons << std::dec << "\n";
@@ -1107,6 +1217,14 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
         }
     }
     m_out << "halted markets: " << (halted.empty() ? "none" : halted) << "\n";
+    m_out << "listed: " << listedMarketsJson(m_plan, o.core) << "\n";
+    for (const MatchObserved &m : o.match)
+    {
+        if (!m.problem.empty())
+        {
+            m_out << "not read: ME member " << m.memberId << ": " << m.problem << "\n";
+        }
+    }
     m_out << "mode: " << gateModeName(m_plan.gate) << "\n";
     m_out << "activation record: "
           << (!o.activation.problem.empty() ? "unreadable: " + o.activation.problem :
@@ -1128,7 +1246,9 @@ void GenesisRunner::printAssessment(const Assessment &a, const Observed &o)
             break;
         case Overall::NOT_A_PREFIX:
             m_out << "state: NOT_A_PREFIX, started, not done: " << a.detail << "\n";
-            m_out << "recovery: wipe both clusters and redo the genesis from me_genesis\n";
+            m_out << (activatedGenesis(m_plan, o) ?
+                "recovery: this exchange was activated, so do not wipe it: compare the input with what the engines report\n" :
+                "recovery: wipe both clusters and redo the genesis from me_genesis\n");
             break;
     }
 }
@@ -1162,6 +1282,10 @@ int GenesisRunner::verify()
     {
         why = std::string("the state is ") + overallName(a.overall) + (a.detail.empty() ? "" : ": " + a.detail);
     }
+    else if (const std::string later = changedAfterGenesis(m_plan, o.core); !later.empty())
+    {
+        why = later + ". verify judges a genesis before anything follows it; `status` reads this exchange";
+    }
     else if (const std::string mode = activationModeRule(m_plan, o.activation); !mode.empty())
     {
         why = mode;
@@ -1169,11 +1293,6 @@ int GenesisRunner::verify()
     else if (const std::string gate = gateRule(m_plan, o.core); !gate.empty())
     {
         why = gate;
-    }
-    else if (o.core.requestPerUserCap != m_plan.limits.requestPerUserCap)
-    {
-        why = "the request cap is " + str(o.core.requestPerUserCap) + ", the plan sets " +
-            str(m_plan.limits.requestPerUserCap);
     }
     if (why.empty() && m_options.servicesCheck)
     {
@@ -1197,8 +1316,7 @@ int GenesisRunner::verify()
         return EXIT_FAILED;
     }
     m_out << "verify: genesis " << m_plan.genesisId << " DONE: every phase complete, behaviour "
-          << CORE_BEHAVIOR << ", request cap "
-          << o.core.requestPerUserCap << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "HELD (SUSPENDED/GENESIS)")
+          << m_plan.versions.coreBehavior << ", limits version " << o.core.limits.configVersion << ", gate " << (GATE_OPEN == o.core.gateState ? "OPEN" : "HELD (SUSPENDED/GENESIS)")
           << ", activation record written\n";
     return EXIT_OK;
 }
@@ -1229,11 +1347,18 @@ int GenesisRunner::openGate()
               << overallName(a.overall) << (a.detail.empty() ? "" : ": " + a.detail) << "\n";
         return EXIT_REFUSED;
     }
-    if (!checkMembers("open_gate"))
+    const std::string was = gateText(before.core);
+    const std::string later = changedAfterGenesis(m_plan, before.core);
+    if (!later.empty() && !openedGate(before.core))
+    {
+        m_out << "open_gate: refused: " << later << "; go-live opens only a gate that is held since the genesis\n";
+        return EXIT_REFUSED;
+    }
+    // the members' config is that of the plan only while nothing was added; an open gate needs no send
+    if (later.empty() && !checkMembers("open_gate"))
     {
         return EXIT_REFUSED;
     }
-    const std::string was = gateText(before.core);
     if (heldGate(before.core) || (openedGate(before.core) && noMatching(before.core)))
     {
         // the second: opened earlier and closed again without the two; the core opens it by itself
@@ -1329,7 +1454,7 @@ int GenesisRunner::openGate()
         {
             // an answer: the core refused the command itself (not an AdminAck)
             m_out << "open_gate: the OPEN was refused: OrderReject reason " << str(ack.reason) << " "
-                  << wire::coreReasonName(ack.reason) << "\n";
+                  << wire::coreReasonName(ack.reason) << wire::pauseNote(ack.reason) << "\n";
             return EXIT_FAILED;
         }
         m_out << "open_gate: the OPEN was sent and not answered: " << error

@@ -4,7 +4,7 @@
 #   ct_genesis_pure            the strict input file, the strict settings, the judgement of a state (GenesisState)
 #   ct_genesis_pure_tests      GenesisPureTest (genesis.pure)
 # WITH_CODECS:
-#   ct_genesis_core / _seamed  the wire (money and match codecs) and the runner; the seamed flavour reads the
+#   ct_genesis_core / _seamed  the wire (money and match codecs) and the runners (genesis, add-market); the seamed flavour reads the
 #                              negative-control seams (GenesisSeams.h)
 #   ct_genesis_runner_tests    GenesisRunner over the in-process fake of both clusters (genesis.runner), and its REDs
 #                              (genesis.runner_negative_controls, tests/negative-controls.txt)
@@ -16,7 +16,7 @@
 #   a 3-node core, a 3-node ME with its journal, ct-bridge, the tool in both driver modes, the engines on their embedded
 #   driver and, in one leg, on external aeronmd; CT_IT_DRIVER_PROPERTIES names the pinned driver.properties)
 
-set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp MemberHealth.cpp)
+set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp MemberHealth.cpp AddMarket.cpp LedgerRead.cpp)
 
 add_library(ct_genesis_pure STATIC ${CT_GENESIS_PURE_SOURCES})
 target_link_libraries(ct_genesis_pure PUBLIC ct_app_common ct_client_core ct_domain)
@@ -28,12 +28,14 @@ target_link_libraries(ct_genesis_pure_seamed PUBLIC ct_app_common ct_client_core
 target_compile_options(ct_genesis_pure_seamed PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)
-    add_executable(ct_genesis_pure_tests tests/GenesisPureTest.cpp)
+    add_executable(ct_genesis_pure_tests tests/GenesisPureTest.cpp tests/AddMarketPureTest.cpp)
     target_link_libraries(ct_genesis_pure_tests PRIVATE ct_genesis_pure Threads::Threads)
     target_include_directories(ct_genesis_pure_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
     target_compile_definitions(ct_genesis_pure_tests PRIVATE
         CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json"
-        CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json")
+        CT_GENESIS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json"
+        CT_ADD_MARKET_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/add-market.example.json")
     target_compile_options(ct_genesis_pure_tests PRIVATE -Wall -Wextra)
     add_test(NAME genesis.pure COMMAND ct_genesis_pure_tests)
 endif()
@@ -43,24 +45,29 @@ if(WITH_CODECS)
         if(flavour STREQUAL "plain")
             set(name ct_genesis_core)
             set(pure ct_genesis_pure)
+            set(proof ct_forwarder_domain)
         else()
             set(name ct_genesis_core_seamed)
             set(pure ct_genesis_pure_seamed)
+            set(proof ct_forwarder_domain_seamed)
         endif()
-        add_library(${name} STATIC GenesisWire.cpp GenesisRunner.cpp)
+        add_library(${name} STATIC GenesisWire.cpp GenesisRunner.cpp AddMarketRunner.cpp)
         add_dependencies(${name} ct_sbe_generate)
-        target_link_libraries(${name} PUBLIC ${pure} ct_adapter_sbe PRIVATE ct_sbe_codecs)
+        target_link_libraries(${name} PUBLIC ${pure} ${proof} ct_adapter_sbe PRIVATE ct_sbe_codecs)
         target_compile_options(${name} PRIVATE -Wall -Wextra)
     endforeach()
 
     if(BUILD_TESTING)
-        add_executable(ct_genesis_runner_tests tests/GenesisRunnerTest.cpp)
+        add_executable(ct_genesis_runner_tests tests/GenesisRunnerTest.cpp tests/AddMarketRunnerTest.cpp tests/LedgerReadTest.cpp)
         target_link_libraries(ct_genesis_runner_tests PRIVATE ct_genesis_core_seamed ct_sbe_codecs)
         target_include_directories(ct_genesis_runner_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party"
+            "${PROJECT_SOURCE_DIR}/adapters/sbe/tests"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         target_compile_definitions(ct_genesis_runner_tests PRIVATE
             CT_GENESIS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/genesis.example.json"
-            CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json")
+            CT_GENESIS_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+            CT_GENESIS_CATALOG="${CMAKE_CURRENT_SOURCE_DIR}/genesis.catalog.example.json"
+            CT_ADD_MARKET_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/add-market.example.json")
         target_compile_options(ct_genesis_runner_tests PRIVATE -Wall -Wextra)
         add_test(NAME genesis.runner COMMAND ct_genesis_runner_tests)
         add_test(NAME genesis.runner_negative_controls

@@ -8,8 +8,10 @@
 
 #include "cluster_tools/domain/EngineWire.h"
 
+#include "genesis/AddMarket.h"
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisState.h"
+#include "genesis/LedgerRead.h"
 
 // The genesis tool's wire: the money-schema (core) commands and replies it uses, and the ME EngineConfig and
 // ClusterHeartbeat (match order-schema). Every frame is an engine-schema payload (MessageHeader + body); the cluster
@@ -32,18 +34,26 @@ std::string adminResultName(std::uint8_t result);
 std::string coreReasonName(std::uint8_t reason);
 // RejectReason, the reason of a DepositReject; "unknown N" as above.
 std::string depositReasonName(std::uint8_t reason);
+// The core is paused or closed for good: it refuses every new command, and the same command sent again gets the same
+// refusal. The notes say so behind the reason's name; empty for any other reason.
+bool coreIsPaused(std::uint8_t coreReason);
+std::string pauseNote(std::uint8_t coreReason);
+std::string depositPauseNote(std::uint8_t reason);
 
 // Template ids the runner names (money schema).
 inline constexpr std::uint16_t T_CORE_CONFIG = 70;
 inline constexpr std::uint16_t T_RISK_CONFIG_SET = 71;
 inline constexpr std::uint16_t T_ORDER_ENTRY_GATE = 73;
 inline constexpr std::uint16_t T_CORE_LIMITS_SET = 77;
+inline constexpr std::uint16_t T_ADD_MARKET = 78;
+inline constexpr std::uint16_t T_ME_ADD_MARKET = 12; // match order schema
+inline constexpr std::uint16_t T_ME_PREPARE_MARKET = 13;
 inline constexpr std::uint16_t T_DEPOSIT = 1;
 inline constexpr std::uint16_t T_SET_MONEY_JOURNAL = 32;
 
 // CoreConfig.maxWireVersion (money v10, id 5): the wire ceiling the genesis CoreConfig carries. The core records it at
 // ADOPT and only lets it rise, and a DUPLICATE needs the same ceiling. The genesis ADOPTs the wire of this build:
-// money schema 12 (a clean genesis leaves no frame of an earlier version to accept).
+// (a clean genesis leaves no frame of an earlier version to accept).
 using genesis::CORE_MAX_WIRE_VERSION;
 
 // `version`: what the header names. This tool sends before it receives, so its caller passes the generation's lowest.
@@ -55,15 +65,25 @@ Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId, doma
 Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &row, domain::MoneyWire version);
 Bytes coreLimitsSet(std::int64_t correlationId, const Limits &limits, domain::MoneyWire version);
 Bytes deposit(std::int64_t correlationId, const Funding &row, domain::MoneyWire version);
+Bytes addMarket(std::int64_t correlationId, const MarketListing &listing, domain::MoneyWire version);
 Bytes queryFeedPosition(std::int64_t correlationId, domain::MoneyWire version);
 Bytes requestCoreConfig(std::int64_t correlationId, domain::MoneyWire version);
-Bytes requestBalanceSnapshot(std::int64_t correlationId, domain::MoneyWire version);
-Bytes requestHoldSnapshot(std::int64_t correlationId, domain::MoneyWire version);
+Bytes requestLedgerPage(std::int64_t correlationId, const LedgerRead::Request &request, domain::MoneyWire version);
 Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId, domain::MoneyWire version);
 
 // ---- encode (ME) ----
-// The EngineConfig of the plan (match template 8, wire v14), or an empty vector with `error`.
+// The EngineConfig of the plan (match template 8, wire v15), or an empty vector with `error`.
 Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error);
+
+// One market for the running ME (match template 12).
+Bytes meAddMarket(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,
+    domain::OrderWire version);
+// The same fields. A hint to every ME member to build the market ahead: it changes no replicated state.
+Bytes mePrepareMarket(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,
+    domain::OrderWire version);
+
+// RequestJournalHead (11): the number of the last journal record the ME has written. The answer names both arguments.
+Bytes meRequestJournalHead(std::int64_t checkTerm, std::int64_t checkTimeUs, domain::OrderWire version);
 
 // ---- decode ----
 struct CoreFrame
@@ -78,15 +98,14 @@ struct CoreFrame
         ORDER_REJECT,
         FEED_POSITION,
         CORE_CONFIG_REPORT,
-        BALANCE_ROWS,
-        BALANCE_END,
-        HOLD_ROWS,
-        HOLD_END,
+        LEDGER_ROWS,
+        LEDGER_END,
         ORDER_ROWS,
         ORDER_END,
     };
     Kind kind = Kind::OTHER;
     std::uint16_t templateId = 0;
+    std::uint16_t version = 0; // the header's, set on every frame of the core's schema
     std::int64_t correlationId = 0;
     // ADMIN_ACK
     std::uint16_t refTemplateId = 0;
@@ -97,16 +116,10 @@ struct CoreFrame
     bool duplicate = false;
     // FEED_POSITION / CORE_CONFIG_REPORT: copied into this
     CoreObserved report;
-    // BALANCE_ROWS: (user, asset, available, locked)
-    struct Balance
-    {
-        std::int64_t userId;
-        std::int32_t assetId;
-        std::int64_t available;
-        std::int64_t locked;
-    };
-    std::vector<Balance> balances;
-    // HOLD_ROWS / ORDER_ROWS: the row count; *_END: entryCount, ORDER_END: nextOrderId
+    // LEDGER_ROWS / LEDGER_END
+    LedgerPageRows ledger;
+    LedgerPageEnd ledgerEnd;
+    // ORDER_ROWS: the row count; ORDER_END: entryCount and nextOrderId
     std::int64_t count = 0;
     std::int64_t nextOrderId = 0;
     std::string problem; // MALFORMED
@@ -121,9 +134,15 @@ struct MeFrame
         OTHER,
         MALFORMED,
         HEARTBEAT,
+        JOURNAL_HEAD,
     };
     Kind kind = Kind::OTHER;
+    std::uint16_t version = 0; // the header's, set on a HEARTBEAT
     std::int64_t meEpoch = 0;
+    // JOURNAL_HEAD
+    std::int64_t checkTerm = 0;
+    std::int64_t checkTimeUs = 0;
+    std::int64_t journalHead = 0;
 };
 
 MeFrame decodeMe(const std::uint8_t *data, std::size_t length);

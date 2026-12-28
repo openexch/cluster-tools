@@ -69,31 +69,18 @@ public:
 
     bool send(const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error) override
     {
-        const auto deadline = now() + std::chrono::milliseconds(timeoutMs);
-        client::OfferResult last;
-        while (now() < deadline)
-        {
-            last = m_client.tryOffer(frame.data(), frame.size());
-            if (last.ok())
-            {
-                return true;
-            }
-            if (!live())
-            {
-                error = lostText();
-                return false;
-            }
-            if (client::OfferStatus::TRANSPORT_ERROR == last.status ||
-                client::OfferStatus::MAX_POSITION_EXCEEDED == last.status)
-            {
-                error = std::string("offer failed: ") + client::nameOf(last.status);
-                return false;
-            }
-            idle(step());
-        }
-        error = std::string("not offered within ") + std::to_string(timeoutMs) + " ms (last " +
-            client::nameOf(last.status) + ")";
-        return false;
+        return offer(nullptr, frame, timeoutMs, error);
+    }
+
+    bool sendTo(const LinkLeader &to, const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error) override
+    {
+        return offer(&to, frame, timeoutMs, error);
+    }
+
+    LinkLeader leader() const override
+    {
+        return { m_client.isConnected(), m_client.sessionEpoch(), m_client.leadershipTermId(),
+            m_client.counters().newLeaderEvents };
     }
 
     bool pumpUntil(const FrameHandler &onFrame, std::int64_t timeoutMs, std::string &error) override
@@ -143,6 +130,42 @@ public:
     }
 
 private:
+    // `to`: only while leader() is this one. The frame carries the term of the session, so one that a later leader gets
+    // under it is dropped by the cluster.
+    bool offer(const LinkLeader *to, const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error)
+    {
+        const auto deadline = now() + std::chrono::milliseconds(timeoutMs);
+        client::OfferResult last;
+        while (now() < deadline)
+        {
+            if (nullptr != to && !(*to == leader()))
+            {
+                error = "the session or its leader changed";
+                return false;
+            }
+            last = m_client.tryOffer(frame.data(), frame.size());
+            if (last.ok())
+            {
+                return true;
+            }
+            if (!live())
+            {
+                error = lostText();
+                return false;
+            }
+            if (client::OfferStatus::TRANSPORT_ERROR == last.status ||
+                client::OfferStatus::MAX_POSITION_EXCEEDED == last.status)
+            {
+                error = std::string("offer failed: ") + client::nameOf(last.status);
+                return false;
+            }
+            idle(step());
+        }
+        error = std::string("not offered within ") + std::to_string(timeoutMs) + " ms (last " +
+            client::nameOf(last.status) + ")";
+        return false;
+    }
+
     static std::chrono::steady_clock::time_point now()
     {
         return std::chrono::steady_clock::now();

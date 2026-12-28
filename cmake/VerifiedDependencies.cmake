@@ -219,7 +219,7 @@ endfunction()
 ct_check_schema(MONEY_SCHEMA "${MONEY_SCHEMA}" money CT_MONEY)
 ct_check_schema(MATCH_SCHEMA "${MATCH_SCHEMA}" match CT_MATCH)
 ct_check_schema(ME_JOURNAL_SCHEMA "${ME_JOURNAL_SCHEMA}" me_journal CT_JOURNAL)
-# The ME journal is a fixed on-disk contract (schemaId 4 v2), not a moving wire: its bytes are
+# The ME journal is a fixed on-disk contract (schemaId 4, versions 2 and 3), not a moving wire: its bytes are
 # pinned exactly, unlike the two engine wires above which pass on structure.
 string(JSON CT_LOCK_JOURNAL_SHA GET "${CT_DEPENDENCY_LOCK}" me_journal_schema_sha256)
 if(NOT CT_JOURNAL_SHA256 STREQUAL CT_LOCK_JOURNAL_SHA)
@@ -247,7 +247,7 @@ if(WITH_BRIDGE)
     string(JSON CT_LOCK_JOURNAL_ID GET "${CT_DEPENDENCY_LOCK}" me_journal_schema_id)
     if(NOT CT_JOURNAL_VERSION STREQUAL CT_LOCK_JOURNAL_VERSION)
         message(FATAL_ERROR "WITH_BRIDGE=ON: ME_JOURNAL_SCHEMA ${ME_JOURNAL_SCHEMA} is version ${CT_JOURNAL_VERSION}; "
-            "the bridge reads exactly id=\"${CT_LOCK_JOURNAL_ID}\" version=\"${CT_LOCK_JOURNAL_VERSION}\"")
+            "the lock pins id=\"${CT_LOCK_JOURNAL_ID}\" version=\"${CT_LOCK_JOURNAL_VERSION}\"")
     endif()
 endif()
 

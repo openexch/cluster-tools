@@ -25,6 +25,19 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "CORE_BEHIND: the core lost a part of its log; recover the core, a bridge restart does not help"
+      - alert: BridgeCoreComparesNothing
+        # the bridge sends nothing and waits until the core names a record it can compare
+        expr: bridge_halt_reason == 6
+        labels: { severity: page }
+        annotations:
+          summary: "CORE_COMPARES_NOTHING: the core knows none of the records it applied, so nothing is fed. Do not skip any further record in the core. A bridge restart does not help"
+      - alert: BridgeAllReplaySlotsFull
+        # the bridge asks every member again and again, and each answers that it has no free replay slot
+        expr: bridge_all_replay_slots_full == 1
+        for: 30s
+        labels: { severity: page }
+        annotations:
+          summary: "every Match member refuses the bridge: all replay slots are taken, so no fill reaches the core and orders stay open. Restart the Match member that names full replay slots; a bridge restart does not help"
       - alert: BridgeCursorFlat
         expr: changes(bridge_core_cursor[2m]) == 0 and bridge_source_backlog_bytes > 0
         labels: { severity: page }
@@ -41,6 +54,36 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "the bridge is failing over between journal sources"
+      - alert: BridgeSourceUnusable
+        # the bridge goes on from its followed source; the journal of this member cannot replace it
+        expr: bridge_source_unusable == 1
+        labels: { severity: warning }
+        annotations:
+          summary: "source {{ $labels.source }} lacks or refuses a journal record the bridge needed: repair it before the followed source fails"
+      - alert: BridgeNoJournalReadable
+        # a restart of the match engine passes through this for a few seconds
+        expr: min(sum by (source) (bridge_journal_wait)) == 1
+        for: 30s
+        labels: { severity: page }
+        annotations:
+          summary: "no match engine member gives journal records: trades are not booked. /health waitingArchives says why for each member"
+      - alert: BridgeJournalStartUnknown
+        expr: bridge_journal_wait{reason!="newest_stopped"} == 1
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "the journal of match engine member {{ $labels.source }} is not used ({{ $labels.reason }}): /health waitingArchives says why"
+      - alert: BridgeJournalMemberStopped
+        expr: bridge_journal_wait{reason="newest_stopped"} == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "match engine member {{ $labels.source }} has not written its journal for 5 minutes: start it"
+      - alert: BridgeJournalHistoriesDiffer
+        expr: increase(bridge_core_differing_duplicates[5m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "a bridge read a journal that holds other records than the ones the core applied: a member of the match engine lost a part of its log (runbook, SOURCE_SCHEMA)"
       - alert: BridgeStormRotation
         expr: increase(bridge_storm_rotations_total[5m]) > 0
         labels: { severity: warning }
@@ -51,12 +94,12 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "source {{ $labels.source }} refused for MTU: unused until the bridge restarts (runbook 9.5 line 6)"
-      - alert: BridgeInvokerGap
+      - alert: BridgeDutyIterationLong
         # the keepalive budget
-        expr: bridge_invoker_max_gap_ms > 1500
+        expr: bridge_duty_max_cycle_us > 1500000
         labels: { severity: warning }
         annotations:
-          summary: "an archive call kept the core session without a keepalive for {{ $value }} ms"
+          summary: "one duty iteration kept the core session without a keepalive for {{ $value }} us"
       - alert: BridgeSessionReopened
         expr: increase(bridge_client_sessions_opened_total[5m]) > 0
         labels: { severity: warning }

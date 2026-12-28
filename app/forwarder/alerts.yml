@@ -87,10 +87,10 @@ groups:
         annotations:
           summary: "market {{ $labels.market }} book chain BROKEN for more than 15 s (no snapshot repaired it)"
       - alert: ForwarderBookSnapshotStale
-        expr: forwarder_book_snapshot_age_ms > 25000 and forwarder_book_state == 1
+        expr: forwarder_book_snapshot_age_ms > 25000 and forwarder_book_state != 2
         labels: { severity: warning }
         annotations:
-          summary: "market {{ $labels.market }}: no BookSnapshot for 25 s on an OK ladder (the ME resnapshot rhythm is dead)"
+          summary: "market {{ $labels.market }}: no BookSnapshot for 25 s (the ME sends one every 10 s); at 30 s the forwarder holds the market's ticks"
       - alert: ForwarderTickStuck
         # E11: 0 while BROKEN, EMPTY or gated, so a case-B break or a core election never pages
         expr: forwarder_tick_pending_age_ms > 2000
@@ -99,11 +99,18 @@ groups:
         annotations:
           summary: "market {{ $labels.market }}: a book change the emitter may send has waited more than 2 s"
       - alert: ForwarderTicksNotReady
-        expr: forwarder_ticks_ready == 0
+        expr: forwarder_ticks_ready == 0 unless forwarder_ticks_unknown == 1
         for: 10s
         labels: { severity: page }
         annotations:
-          summary: "tick readiness lost (BOOK_STALE; GET /health ticksReady names the market and condition)"
+          summary: "tick readiness lost (a stale book or no market data; GET /health ticksReady names the market and condition)"
+      - alert: ForwarderTicksUnknown
+        # No frame and no order has named a market: right for an exchange without markets, a mute stream for any other
+        expr: forwarder_ticks_unknown == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "ct-forwarder has seen no market since its start: if this exchange has one, its market data does not arrive"
       - alert: ForwarderTickRefused
         # E9: a candidate the stitcher cannot vouch for (crossed, negative, version 0): a stitcher or ME defect
         expr: increase(forwarder_tick_refused_total[5m]) > 0
@@ -131,10 +138,34 @@ groups:
         expr: increase(forwarder_book_foreign_market_total[10m]) > 0
         labels: { severity: warning }
         annotations:
-          summary: "ME book frames for a market outside FWD_MARKET_COUNT (deployment mismatch with the core's market count)"
+          summary: "ME book frames with a market id outside 1..64 (an ME defect or a wrong ME)"
+      - alert: ForwarderMarketDataForeignEpoch
+        # an ME of another genesis still sends to this forwarder's address: its frames are dropped
+        expr: increase(forwarder_market_data_foreign_epoch_total[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "market data of another ME epoch arrives: an old match cluster is still running"
+      - alert: ForwarderMarketDataReconnects
+        # sessions closed because a leader of an ended term opened them
+        expr: increase(forwarder_market_data_reconnects_total[10m]) > 1
+        labels: { severity: warning }
+        annotations:
+          summary: "the forwarder keeps getting ME sessions of a leader whose term has ended"
+      - alert: ForwarderMarketDataUnreadable
+        # the ME's build and this one do not agree on a market data frame: no ticks, so stop orders wait; orders go on
+        expr: increase(forwarder_market_data_unreadable_frames_total[5m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "market data frames this forwarder cannot read: no ticks reach the core, stop orders wait"
+      - alert: ForwarderMarketDataNotSubscribed
+        # the media driver refuses the subscription, or a silent stream stays silent after a new one
+        expr: increase(forwarder_market_data_subscription_failures_total[5m]) > 1 or increase(forwarder_market_data_renewals_total[5m]) > 1
+        labels: { severity: page }
+        annotations:
+          summary: "no market data although the forwarder keeps subscribing: no ticks reach the core, stop orders wait"
       - alert: ForwarderMeUnknownTemplate
-        # 22 / 25 / 26 are stitched and 23 / 24 / 27 known-ignored: anything else is a schema drift
+        # 22 / 25 / 30 are read on the market data stream and 27 is known-ignored: anything else is a schema drift
         expr: increase(forwarder_unknown_template_total{cluster="me"}[5m]) > 0
         labels: { severity: warning }
         annotations:
-          summary: "ME egress template {{ $labels.template }} unknown to this forwarder"
+          summary: "ME template {{ $labels.template }} unknown to this forwarder"

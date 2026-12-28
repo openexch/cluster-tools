@@ -32,7 +32,7 @@ ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::Engine
 {
     using ResultType = ports::Result<std::vector<std::uint8_t>>;
 
-    if (domain::EngineImpl::ARRAY != config.impl && domain::EngineImpl::DIRECT != config.impl)
+    if (domain::EngineImpl::ARRAY != config.impl)
     {
         // Everything else garbage still encodes (validation is the domain's job and
         // the wire carries any uint32); an unknown impl has NO byte to write.
@@ -54,8 +54,7 @@ ports::Result<std::vector<std::uint8_t>> encodeEngineConfig(const domain::Engine
         mm::EngineConfig encoder;
         domain::wrapFrame(encoder, reinterpret_cast<char *>(frame.data()), frame.size(), version)
             .configVersion(static_cast<std::uint32_t>(config.configVersion))
-            .impl(domain::EngineImpl::ARRAY == config.impl
-                ? mm::EngineImpl::ARRAY : mm::EngineImpl::DIRECT)
+            .impl(mm::EngineImpl::ARRAY)
             .bookCapacity(static_cast<std::uint32_t>(config.bookCapacity))
             .maxMatchesPerOrder(static_cast<std::uint32_t>(config.maxMatchesPerOrder))
             .maxOrdersPerLevel(static_cast<std::uint32_t>(config.maxOrdersPerLevel))

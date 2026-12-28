@@ -96,6 +96,63 @@ TEST_CASE("FollowPolicyTest.imageEndOnLiveFollowProbesAtOnce")
     }
 }
 
+TEST_CASE("FollowPolicyTest.framesFlowWhileTheArchiveDoesNotAnswer")
+{
+    // the probe is out and the archive takes 5 s to answer: the frames of the running replay are delivered meanwhile
+    Harness h;
+    auto &r = h.archive.record();
+    h.archive.appendTrades(r, 1, 3, EPOCH);
+    h.attach();
+    REQUIRE(h.runUntil([&] { return h.sink.seqs.size() == 3; }, 100));
+    h.archive.answerSteps = 500;
+    const int probes = h.archive.probeCalls;
+    REQUIRE(h.runUntil([&] { return h.archive.probeCalls == probes + 1; }, 2'000, 10ms));
+    REQUIRE(h.policy->awaitingAnswer());
+    h.archive.appendTrades(r, 4, 5, EPOCH);
+    h.run(3, 10ms);
+    const bool deliveredWhileAwaiting = h.sink.seqs.size() == 8 && h.policy->awaitingAnswer();
+    CHECK(deliveredWhileAwaiting);
+    h.run(510, 10ms);
+    CHECK_FALSE(h.policy->awaitingAnswer());
+    CHECK(h.archive.probeCalls == probes + 1); // asked once, not once per step
+    CHECK(h.observer.faults.empty());
+}
+
+TEST_CASE("FollowPolicyTest.aProbeSentBeforeTheImageEndedDoesNotDecideAboutIt")
+{
+    // the recording stops while a probe that read it as active is still on its way back
+    Harness h;
+    auto &r = h.archive.record();
+    h.archive.appendTrades(r, 1, 3, EPOCH);
+    h.attach();
+    REQUIRE(h.runUntil([&] { return h.sink.seqs.size() == 3; }, 100));
+    h.archive.answerSteps = 50;
+    const int probes = h.archive.probeCalls;
+    REQUIRE(h.runUntil([&] { return h.archive.probeCalls == probes + 1; }, 2'000, 10ms));
+    h.archive.stop(r);
+    REQUIRE(h.runUntil([&] { return h.observer.ended == 1 || !h.observer.faults.empty(); }, 500, 10ms));
+    const bool noFalseLoss = !h.observer.sawFault(FaultKind::IMAGE_LOST);
+    CHECK(noFalseLoss);
+    CHECK(h.observer.ended == 1);
+    CHECK(h.archive.probeCalls == probes + 2);
+}
+
+TEST_CASE("FollowPolicyTest.anAnswerForAClosedReadIsNotUsed")
+{
+    // a rewind while startReplay is unanswered: the old answer never starts the new read
+    Harness h;
+    auto &r = h.archive.record();
+    h.archive.appendTrades(r, 1, 3, EPOCH);
+    h.archive.answerSteps = 20;
+    h.attach();
+    REQUIRE(h.runUntil([&] { return h.archive.startCalls == 1; }, 200));
+    h.policy->reattach(h.now);
+    REQUIRE(h.runUntil([&] { return h.sink.seqs.size() == 3; }, 500));
+    CHECK(h.archive.startCalls == 2);
+    CHECK(h.archive.activeReplays() == 1);
+    CHECK(h.sink.seqs == std::vector<std::int64_t>{ 1, 2, 3 });
+}
+
 TEST_CASE("FollowPolicyTest.neverConnected15s")
 {
     Harness h;
@@ -328,6 +385,36 @@ TEST_CASE("FollowPolicyTest.abortedFrameIsNoRegression")
     {
         CHECK(h.sink.seqs[i] == static_cast<std::int64_t>(i + 1)); // once each, in order
     }
+}
+
+TEST_CASE("FollowPolicyTest.aConsumedRecordProvesNothingUntilTheOwnerSaysSo")
+{
+    // the owner's cursor is past every record: a CONTINUE would prove each of them
+    struct Verifier : FrameSink
+    {
+        std::vector<std::int64_t> seqs;
+        SinkAction onFrame(const JournalFrame &frame) noexcept override
+        {
+            seqs.push_back(frame.peek.journalSeq);
+            return SinkAction::CONSUME;
+        }
+        RefusalAction onRefused(const RefusedFrame &) noexcept override { return RefusalAction::CLOSE_REPLAY; }
+    } sink;
+    Harness h;
+    auto &r = h.archive.record();
+    h.archive.appendTrades(r, 1, 10, EPOCH);
+    h.memo->onReport(EPOCH, 20);
+    h.policy->attach(h.now);
+    for (int i = 0; i < 400 && sink.seqs.size() < 10; ++i)
+    {
+        h.now += std::chrono::milliseconds(1);
+        h.loop->doWork(sink, 3, h.now);
+    }
+    REQUIRE(sink.seqs.size() == 10); // the read went on, each record once and in order
+    CHECK(sink.seqs.back() == 10);
+    CHECK_MESSAGE(!h.memo->proof(0, r.rec.key).has_value(), "a record the owner has not verified became a proof");
+    CHECK(h.memo->prove(0, r.rec.key, 4, EPOCH, h.policy->consumed()));
+    CHECK(h.memo->proof(0, r.rec.key)->seq == 4);
 }
 
 TEST_CASE("FollowPolicyTest.seqRegressionInRecordingFaults")
@@ -717,67 +804,4 @@ TEST_CASE("FollowPolicyTest.detachWhileConnectingCancelsTheAsyncConnect")
     h.run(2);
     CHECK(h.policy->idle());
     CHECK(h.archive.disconnects >= 1);
-}
-
-namespace {
-// R1: a sink that consumes (SinkAction::CONSUME) every frame above `holeAt` on the first recording, the way a
-// halted bridge's re-scan walks past a holed recording, and records what it saw
-struct WalkSink : FrameSink
-{
-    std::int64_t holeAt = 0;
-    std::int64_t firstRecordingId = -1;
-    std::vector<std::pair<std::int64_t, bool>> seen; // (seq, laterRecordings)
-    std::vector<std::int64_t> recordingIds;
-    SinkAction onFrame(const JournalFrame &frame) noexcept override
-    {
-        if (firstRecordingId < 0)
-        {
-            firstRecordingId = frame.key.recordingId;
-        }
-        seen.emplace_back(frame.peek.journalSeq, frame.laterRecordings);
-        recordingIds.push_back(frame.key.recordingId);
-        if (frame.key.recordingId == firstRecordingId && frame.peek.journalSeq > holeAt)
-        {
-            return SinkAction::CONSUME;
-        }
-        return SinkAction::CONTINUE;
-    }
-    RefusalAction onRefused(const RefusedFrame &) noexcept override { return RefusalAction::CLOSE_REPLAY; }
-};
-}
-
-TEST_CASE("FollowPolicyTest.followerWalksRecordingsAfterAHoledOne")
-{
-    // the chain R0 = [1..10, 12..20] (stopped: the FILL stopped it), R1 = [11] (active): the follower reaches R1 by its
-    // own walk once the owner consumed R0's rest; frames carry laterRecordings; a consumed frame is never a memo proof
-    Harness h;
-    auto &r0 = h.archive.record();
-    h.archive.appendTrades(r0, 1, 10, EPOCH);
-    h.archive.appendTrades(r0, 12, 9, EPOCH);
-    h.archive.stop(r0);
-    auto &r1 = h.archive.record();
-    h.archive.appendTrades(r1, 11, 1, EPOCH);
-    h.memo->onReport(EPOCH, 20); // skip proofs would be taken for every seq <= 20 read normally
-    WalkSink walk;
-    walk.holeAt = 10;
-    h.policy->attach(h.now);
-    for (int i = 0; i < 2000 && walk.seen.size() < 20; ++i)
-    {
-        h.now += std::chrono::milliseconds(1);
-        h.loop->doWork(walk, 32, h.now);
-    }
-    REQUIRE(walk.seen.size() == 20);
-    bool r0Later = true;
-    for (std::size_t i = 0; i < 19; ++i)
-    {
-        r0Later = r0Later && walk.seen[i].second;
-    }
-    CHECK(r0Later);                        // every R0 frame: a later recording exists in the listing
-    CHECK(walk.seen[19].first == 11);      // R1 reached by the follower's own walk (no owner command)
-    CHECK_FALSE(walk.seen[19].second);     // R1 is the last recording
-    CHECK(walk.recordingIds[19] != walk.recordingIds[0]);
-    // the proofs: R0's 1..10 (CONTINUE) and R1's 11; none for R0's consumed 12..20
-    const std::optional<Proof> onR0 = h.memo->proof(0, r0.rec.key);
-    REQUIRE(onR0.has_value());
-    CHECK_MESSAGE(onR0->seq == 10, "a consumed frame became a memo proof");
 }

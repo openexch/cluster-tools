@@ -57,6 +57,28 @@ TEST_CASE("StagingTest.outcomeIsForwardedAndFlushesStagedTrades")
     CHECK(d.core.offeredSeqs() == std::vector<std::int64_t>{ 11, 12, 13, 14 });
 }
 
+TEST_CASE("StagingTest.aMarketAddedIsForwardedAloneAfterTheStagedTrades")
+{
+    Direct d;
+    bindAt(d, 10);
+    CHECK(d.rec(TEMPLATE_TRADE, 11) == SinkAction::CONTINUE);
+    CHECK(d.rec(TEMPLATE_TRADE, 12) == SinkAction::CONTINUE);
+    CHECK(d.rec(TEMPLATE_MARKET_ADDED, 13) == SinkAction::CONTINUE);
+    CHECK(d.rec(TEMPLATE_TRADE, 14) == SinkAction::CONTINUE); // the first trade of the new market
+    d.poll(0);
+    std::vector<std::uint16_t> templates;
+    for (const auto &f : d.core.offered)
+    {
+        if (!f.records.empty())
+        {
+            templates.push_back(f.moneyTemplate);
+        }
+    }
+    CHECK(templates == std::vector<std::uint16_t>{ 62, 69, 61 });
+    CHECK(d.core.offeredSeqs() == std::vector<std::int64_t>{ 11, 12, 13, 14 });
+    CHECK(d.metrics.forwardedFrames(FrameKind::K69) == 1);
+}
+
 TEST_CASE("StagingTest.capSixtyFourSplits")
 {
     Direct d;

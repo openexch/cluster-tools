@@ -8,10 +8,10 @@
 #       1.1 s while an ME node was SIGSTOPped). Lines: "<t0_mono_ms> <t1_mono_ms> <name> <series> <value>", t0/t1 the
 #       request start and end on CLOCK_MONOTONIC (the forwarder's log stamps are steady_clock ms, the same clock).
 #       Kept series: forwarder_book_{state,version,frames_total,chain_breaks_total,recoveries_total,broken_age_ms,
-#       version_regressions_total}, forwarder_tick_{offered_total,last_offered_version,pending_age_ms,suppressed_total},
+#       old_frames_total}, forwarder_tick_{offered_total,last_offered_version,pending_age_ms,suppressed_total},
 #       forwarder_ticks_ready, forwarder_trade_last_id, forwarder_session_new_leader_total, core_ticks_*,
-#       core_market_{best_bid,best_ask,book_version,last_trade_id}, match_cluster_role, match_engine_effective_impl, match_dropped_market_msgs_total,
-#       match_egress_drain_capped_total, match_follower_egress_skipped_total.
+#       core_market_{best_bid,best_ask,book_version,last_trade_id}, match_cluster_role, match_engine_effective_impl,
+#       match_market_data_failed_offers_total.
 #   oracle <spec.json>
 #       O-T1 after the barrier (the runner's tick_oracle): prints one line per check and "O-T1 PASS" or
 #       "O-T1 FAIL: <first failing lines>"; exit 0 / 1.
@@ -46,11 +46,11 @@ import time
 import urllib.request
 
 KEEP = re.compile(r"^(forwarder_book_(state|version|frames_total|chain_breaks_total|recoveries_total|broken_age_ms|"
-                  r"version_regressions_total)\{|forwarder_tick_(offered_total|last_offered_version|pending_age_ms|"
+                  r"old_frames_total)\{|forwarder_tick_(offered_total|last_offered_version|pending_age_ms|"
                   r"suppressed_total)\{|forwarder_ticks_ready|forwarder_trade_last_id|forwarder_session_new_leader_total|"
                   r"core_ticks_|core_market_(best_bid|best_ask|book_version|last_trade_id)|match_cluster_role|"
                   r"match_engine_effective_impl|"
-                  r"match_dropped_market_msgs_total|match_egress_drain_capped_total|match_follower_egress_skipped_total)")
+                  r"match_market_data_failed_offers_total)")
 
 
 def mono_ms():

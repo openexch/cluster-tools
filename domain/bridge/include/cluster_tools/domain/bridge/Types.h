@@ -5,8 +5,10 @@
 // triggers, the offer outcome maps the client's OfferStatus onto, the staged trade, the source commands,
 // the state, halt, fatal and degraded codes and the read-only view renders. Pure: no SBE, no Aeron.
 
+#include "cluster_tools/archive/ArchiveMetrics.h"
 #include "cluster_tools/archive/Follow.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -39,11 +41,15 @@ enum class RejectReason : std::uint8_t
     FEED_GAP = 6,
     ME_EPOCH_MISMATCH = 7,
     FEED_UNBOUND = 8,
+    LANE_DIFFERS = 9, // a record of this bridge is not the one the core applied: it books nothing more from this bridge
     OTHER = 255
 };
 
-// FeedPositionReport 17 v7 (all eight fields). Raw bytes for the two enum-like fields: validation is the
+// FeedPositionReport 17. Raw bytes for the two enum-like fields: validation is the
 // domain's (7.2), never a decode exception.
+// The core compares a copy with what it applied for its newest records only: a seq s is held while cursor - s is below this.
+inline constexpr std::int64_t CORE_COMPARE_WINDOW = 65'536;
+
 struct FeedPositionReport
 {
     std::int64_t correlationId = 0;
@@ -55,6 +61,14 @@ struct FeedPositionReport
     bool feedHalted = false;          // derived from feedHaltedRaw == 1 (kept for readers)
     std::uint8_t haltReasonRaw = 0;
     std::uint8_t feedHaltedRaw = 0;   // the raw BoolFlag byte: 2..255 is invalid, never `true`
+    // Records at or below the cursor, from any bridge, that were not the ones the core applied. It only grows; a lower
+    // count is another core history. The last one's seq and the identity its sender registered with.
+    std::int64_t differingDuplicates = 0;
+    std::int64_t lastDifferingSeq = 0;
+    std::int64_t lastDifferingIdentity = 0;
+    // The highest seq at or below the cursor whose record the core knows: it compares a copy of that one. It is the cursor,
+    // except behind records that an operator skipped. 0: none.
+    std::int64_t lastComparableSeq = 0;
 };
 
 // SettleRejected 114: the core's refusal of a feed entry, ORIGIN egress of the bridge session. For a feed entry
@@ -89,9 +103,11 @@ enum class FenceTrigger : std::uint8_t
     SETTLE_REJECTED_GAP,
     SETTLE_REJECTED_UNBOUND,
     SETTLE_REJECTED_EPOCH,
+    SETTLE_REJECTED_DIFFERS,
     REPORT_LOSS,
     REPORT_EPOCH_CHANGED,
     REPORT_CURSOR_REGRESSED,
+    REPORT_DIFFERS, // the core's count of differing records changed
     LANE_AHEAD,
     COUNT
 };
@@ -119,6 +135,7 @@ struct StagedTrade
 {
     std::uint8_t record[TRADE_RECORD_LENGTH];
     std::int64_t seq;
+    std::int64_t startPosition;
     std::int64_t endPosition;
     std::uint16_t source;
     std::uint32_t keyIndex;
@@ -135,6 +152,18 @@ struct SourceCommand
 {
     SourceCommandKind kind = SourceCommandKind::NONE;
     std::size_t index = 0;
+};
+
+// What the source set does with the scout, executed every iteration BEFORE the SourceCommand, in this order.
+struct ScoutCommand
+{
+    bool adopt = false;    // the scout is the followed source from now on; the old one is released
+    bool close = false;
+    bool open = false;     // beside the followed source, at `index`
+    bool reattach = false; // rewind the scout to its memo
+    std::size_t index = 0;
+
+    bool any() const noexcept { return adopt || close || open || reattach; }
 };
 
 enum class State : std::uint8_t
@@ -154,7 +183,8 @@ enum class BridgeHalt : std::uint8_t
     EPOCH_MISMATCH,
     SOURCE_SCHEMA,
     CORE_REFUSED,
-    CORE_BEHIND // the core reports haltReason CORE_BEHIND: the bridge waits until the core reports another state
+    CORE_BEHIND, // the core reports haltReason CORE_BEHIND: the bridge waits until the core reports another state
+    CORE_COMPARES_NOTHING // the core has applied records and knows none of them, so no journal can be compared with it
 };
 const char *bridgeHaltName(BridgeHalt halt) noexcept;
 
@@ -186,7 +216,8 @@ constexpr std::uint32_t bit(Degraded d) noexcept
 enum class HaltDetail : std::uint8_t
 {
     NONE,
-    FOREIGN_JOURNAL_HEAD // a SOURCE_SCHEMA halt whose every source refused the first frame of its read (wipe required)
+    FOREIGN_JOURNAL_HEAD, // a SOURCE_SCHEMA halt whose every source refused the first frame of its read (wipe required)
+    CURSOR_ENTRY_DIFFERS  // the source holds another record at the core's cursor than the core applied: two histories
 };
 const char *haltDetailName(HaltDetail detail) noexcept;
 
@@ -211,12 +242,12 @@ struct BridgeView
     TimePoint lastReportAt{};       // the domain's time of its last accepted report (reset by onSessionDown)
     std::int64_t consumedPosition = 0; // the follower's consumed replay position as the domain last saw it
                                        // (JournalFrame.endPosition of an accepted frame, AttachInfo.from)
-    // (additive): the cursor the current sync started from (a lane_ahead fence moves it: progress, 3.6) and
-    // the re-scan walks past a holed / bad recording since the halt began (5.4, /health relistsSinceHalt)
+    // (additive): the cursor the current sync started from (a lane_ahead fence moves it: progress, 3.6)
     std::int64_t syncCursor = 0;
-    std::uint64_t relistsSinceHalt = 0;
     // (additive): FOREIGN_JOURNAL_HEAD while the halt in force is a foreign journal head
     HaltDetail haltDetail = HaltDetail::NONE;
+    // Per source: why its archive gives no record for now (NONE: it does)
+    std::array<archive::ArchiveWait, archive::MAX_SOURCES> archiveWaits{};
 };
 
 // One source verdict (8.1), logged once per (source, e, kind); the app drains them into the log.
@@ -248,6 +279,7 @@ enum class BadReason : std::uint8_t
     MALFORMED_EXTENT,
     STALE_EPOCH_PREFIX, // A foreign-epoch frame before any own-epoch frame of the read
     FOREIGN_JOURNAL_HEAD, // The first frame of a read refused SCHEMA (a journal of another schema)
+    OTHER_HISTORY, // the source's record at the core's cursor is not the one the core applied
     COUNT
 };
 const char *badReasonLabel(BadReason reason) noexcept;

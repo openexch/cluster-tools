@@ -2,26 +2,26 @@
 #define CLUSTER_TOOLS_DOMAIN_FORWARDER_BOOK_LADDER_H
 
 #include <cstdint>
-#include <stdexcept>
 
 #include "cluster_tools/domain/forwarder/MarketData.h"
 
 // BookLadder - the per-market top-20 ladder the forwarder stitches from the ME's BookSnapshot 22 / BookDelta 25
-// egress, the per-market TradeMark from TradeExecutionBatch 26, and the
-// BookStitcher that routes decoded frames to the market's ladder (4.2 market range, malformed without a market) and
-// resets everything on an ME session end (4.1 rule 6). Pure: no Aeron, no SBE, no allocation after construction, no
-// wall clock (every `nowNs` is handed in by the duty cycle).
+// stream, the per-market TradeMark from LastTrade 30, and the BookStitcher that routes decoded frames to the market's
+// ladder (4.2 market range, malformed without a market) and empties every ladder when an ME session ends or a new
+// leadership term begins (4.1 rule 6). Pure: no Aeron, no SBE, no allocation after construction, no wall clock (every
+// `nowNs` is handed in by the duty cycle).
 //
 // Heap only, a restart starts EMPTY. An OK ladder equals the ME's visible top-20 at `version`; a ladder that
 // cannot prove that is BROKEN and emits nothing. 4.2: the frame validation rule (validateBookFrame /
 // validateTradeFrame, MarketData.cpp) is applied in every state before any state rule. 4.1 rule 5: BROKEN is never a
-// latch, the next well-formed snapshot of the market clears it.
+// latch, the next well-formed snapshot of the market that is not OLD clears it.
 
 namespace cluster_tools { namespace domain { namespace forwarder {
 
 enum class LadderState : std::uint8_t
 {
-    EMPTY = 0, // no versioned state known (start, session end, rule U)
+    EMPTY = 0, // no versioned state known: no snapshot yet (start, session end, new term), or the ME says the market
+               // never had an order (rule U); hasSnapshot() tells the two apart
     OK = 1,    // equals the ME's visible top-20 at `version`
     BROKEN = 2 // the chain cannot be trusted; only a snapshot leaves it
 };
@@ -47,6 +47,7 @@ enum class LadderOutcome : std::uint8_t
     DELTA_APPLIED,     // rule 2
     UNVERSIONED,       // rule U: the ladder is EMPTY
     IGNORED,           // rule 4: a delta while EMPTY or BROKEN
+    OLD,               // a frame from before the ladder's version; nothing changed, not even its age
     BROKE              // rules 2, 3 or 4.2: the ladder is BROKEN (breakCause says why)
 };
 
@@ -57,7 +58,7 @@ struct LadderCounters
     std::uint64_t ignored = 0;                                        // forwarder_book_frames_ignored_total
     std::uint64_t chainBreaks[static_cast<unsigned>(BreakCause::COUNT)] = {}; // forwarder_book_chain_breaks_total{cause}
     std::uint64_t recoveries = 0;                                     // forwarder_book_recoveries_total (BROKEN -> OK)
-    std::uint64_t versionRegressions = 0;                             // forwarder_book_version_regressions_total
+    std::uint64_t old = 0;                                            // forwarder_book_old_frames_total
     std::uint64_t unversioned = 0;                                    // forwarder_book_unversioned_total (rule U)
     std::int64_t brokenNsTotal = 0;                                   // forwarder_book_broken_seconds_total (closed episodes)
 
@@ -80,9 +81,15 @@ public:
 
     // A decoded 22 or 25 of THIS market (the stitcher routed it; the frame's marketId is not re-checked here).
     // Validation (4.2) first in every state, then the rule of 4.1 for the frame's template and the ladder's state.
+    // Old frames: within one session and term the versions of a market only rise, but a reader that came back on its old
+    // address can still receive the backlog of the stream it had before, after the first frames of the new one. A
+    // snapshot below the ladder's version, or a delta that ends at or below it, is that backlog: OLD. It also does not
+    // repair a BROKEN ladder, which keeps its last good version. A snapshot AT the version is the periodic one: it
+    // renews the age and changes nothing else. Versions may start lower after reset(), and only there.
     LadderOutcome apply(const BookFrame &frame, std::int64_t nowNs) noexcept;
 
-    // 4.1 rule 6 (ME session end): EMPTY, contents and version gone, counters kept. Closes a BROKEN episode.
+    // 4.1 rule 6: EMPTY, contents and version gone, counters kept. Closes a BROKEN episode. Whoever owns the ladder calls
+    // it on every new session, leadership term and epoch: a member that restarted can lead with lower versions.
     void reset(std::int64_t nowNs) noexcept;
 
     // E9 (TickEmitter): a candidate the stitcher itself produced failed validation. The ladder becomes BROKEN with
@@ -101,8 +108,12 @@ public:
 
     // 0 when not BROKEN; else nowNs - the entry into BROKEN.
     std::int64_t brokenAgeNs(std::int64_t nowNs) const noexcept;
-    // -1 when no snapshot was ever applied (also after reset); else nowNs - the last applied snapshot.
+    // False until the first accepted snapshot after the start or a reset(), one of version 0 with no levels included.
+    bool hasSnapshot() const noexcept { return m_lastSnapshotNs >= 0; }
+    // -1 while !hasSnapshot(); else nowNs - the last accepted snapshot.
     std::int64_t snapshotAgeNs(std::int64_t nowNs) const noexcept;
+    // The market's snapshots stopped (SNAPSHOT_OVERDUE_NS). Deltas do not help: they need the snapshots as an anchor.
+    bool snapshotOverdue(std::int64_t nowNs) const noexcept { return snapshotAgeNs(nowNs) >= SNAPSHOT_OVERDUE_NS; }
     // brokenNsTotal plus the open BROKEN episode, for the render (10.1 forwarder_book_broken_seconds_total).
     std::int64_t brokenNsIncludingOpen(std::int64_t nowNs) const noexcept;
     const LadderCounters &counters() const noexcept { return m_counters; }
@@ -135,20 +146,21 @@ private:
     LadderCounters m_counters;
 };
 
-// Section 5: the highest tradeId seen in the market with its price. Rides on ticks only.
+// Section 5: the highest tradeId seen in the market with its price. Rides on ticks only. Trade ids come from the ME's
+// log, so the mark holds for the whole epoch: across terms and sessions, and when a new leader does not know it.
 class TradeMark
 {
 public:
     std::int64_t tradeId() const noexcept { return m_tradeId; }
     std::int64_t price() const noexcept { return m_price; }
 
-    // A well-formed 26 (the stitcher validated it): max by tradeId; a re-sent entry is a no-op (RC-N2).
-    void onBatch(const TradeFrame &frame) noexcept
+    // A well-formed 30 (the stitcher validated it): max by tradeId; an older or repeated trade is a no-op.
+    void onTrade(const TradeFrame &frame) noexcept
     {
-        if (frame.maxTradeId > m_tradeId)
+        if (frame.tradeId > m_tradeId)
         {
-            m_tradeId = frame.maxTradeId;
-            m_price = frame.priceAtMax;
+            m_tradeId = frame.tradeId;
+            m_price = frame.price;
         }
     }
     void reset() noexcept
@@ -162,41 +174,33 @@ private:
     std::int64_t m_price = 0;
 };
 
-// The ladders and trade marks of the configured markets, the routing of 4.2 and the reset of 4.1 rule 6.
+// The ladders and trade marks of every market the ME can have (ids 1..64), the routing of 4.2 and the reset of 4.1 rule 6.
 class BookStitcher
 {
 public:
     struct Counters
     {
-        std::uint64_t foreignMarket = 0;                 // forwarder_book_foreign_market_total (outside the catalog)
+        std::uint64_t foreignMarket = 0;                 // forwarder_book_foreign_market_total (id outside 1..64)
         std::uint64_t malformedNoMarket = 0;             // forwarder_book_malformed_total (no readable market)
         std::uint64_t tradeMalformed[MAX_TICK_MARKETS] = {}; // forwarder_trade_malformed_total{market}
-        std::uint64_t tradeBatches[MAX_TICK_MARKETS] = {};   // well-formed 26 applied to the mark
+        std::uint64_t trades[MAX_TICK_MARKETS] = {};         // well-formed 30
+        std::uint64_t tradeOld[MAX_TICK_MARKETS] = {};       // forwarder_trade_old_total{market}: below the known trade, dropped
     };
 
-    BookStitcher() = default;
-    explicit BookStitcher(int marketCount) : m_marketCount(marketCount)
-    {
-        if (marketCount < 1 || marketCount > MAX_TICK_MARKETS)
-        {
-            throw std::invalid_argument("market count outside the supported catalog range");
-        }
-    }
+    // The highest market id a frame has named since the start, 0 before the first one. Ids are dense, so the markets
+    // are 1..highestMarket(); a market added while the process runs is known from its first frame. It never goes back:
+    // a session end empties the ladders, not the set of markets.
+    int highestMarket() const noexcept { return m_highestMarket; }
+    static bool marketInRange(std::int32_t marketId) noexcept { return marketId >= 1 && marketId <= MAX_TICK_MARKETS; }
 
-    int marketCount() const noexcept { return m_marketCount; }
-    static bool marketInRange(std::int32_t marketId, int count = TICK_MARKETS) noexcept
-    {
-        return marketId >= 1 && marketId <= count && marketId <= MAX_TICK_MARKETS;
-    }
-
-    // Routes a decoded 22 / 25. Returns the 1-based market whose ladder was touched (applied, broke, unversioned or
-    // ignored), or 0 when the frame was dropped before any ladder (foreign market, no readable market).
+    // Routes a decoded 22 / 25. Returns the 1-based market whose ladder was touched (applied, broke, unversioned,
+    // ignored or old), or 0 when the frame was dropped before any ladder (foreign market, no readable market).
     int onBookFrame(const BookFrame &frame, std::int64_t nowNs, LadderOutcome *outcome = nullptr) noexcept;
-    // Routes a decoded 26: a malformed batch is dropped whole (counted), a foreign market is counted, else the mark moves.
-    // Returns the 1-based market whose mark was touched, or 0.
+    // Routes a decoded 30: a malformed frame is dropped whole (counted), a foreign market is counted, a trade
+    // below the known one is dropped (counted), else the mark moves. Returns the 1-based market, or 0 when dropped.
     int onTradeFrame(const TradeFrame &frame) noexcept;
-    // 4.1 rule 6: every ladder EMPTY, every mark 0.
-    void onMeSessionEnd(std::int64_t nowNs) noexcept;
+    // 4.1 rule 6: every ladder EMPTY. The marks stay (TradeMark).
+    void resetLadders(std::int64_t nowNs) noexcept;
 
     BookLadder &ladder(int market) noexcept { return m_ladders[market - 1]; }
     const BookLadder &ladder(int market) const noexcept { return m_ladders[market - 1]; }
@@ -205,7 +209,15 @@ public:
     const Counters &counters() const noexcept { return m_counters; }
 
 private:
-    int m_marketCount = TICK_MARKETS;
+    void seen(int market) noexcept
+    {
+        if (market > m_highestMarket)
+        {
+            m_highestMarket = market;
+        }
+    }
+
+    int m_highestMarket = 0;
     BookLadder m_ladders[MAX_TICK_MARKETS];
     TradeMark m_marks[MAX_TICK_MARKETS];
     Counters m_counters;

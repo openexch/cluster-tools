@@ -47,20 +47,28 @@ struct SupervisorSettings
 
 // Main drains the LogRing through this writer. It never blocks: a record goes out only when the fd is
 // writable right now (poll with 0 timeout; a record is < PIPE_BUF, so one write of it cannot block on a pipe), else it is
-// dropped and counted. A stuck stderr can therefore not stall the watchdog or the SIGTERM handling.
+// dropped and counted, unless it is CRITICAL: that one stays in the ring for the next drain. A stuck stderr can
+// therefore not stall the watchdog or the SIGTERM handling.
 // A record is "LEVEL [monotonic ms] text"; when the fd is the journal, which has both the level and the time, it is
 // "<p>text" (JournalLine.h). CRITICAL stays in the text: it says more than an error priority.
 class NonBlockingLogWriter
 {
 public:
     explicit NonBlockingLogWriter(int fd) : m_fd(fd) {}
-    void operator()(const LogRecord &record) noexcept;
+    // False: a CRITICAL record the fd did not take now, to be offered again.
+    bool operator()(const LogRecord &record) noexcept;
     bool write(const char *text, std::size_t length) noexcept;
     // A formatted line with its priority: journalLine() when the fd is the journal, else as it is.
     bool write(Priority priority, const char *text, std::size_t length) noexcept;
+    // For the last lines of a process: waits up to LAST_LINE_WAIT_MS for a busy fd, then drops the line.
+    bool writeLast(Priority priority, const char *text, std::size_t length) noexcept;
+    static constexpr int LAST_LINE_WAIT_MS = 200;
     std::uint64_t dropped() const noexcept { return m_dropped.load(std::memory_order_relaxed); }
 
 private:
+    bool offer(const char *text, std::size_t length) noexcept; // written now, or not at all; counts nothing
+    bool offer(Priority priority, const char *text, std::size_t length) noexcept;
+
     int m_fd;
     std::atomic<std::uint64_t> m_dropped{ 0 };
 };
@@ -69,7 +77,7 @@ class Supervisor
 {
 public:
     using ExitSeam = std::function<void(int code, const std::string &why)>;
-    using LogWriter = std::function<void(const LogRecord &record)>;
+    using LogWriter = std::function<bool(const LogRecord &record)>; // false: offer the record again later
 
     // The owner's extra liveness check, run on main at every wake (after the duty checks): false = exit 70 with `why`.
     using LivenessCheck = std::function<bool(std::int64_t nowNs, std::string &why)>;
@@ -93,6 +101,9 @@ public:
 
     // Set before run(); called from main only.
     void setLivenessCheck(LivenessCheck check) { m_liveness = std::move(check); }
+    // Runs on main before the last line of the process: at an exit 70 of this class, and at the end of run(). It prints
+    // what the owner still holds back (AeronFatalMonitor::printOpenCounts) and must not block.
+    void setBeforeLastLine(std::function<void()> print) { m_beforeLastLine = std::move(print); }
     const SupervisorSettings &settings() const noexcept { return m_settings; }
 
     // ---- read by the duty thread and the HTTP handler
@@ -114,6 +125,7 @@ public:
 private:
     int exitWith(int code, const std::string &why);
     void drainLogs();
+    void drainLastLogs();
 
     // Owned here, not on run()'s stack: an abandoned (detached) thread may still touch them after run() returned.
     std::function<int()> m_dutyBody;
@@ -125,6 +137,7 @@ private:
     ExitSeam m_exit;
     LogWriter m_writer;
     LivenessCheck m_liveness;
+    std::function<void()> m_beforeLastLine;
 };
 
 }}

@@ -31,6 +31,18 @@ inline constexpr int EXIT_OK = 0;
 inline constexpr int EXIT_FAILED = 1;  // a phase ran and did not complete, a read failed, or verify found it not done
 inline constexpr int EXIT_REFUSED = 3; // refused before anything was sent (not empty, not the exact prefix, mixed builds)
 
+// The cluster session of a link as its client sees it now. `changes` counts the leader events: a lost log tail can make a
+// term number come twice.
+struct LinkLeader
+{
+    bool connected = false;
+    std::uint64_t session = 0;
+    std::int64_t term = -1;
+    std::uint64_t changes = 0;
+
+    bool operator==(const LinkLeader &) const = default;
+};
+
 class Link
 {
 public:
@@ -41,6 +53,9 @@ public:
     virtual bool open(std::int64_t timeoutMs, std::string &error) = 0;
     // One message; back pressure is retried until timeoutMs.
     virtual bool send(const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error) = 0;
+    virtual LinkLeader leader() const = 0;
+    // As send(), but only to this session at this leader: false once leader() is another one, with nothing sent.
+    virtual bool sendTo(const LinkLeader &to, const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error) = 0;
     // Polls the session's egress, every message to onFrame, until onFrame returns true (true) or timeoutMs passes or
     // the session is lost (false, error). timeoutMs 0 drains what is there and returns false with no error.
     virtual bool pumpUntil(const FrameHandler &onFrame, std::int64_t timeoutMs, std::string &error) = 0;
@@ -124,6 +139,7 @@ private:
     struct Sessions;
 
     bool readCatalogRisk(CoreObserved &core, std::string &error);
+    bool readMatchConfig(Observed &observed, std::string &error);
     bool checkMembers(const char *verb, bool freshMe = false);
     // Waits until a forwarder and a bridge are registered with the core and, with `gate`, until the core has lifted
     // NO_MATCHING (`gate` is the gate then read). Says what is missing whenever that changes. Empty = both are there,
@@ -149,6 +165,8 @@ private:
         wire::CoreFrame &ack, std::string &error);
     bool readMe(std::int64_t &meEpoch, std::int64_t timeoutMs, std::int64_t want, std::string &error);
     bool readCore(CoreObserved &core, std::string &error);
+    // Every balance and hold at one log position (LedgerRead).
+    bool readLedger(CoreObserved &core, std::string &error);
     bool coreRequest(const wire::Bytes &frame, std::int64_t correlationId, wire::CoreFrame::Kind endKind,
         const std::function<void(const wire::CoreFrame &)> &onRow, wire::CoreFrame &end, std::string &error);
     bool expectDone(Phase phase, std::string &error);

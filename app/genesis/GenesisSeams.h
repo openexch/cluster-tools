@@ -15,9 +15,21 @@ enum class Rule : unsigned
 {
     EMPTINESS_CHECK, // me_genesis runs on a cluster that is not empty
     PREFIX_CHECK,    // a phase verb runs on any state (no exact-prefix rule)
-    LIMITS_STEP,     // configure_risk does not send CoreLimitsSet (and does not judge the limits record)
+    LIMITS_STEP,     // core_genesis does not send CoreLimitsSet (and does not judge the limits record)
     BUILD_CHECK,     // a phase verb runs whatever builds the members report
     SERVICES_CHECK,  // no verb asks whether a forwarder and a bridge are registered with the core
+    LISTING_BUILD,   // add-market sends whatever builds the members run
+    LISTING_JUDGEMENT, // add-market sends a row the ME would refuse
+    LISTING_CONFIG,  // add-market sends while the ME members report different configs, or one that changed since it read
+    OPEN_ONE_MARKET, // add-market open names market 0 (the whole exchange) instead of the one it was given
+    LISTING_PREPARED, // add-market core sends a row that no ME member has prepared
+    LISTING_ROOM,    // add-market prepares a row that does not fit the heap of an ME member
+    GENESIS_ROWS,    // status takes any first rows for the genesis ones, whatever their values
+    LISTING_PROOF,        // add-market sends to an ME without asking whether it is older than the core
+    LISTING_PROOF_LEADER, // add-market sends to the leader of now, whichever one was proved
+    PAUSE_CHECK,     // a refusal of a paused core is retried like any other
+    LEDGER_PAGE_COUNTS, // a ledger page is taken with rows missing
+    LEDGER_ONE_MOMENT,  // a ledger read over more than one page counts as one moment
     COUNT
 };
 

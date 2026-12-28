@@ -280,9 +280,20 @@ ListingOutcome ResumeMemo::onListing(std::size_t source, const std::vector<Recor
     memo.proofs.erase(std::remove_if(memo.proofs.begin(), memo.proofs.end(),
         [&](const auto &entry) { return nullptr == findByKey(chain, entry.first); }), memo.proofs.end());
     memo.chain = chain;
+    memo.readable = chain;
     memo.listed = true;
     adoptSeeds(memo);
     return outcome;
+}
+
+void ResumeMemo::setReadable(std::size_t source, const std::vector<Recording> &chain)
+{
+    SourceMemo &memo = slot(source);
+    memo.readable = chain;
+    memo.byName = true;
+    memo.proofs.erase(std::remove_if(memo.proofs.begin(), memo.proofs.end(),
+        [&](const auto &entry) { return nullptr == findByKey(chain, entry.first); }), memo.proofs.end());
+    recomputeMaxProven();
 }
 
 void ResumeMemo::adoptSeeds(SourceMemo &memo)
@@ -332,7 +343,7 @@ bool ResumeMemo::seed(std::size_t source, const RecordingKey &key, std::int64_t 
     }
     memo.seeds.erase(std::remove_if(memo.seeds.begin(), memo.seeds.end(),
         [&](const auto &entry) { return entry.first == key; }), memo.seeds.end());
-    memo.seeds.emplace_back(key, Proof{ seq, epoch, endPosition, true });
+    memo.seeds.emplace_back(key, Proof{ seq, epoch, endPosition, NULL_POSITION, true });
     return true;
 }
 
@@ -379,10 +390,35 @@ ReaderCheckpoint ResumeMemo::readerCheckpoint(std::size_t source, std::int64_t l
     return checkpoint;
 }
 
+// The names say where each seq is, so a cold read starts at the recording of the core's cursor: the older ones hold
+// nothing that is still needed, and a damaged record in them must not stop the source.
+std::size_t ResumeMemo::coldStart(const SourceMemo &memo, std::int64_t cursor) noexcept
+{
+    std::size_t i = memo.byName && !disabled(Rule::MEMO_COLD_FROM_FIRST) ? memo.readable.size() : 1;
+    while (i > 1 && memo.readable[i - 1].name.start > cursor)
+    {
+        --i;
+    }
+    return i > 0 ? i - 1 : 0;
+}
+
+bool ResumeMemo::coldStartMoved(std::size_t source, const RecordingKey &key) const
+{
+    const SourceMemo &memo = slot(source);
+    for (std::size_t i = coldStart(memo, m_cursor); i-- > 0;)
+    {
+        if (memo.readable[i].key == key)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 ResumePoint ResumeMemo::resume(std::size_t source)
 {
     SourceMemo &memo = slot(source);
-    const std::vector<Recording> &chain = memo.chain;
+    const std::vector<Recording> &chain = memo.readable;
     ResumePoint point;
     point.position = chain.empty() ? 0 : chain.front().startPosition;
     // A pending hole verification forces a memo-free read (5.2 rule 5).
@@ -407,12 +443,24 @@ ResumePoint ResumeMemo::resume(std::size_t source)
         {
             m_metrics->memoResumed(ResumeKind::COLD);
         }
-        return point; // chain index 0 at its start: the walk skips every seq <= C
+        if (!chain.empty())
+        {
+            point.index = coldStart(memo, m_cursor);
+            point.position = chain[point.index].startPosition;
+        }
+        return point; // the walk skips every seq <= C
     }
     const Recording &r = chain[k];
     point.memoFree = false;
     point.seeded = proof->seeded;
-    if (!r.active() && proof->endPosition == r.stopPosition)
+    if (m_atProvenRecord && proof->startPosition >= r.startPosition && !disabled(Rule::MEMO_RESUME_AT_FRAME))
+    {
+        point.index = k;
+        point.position = proof->startPosition;
+        point.fromProof = true;
+        point.nextSeq = proof->seq;
+    }
+    else if (!r.active() && proof->endPosition == r.stopPosition)
     {
         point.index = k + 1;
         point.position = point.index < chain.size() ? chain[point.index].startPosition : 0;
@@ -423,7 +471,7 @@ ResumePoint ResumeMemo::resume(std::size_t source)
         point.index = k;
         point.position = proof->endPosition;
         point.fromProof = true;
-        point.proofSeq = proof->seq;
+        point.nextSeq = proof->seq + 1;
     }
     if (nullptr != m_metrics)
     {
@@ -435,7 +483,7 @@ ResumePoint ResumeMemo::resume(std::size_t source)
 bool ResumeMemo::record(std::size_t source, const RecordingKey &key, const Proof &proof)
 {
     SourceMemo &memo = slot(source);
-    const Recording *r = findByKey(memo.chain, key);
+    const Recording *r = findByKey(memo.readable, key);
     if (nullptr == r)
     {
         return false; // not in the listing this read was made against
@@ -474,7 +522,8 @@ bool ResumeMemo::record(std::size_t source, const RecordingKey &key, const Proof
     return true;
 }
 
-bool ResumeMemo::proveFromSkip(std::size_t source, const RecordingKey &key, const Peek &peek, std::int64_t endPosition)
+bool ResumeMemo::proveFromSkip(std::size_t source, const RecordingKey &key, const Peek &peek,
+    std::int64_t endPosition, std::int64_t startPosition)
 {
     if (disabled(Rule::MEMO_PROVE_FROM_SKIP))
     {
@@ -484,17 +533,17 @@ bool ResumeMemo::proveFromSkip(std::size_t source, const RecordingKey &key, cons
     {
         return false;
     }
-    return record(source, key, Proof{ peek.journalSeq, peek.epoch(), endPosition });
+    return record(source, key, Proof{ peek.journalSeq, peek.epoch(), endPosition, startPosition });
 }
 
 bool ResumeMemo::prove(std::size_t source, const RecordingKey &key, std::int64_t seq, std::int64_t epoch,
-    std::int64_t endPosition)
+    std::int64_t endPosition, std::int64_t startPosition)
 {
     if (0 == m_epoch || epoch != m_epoch || seq > m_cursor || seq < 1)
     {
         return false;
     }
-    return record(source, key, Proof{ seq, epoch, endPosition });
+    return record(source, key, Proof{ seq, epoch, endPosition, startPosition });
 }
 
 void ResumeMemo::beginSync()

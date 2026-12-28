@@ -8,12 +8,14 @@
 // CoreConfigStateMachine: on a virgin ledger behaviour 5 with a genesisId >= 1 is ADOPTED (anything else
 // REJECTED INVALID); after it an equal config is a DUPLICATE, a configVersion at or below the recorded one STALE, the
 // same behaviour ACCEPTED; a deposit before the genesis is refused GATE_CLOSED; the global OPEN is refused
-// ME_LANE_INACTIVE until a bridge bound the ME epoch, CoreLimitsSet and RiskConfigSet are monotonic, a deposit's requestId is remembered (a replay is a
-// duplicate ack), SetMoneyJournal has no reply. A "kill" budget ends every link's sends after n commands (the
+// ME_LANE_INACTIVE until a bridge bound the ME epoch and LIMITS_MISSING until a CoreLimitsSet is recorded, a deposit is
+// refused LIMITS_MISSING until then too and TOO_MANY_USERS for a new user over maxUsers, CoreLimitsSet and RiskConfigSet are
+// monotonic, a deposit's requestId is remembered (a replay is a duplicate ack), SetMoneyJournal has no reply. A "kill" budget ends every link's sends after n commands (the
 // process died; the clusters keep what they applied). For the go-live's open_gate: every reply can arrive 1..N polls
 // after the command (replyDelayMax), the OPEN's AdminAck can be lost after the OPEN applied (gateAckLost), another
 // OPEN can commit first (beforeGate), and an answer can come without the gate opening (gateAckWithoutEffect).
 
+#include <array>
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -25,34 +27,40 @@
 #include <utility>
 #include <vector>
 
+#include "genesis/AddMarket.h"
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisRunner.h"
 #include "genesis/GenesisWire.h"
 
+#include "com_openexchange_core_infrastructure_generated/AddMarket.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
-#include "com_openexchange_core_infrastructure_generated/BalanceSnapshotEnd.h"
-#include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfig.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
 #include "com_openexchange_core_infrastructure_generated/CoreLimitsSet.h"
+#include "com_openexchange_core_infrastructure_generated/DepositReject.h"
 #include "com_openexchange_core_infrastructure_generated/Deposit.h"
 #include "com_openexchange_core_infrastructure_generated/DepositAck.h"
+#include "com_openexchange_core_infrastructure_generated/DepositReject.h"
 #include "com_openexchange_core_infrastructure_generated/FeedPositionReport.h"
-#include "com_openexchange_core_infrastructure_generated/HoldSnapshotEnd.h"
+#include "com_openexchange_core_infrastructure_generated/LedgerPage.h"
+#include "com_openexchange_core_infrastructure_generated/LedgerPageEnd.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEntryGate.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
 #include "com_openexchange_core_infrastructure_generated/QueryFeedPosition.h"
-#include "com_openexchange_core_infrastructure_generated/RequestBalanceSnapshot.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
-#include "com_openexchange_core_infrastructure_generated/RequestHoldSnapshot.h"
+#include "com_openexchange_core_infrastructure_generated/RequestLedgerPage.h"
 #include "com_openexchange_core_infrastructure_generated/RequestOrderSnapshot.h"
 #include "com_openexchange_core_infrastructure_generated/RiskConfigSet.h"
 #include "com_openexchange_core_infrastructure_generated/SetMoneyJournal.h"
+#include "com_match_infrastructure_generated/AddMarket.h"
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/EngineConfig.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
+#include "com_match_infrastructure_generated/JournalHead.h"
+#include "com_match_infrastructure_generated/PrepareMarket.h"
+#include "com_match_infrastructure_generated/RequestJournalHead.h"
 
 namespace cluster_tools { namespace app { namespace genesis { namespace fake {
 
@@ -72,6 +80,11 @@ struct Clusters
     // ---- ME
     std::int64_t meEpoch = 0;
     int engineConfigs = 0;
+    LinkLeader meLeader{ true, 1, 1, 0 };
+    std::int64_t journalHead = 0; // the last journal record; 0 = as far as the core has read (journalSeq)
+    int headQuestions = 0;
+    bool headAnswered = true;     // false = RequestJournalHead is dropped, as for a principal that may not ask
+    std::function<void(Clusters &)> beforeHead; // runs before the head is answered
     // ---- core
     bool journal = false;
     std::uint32_t configVersion = 0;
@@ -89,11 +102,18 @@ struct Clusters
         RiskRow row;
     };
     std::map<std::int32_t, Risk> risk;
-    std::uint32_t limitsVersion = 0;
-    std::int64_t ttl = 900'000;
-    std::int32_t cap = 256;
-    std::int32_t ring = 65'536;
+    Limits limits{ 0, 60'000, 900'000, 65'536, 0, 0, 0 };
+    std::int32_t roomForUsers = -1; // >= 0: fewer users fit than the limits record says
     std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> balances;
+    // ---- the ledger in pages
+    std::int64_t logPosition = 1'000;
+    std::map<std::int64_t, std::int64_t> changedAt; // user -> the position of the last change, absent = before every read
+    std::size_t usersPerPage = 1'000;
+    int ledgerPages = 0;                            // pages asked for
+    std::function<void(Clusters &)> afterPage;      // runs when a page is on its way
+    std::set<int> lostEnds;                         // of these pages (1, 2, ...) the end is lost
+    std::set<int> lostRows;                         // and of these the rows
+    std::uint8_t refusePages = 0;                   // > 0: every page is refused with this CoreRejectReason
     std::set<std::pair<std::int64_t, std::int64_t>> requestIds;
     std::size_t orders = 0;
     std::int64_t lastTrade = 0;
@@ -102,9 +122,11 @@ struct Clusters
     int bindAfterOpenTries = 3; // the OPEN tries refused before the bridge's 68 is in the log
     int openTries = 0;
     std::int64_t feedMeEpoch = 0;
+    std::int64_t lastDifferingSeen = 0; // QueryFeedPosition.differingDuplicatesSeen of the last question
     std::int64_t journalSeq = 0;
     std::uint8_t haltReason = 0; // FeedHaltReason of the feed latch, 0 = not halted
     std::map<std::int32_t, std::uint8_t> haltedBy; // per market, absent = NONE
+    std::uint8_t refuseDeposit = 0; // > 0: every Deposit is answered DepositReject with this RejectReason
     std::uint8_t refuseOpen = 0; // > 0: every OPEN is REJECTED with this CoreRejectReason
     // ---- the two services in the core's session table: registered after so many looks at it (0 = now, -1 = never)
     int forwarderAfter = 0;
@@ -112,6 +134,7 @@ struct Clusters
     int serviceLooks = 0;
     // NO_MATCHING: closed from the genesis on while one is missing, once so many looks have passed (the 5 s window)
     int graceLooks = 0;
+    bool reasonsStay = false; // the gate keeps the reasons a test gave it, NO_MATCHING too
     int linksClosed = 0;
     std::function<void(Clusters &)> onOpen;      // runs once, when the next OPEN arrives
     std::function<void(Clusters &)> afterConfig; // runs once CoreConfig 1 is recorded
@@ -127,6 +150,30 @@ struct Clusters
     bool gateAckWithoutEffect = false;  // the OPEN is answered DUPLICATE and changes nothing
     bool gateOrderReject = false;       // the OPEN is answered with an OrderReject (UNAUTHORIZED_CLASS), not applied
     std::function<void(Clusters &)> beforeGate; // runs before an OPEN is applied (another OPEN committed first)
+    // ---- a market added to the running pair: the ME's config and counters, and what goes wrong
+    domain::EngineConfig me;                    // set by a test that lists; configVersion 0 = none
+    std::int64_t meAccepted = 0;
+    std::int64_t meDuplicates = 0;
+    std::int64_t meStale = 0;
+    std::int64_t meRejected = 0;
+    // what each ME member has built ahead: node-local, so members can differ
+    struct Prepared
+    {
+        std::int64_t market = 0; // 0 none, -1 the last build failed
+        std::string hash = "0";
+        std::int64_t attempts = 0;
+    };
+    std::array<Prepared, 3> prepared;
+    int cannotPrepare = -1;                     // this member has no heap for the build
+    bool prepareLost = false;                   // the command dies with the leader
+    std::vector<Bytes> prepareFrames;           // every PrepareMarket, as sent
+    std::map<std::int32_t, std::uint32_t> marketReasons; // per market, absent = none
+    std::uint8_t refuseListing = 0;             // > 0: the core refuses AddMarket with this CoreRejectReason
+    bool refuseListingAtMe = false;             // the ME refuses the row for a reason the tool cannot know
+    bool listingLost = false;                   // the command dies with the leader: neither applied nor answered
+    bool listingAckLost = false;                // the core applies it, its AdminAck never arrives
+    std::vector<std::int32_t> openedMarkets;    // the marketId of every OrderEntryGate, as sent
+    std::vector<Bytes> listingFrames;           // every AddMarket, as sent
 
     int nextDelay()
     {
@@ -140,7 +187,7 @@ struct Clusters
     void matching()
     {
         constexpr std::uint32_t bit = 1u << 13;
-        if (0 == configVersion) return;
+        if (0 == configVersion || reasonsStay) return;
         if (forwarderThere() && bridgeThere())
         {
             if (0 != (gateReasons & bit))
@@ -184,6 +231,22 @@ inline Bytes adminAck(std::int64_t corr, std::uint16_t ref, std::uint8_t result,
         .reason(reason)
         .configVersion(version);
     b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+    return b;
+}
+
+inline Bytes depositReject(money::Deposit &d, money::RejectReason::Value reason)
+{
+    Bytes b(96);
+    money::DepositReject r;
+    r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .correlationId(d.correlationId())
+        .requestIdHigh(d.requestIdHigh())
+        .requestIdLow(d.requestIdLow())
+        .userId(d.userId())
+        .assetId(d.assetId())
+        .amount(d.amount())
+        .reason(reason);
+    b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
     return b;
 }
 
@@ -233,14 +296,28 @@ public:
         handle(frame);
         if (m_c.replyDelayMax > 0)
         {
-            // the replies of this command arrive later: none is in the egress the next poll sees
-            while (m_inbox.size() > before)
+            // the replies of this command arrive later, in the order they were sent: none is in the egress the next poll sees
+            int polls = 0;
+            for (std::size_t i = before; i < m_inbox.size(); ++i)
             {
-                m_later.emplace_back(m_c.nextDelay(), std::move(m_inbox.back()));
-                m_inbox.pop_back();
+                polls = std::max(polls, m_c.nextDelay());
+                m_later.emplace_back(polls, std::move(m_inbox[i]));
             }
+            m_inbox.resize(before);
         }
         return true;
+    }
+
+    LinkLeader leader() const override { return Principal::ME_ADMIN == m_p ? m_c.meLeader : LinkLeader{ true, 1, 1, 0 }; }
+
+    bool sendTo(const LinkLeader &to, const wire::Bytes &frame, std::int64_t timeoutMs, std::string &error) override
+    {
+        if (!(to == leader()))
+        {
+            error = "the session or its leader changed";
+            return false;
+        }
+        return send(frame, timeoutMs, error);
     }
 
     bool pumpUntil(const FrameHandler &onFrame, std::int64_t timeoutMs, std::string &error) override
@@ -300,6 +377,134 @@ private:
         return b;
     }
 
+    // match EngineConfigStateMachine's table for AddMarket; an accepted one reaches the core through the bridge
+    void listAtMe(std::int64_t genesisId, std::uint32_t expected, const domain::MarketDef &row)
+    {
+        domain::EngineConfig &me = m_c.me;
+        const auto same = [&](const domain::MarketDef &d) {
+            return d.marketId == row.marketId && d.symbol == row.symbol && d.minPrice == row.minPrice &&
+                d.maxPrice == row.maxPrice && d.tickSize == row.tickSize;
+        };
+        if (0 == me.configVersion || genesisId != me.genesisId)
+        {
+            m_c.meRejected++;
+        }
+        else if (std::any_of(me.markets.begin(), me.markets.end(), same))
+        {
+            m_c.meDuplicates++;
+        }
+        else if (expected != me.configVersion)
+        {
+            m_c.meStale++;
+        }
+        else if (m_c.refuseListingAtMe || !domain::listingRefusal(me, row).empty())
+        {
+            m_c.meRejected++;
+        }
+        else
+        {
+            m_c.meAccepted++;
+            me.markets.push_back(row);
+            me.configVersion++;
+            for (auto &p : m_c.prepared)
+            {
+                p.market = 0;
+                p.hash = "0";
+            }
+            if (m_c.bridgeRunning)
+            {
+                m_c.marketReasons[row.marketId] &= ~GATE_REASON_BOOK_PENDING_BIT;
+            }
+        }
+    }
+
+    // the core's table for AddMarket, up to its preflight
+    void listAtCore(money::AddMarket &m)
+    {
+        const std::uint16_t t = money::AddMarket::sbeTemplateId();
+        const auto answer = [&](std::uint8_t result, std::uint8_t reason) {
+            if (!m_c.listingAckLost)
+            {
+                m_inbox.push_back(adminAck(m.correlationId(), t, result, reason, m_c.configVersion));
+            }
+        };
+        const CoreMarket row{ m.marketId(), m.getSymbolAsString(), m.baseAssetId(), m.quoteAssetId(), m.tickSize(),
+            m.minPrice(), m.maxPrice(), m.lotSize() };
+        if (0 == m_c.configVersion)
+        {
+            return; // no reply before the genesis
+        }
+        if (m.genesisId() != m_c.genesisId)
+        {
+            return answer(2, 15);
+        }
+        if (m_c.markets.end() != std::find(m_c.markets.begin(), m_c.markets.end(), row))
+        {
+            return answer(1, 0);
+        }
+        if (m.expectedConfigVersion() != m_c.configVersion)
+        {
+            return answer(4, 0);
+        }
+        if (0 != m_c.refuseListing)
+        {
+            return answer(2, m_c.refuseListing);
+        }
+        m_c.markets.push_back(row);
+        m_c.risk[row.marketId] = { 1, { row.marketId, m.minQuantity(), m.maxQuantity(), m.minNotional(), m.maxNotional(),
+            m.priceCollarBps(), m.maxOrdersPerSec(), m.maxOrdersPerMin(), m.maxOpenOrders(), m.maxPositionPerMarket(),
+            m.marketBuySlippageBps() } };
+        auto &assets = m.newAssets();
+        while (assets.hasNext())
+        {
+            assets.next();
+            m_c.assets.push_back({ assets.assetId(), assets.getCodeAsString(), assets.scale() });
+        }
+        m_c.configVersion++;
+        m_c.marketReasons[row.marketId] = GATE_REASON_BOOK_PENDING_BIT | 1u;
+        answer(0, 0);
+    }
+
+    // core CoreEngine.applyOrderEntryGate for an OPEN of one market: CORE_BEHIND and BOOK_PENDING refuse, else every reason goes
+    void openMarket(money::OrderEntryGate &m)
+    {
+        const std::int32_t id = m.marketId();
+        const auto answer = [&](std::uint8_t result, std::uint8_t reason) {
+            if (!m_c.gateAckLost)
+            {
+                m_inbox.push_back(adminAck(m.correlationId(), money::OrderEntryGate::sbeTemplateId(), result, reason, 0));
+            }
+        };
+        if (m_c.beforeGate)
+        {
+            m_c.beforeGate(m_c);
+        }
+        if (m_c.gateOrderReject)
+        {
+            m_inbox.push_back(orderReject(m.correlationId(), money::OrderEntryGate::sbeTemplateId(), 20));
+            return;
+        }
+        if (m_c.gateAckWithoutEffect)
+        {
+            answer(0, 0);
+            return;
+        }
+        std::uint32_t &reasons = m_c.marketReasons[id];
+        if (0 != (m_c.gateReasons & 1u << 10))
+        {
+            answer(2, static_cast<std::uint8_t>(money::CoreRejectReason::CORE_BEHIND));
+            return;
+        }
+        if (0 != (reasons & GATE_REASON_BOOK_PENDING_BIT))
+        {
+            answer(2, static_cast<std::uint8_t>(money::CoreRejectReason::BOOK_NOT_READY));
+            return;
+        }
+        const bool changed = 0 != reasons;
+        reasons = 0;
+        answer(changed ? 0 : 1, 0);
+    }
+
     void handle(const wire::Bytes &frame)
     {
         const std::uint16_t t = wire::templateIdOf(frame.data(), frame.size());
@@ -316,6 +521,60 @@ private:
                 if (0 == m_c.meEpoch)
                 {
                     m_c.meEpoch = m.genesisId();
+                }
+            }
+            else if (mewire::PrepareMarket::sbeTemplateId() == t)
+            {
+                m_c.prepareFrames.push_back(frame);
+                mewire::PrepareMarket m;
+                m.wrapForDecode(buf, mewire::MessageHeader::encodedLength(), h.blockLength(), h.version(), frame.size());
+                const domain::MarketDef row{ m.marketId(), m.getSymbolAsString(), m.minPrice(), m.maxPrice(), m.tickSize() };
+                if (!m_c.prepareLost && m.genesisId() == m_c.me.genesisId &&
+                    m.expectedConfigVersion() == static_cast<std::uint32_t>(m_c.me.configVersion) &&
+                    domain::listingRefusal(m_c.me, row).empty())
+                {
+                    const std::string hash = preparedHash(m.genesisId(), m.expectedConfigVersion(), row);
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        auto &p = m_c.prepared[static_cast<std::size_t>(i)];
+                        if (p.hash != hash)
+                        {
+                            const bool failed = i == m_c.cannotPrepare;
+                            p = { failed ? -1 : row.marketId, failed ? "0" : hash, p.attempts + 1 };
+                        }
+                    }
+                }
+            }
+            else if (mewire::RequestJournalHead::sbeTemplateId() == t)
+            {
+                m_c.headQuestions++;
+                mewire::RequestJournalHead q;
+                q.wrapForDecode(buf, mewire::MessageHeader::encodedLength(), h.blockLength(), h.version(), frame.size());
+                if (m_c.beforeHead)
+                {
+                    m_c.beforeHead(m_c);
+                }
+                if (m_c.headAnswered)
+                {
+                    Bytes b(64);
+                    mewire::JournalHead r;
+                    r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+                        .checkTerm(q.checkTerm())
+                        .checkTimeUs(q.checkTimeUs())
+                        .journalHead(0 == m_c.journalHead ? m_c.journalSeq : m_c.journalHead);
+                    b.resize(mewire::MessageHeader::encodedLength() + r.encodedLength());
+                    m_inbox.push_back(b);
+                }
+            }
+            else if (mewire::AddMarket::sbeTemplateId() == t)
+            {
+                m_c.listingFrames.push_back(frame);
+                mewire::AddMarket m;
+                m.wrapForDecode(buf, mewire::MessageHeader::encodedLength(), h.blockLength(), h.version(), frame.size());
+                if (!m_c.listingLost)
+                {
+                    listAtMe(m.genesisId(), m.expectedConfigVersion(),
+                        { m.marketId(), m.getSymbolAsString(), m.minPrice(), m.maxPrice(), m.tickSize() });
                 }
             }
             return;
@@ -408,6 +667,12 @@ private:
             {
                 money::OrderEntryGate m;
                 in(m);
+                m_c.openedMarkets.push_back(m.marketId());
+                if (0 != m.marketId())
+                {
+                    openMarket(m);
+                    return;
+                }
                 m_c.openTries++;
                 if (const auto once = std::exchange(m_c.onOpen, nullptr))
                 {
@@ -426,6 +691,11 @@ private:
                 if (0 != (m_c.gateReasons & (1u << 13)))
                 {
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 50, 0)); // REJECTED NO_MATCHING
+                    return;
+                }
+                if (0 == m_c.limits.maxUsers)
+                {
+                    m_inbox.push_back(adminAck(m.correlationId(), t, 2, money::CoreRejectReason::LIMITS_MISSING, 0));
                     return;
                 }
                 if (0 != m_c.refuseOpen)
@@ -482,24 +752,38 @@ private:
                 m_inbox.push_back(adminAck(m.correlationId(), t, result, 0, r.version));
                 return;
             }
+            case money::AddMarket::sbeTemplateId():
+            {
+                m_c.listingFrames.push_back(frame);
+                money::AddMarket m;
+                in(m);
+                if (!m_c.listingLost)
+                {
+                    listAtCore(m);
+                }
+                return;
+            }
             case money::CoreLimitsSet::sbeTemplateId():
             {
                 money::CoreLimitsSet m;
                 in(m);
+                if (0 == m_c.configVersion)
+                {
+                    return; // the core answers no CoreLimitsSet before the genesis
+                }
+                const Limits sent{ m.configVersion(), m.orderRequestTtlMs(), m.moneyRequestTtlMs(), m.orderEventRingCapacity(),
+                    m.maxRememberedRequests(), m.maxUsers(), m.maxOpenOrders() };
                 std::uint8_t result = 4;
-                if (m.configVersion() > m_c.limitsVersion)
+                if (sent.configVersion > m_c.limits.configVersion)
                 {
                     result = 0;
-                    m_c.limitsVersion = m.configVersion();
-                    m_c.ttl = m.requestTtlMs();
-                    m_c.cap = m.requestPerUserCap();
-                    m_c.ring = m.orderEventRingCapacity();
+                    m_c.limits = sent;
                 }
-                else if (m.configVersion() == m_c.limitsVersion)
+                else if (sent == m_c.limits)
                 {
                     result = 1;
                 }
-                m_inbox.push_back(adminAck(m.correlationId(), t, result, 0, m_c.limitsVersion));
+                m_inbox.push_back(adminAck(m.correlationId(), t, result, 0, m_c.limits.configVersion));
                 return;
             }
             case money::Deposit::sbeTemplateId():
@@ -509,6 +793,24 @@ private:
                 if (0 == m_c.configVersion)
                 {
                     m_inbox.push_back(orderReject(m.correlationId(), t, 18)); // GATE_CLOSED: before the genesis
+                    return;
+                }
+                if (0 != m_c.refuseDeposit)
+                {
+                    m_inbox.push_back(depositReject(m, money::RejectReason::get(m_c.refuseDeposit)));
+                    return;
+                }
+                std::set<std::int64_t> users;
+                for (const auto &[key, amount] : m_c.balances)
+                {
+                    users.insert(key.first);
+                }
+                const std::int32_t room = m_c.roomForUsers < 0 ? m_c.limits.maxUsers : m_c.roomForUsers;
+                if (0 == m_c.limits.maxUsers ||
+                    (0 == users.count(m.userId()) && users.size() >= static_cast<std::size_t>(room)))
+                {
+                    m_inbox.push_back(depositReject(m, 0 == m_c.limits.maxUsers ? money::RejectReason::LIMITS_MISSING :
+                                                                                  money::RejectReason::TOO_MANY_USERS));
                     return;
                 }
                 const bool duplicate = !m_c.requestIds.insert({ m.requestIdHigh(), m.requestIdLow() }).second;
@@ -533,6 +835,7 @@ private:
             {
                 money::QueryFeedPosition q;
                 in(q);
+                m_c.lastDifferingSeen = q.differingDuplicatesSeen();
                 Bytes b(128);
                 money::FeedPositionReport r;
                 r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
@@ -543,7 +846,10 @@ private:
                     .meEpoch(m_c.feedMeEpoch)
                     .lastAppliedJournalSeq(m_c.journalSeq)
                     .feedHalted(0 == m_c.haltReason ? money::BoolFlag::FALSE : money::BoolFlag::TRUE)
-                    .haltReason(money::FeedHaltReason::get(m_c.haltReason));
+                    .haltReason(money::FeedHaltReason::get(m_c.haltReason))
+                    .differingDuplicates(0)
+                    .lastDifferingDuplicateSeq(0)
+                    .lastDifferingDuplicateIdentity(0);
                 b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
                 m_inbox.push_back(b);
                 return;
@@ -558,10 +864,13 @@ private:
                     .correlationId(q.correlationId())
                     .configVersion(m_c.configVersion)
                     .behaviorVersion(m_c.behaviorVersion)
-                    .limitsVersion(m_c.limitsVersion)
-                    .requestTtlMs(m_c.ttl)
-                    .requestPerUserCap(m_c.cap)
-                    .orderEventRingCapacity(m_c.ring)
+                    .limitsVersion(m_c.limits.configVersion)
+                    .orderRequestTtlMs(m_c.limits.orderRequestTtlMs)
+                    .moneyRequestTtlMs(m_c.limits.moneyRequestTtlMs)
+                    .orderEventRingCapacity(m_c.limits.orderEventRingCapacity)
+                    .maxRememberedRequests(m_c.limits.maxRememberedRequests)
+                    .maxUsers(m_c.limits.maxUsers)
+                    .maxOpenOrders(m_c.limits.maxOpenOrders)
                     .gateState(money::GateState::get(m_c.gate));
                 r.gateReasons().rawValue(m_c.gateReasons);
                 r.asOfLogPosition(1).genesisId(m_c.genesisId).maxWireVersion(m_c.maxWireVersion);
@@ -585,7 +894,7 @@ private:
                         .maxNotional(risk.row.maxNotional)
                         .riskConfigVersion(risk.version)
                         .gateState(money::GateState::get(m_c.gate));
-                    markets.gateReasons().rawValue(0);
+                    markets.gateReasons().rawValue(m_c.marketReasons.count(id) ? m_c.marketReasons.at(id) : 0u);
                     const std::uint8_t by = m_c.haltedBy.count(id) ? m_c.haltedBy.at(id) : std::uint8_t{ 0 };
                     markets.circuitBreaker(0 == by ? money::BoolFlag::FALSE : money::BoolFlag::TRUE);
                     markets.haltedBy(static_cast<money::HaltedBy::Value>(by));
@@ -599,41 +908,85 @@ private:
                 m_inbox.push_back(b);
                 return;
             }
-            case money::RequestBalanceSnapshot::sbeTemplateId():
+            case money::RequestLedgerPage::sbeTemplateId():
             {
-                money::RequestBalanceSnapshot q;
+                money::RequestLedgerPage q;
                 in(q);
-                Bytes b(64 + 28 * m_c.balances.size());
-                money::BalanceUpdateBatch batch;
-                batch.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size());
-                auto &u = batch.updatesCount(static_cast<std::uint16_t>(m_c.balances.size()));
+                m_c.ledgerPages++;
+                m_c.logPosition += 64;
+                if (0 != m_c.refusePages)
+                {
+                    m_inbox.push_back(orderReject(q.correlationId(), t, m_c.refusePages));
+                    return;
+                }
+                std::map<std::int64_t, std::map<std::int32_t, std::int64_t>> users;
                 for (const auto &[key, amount] : m_c.balances)
                 {
-                    u.next().userId(key.first).assetId(key.second).available(amount).locked(0);
+                    users[key.first][key.second] = amount;
                 }
-                b.resize(money::MessageHeader::encodedLength() + batch.encodedLength());
-                if (!m_c.balances.empty())
+                for (const auto &[user, at] : m_c.changedAt)
                 {
-                    m_inbox.push_back(b);
+                    users[user]; // named even with nothing left
                 }
-                Bytes e(64);
-                money::BalanceSnapshotEnd end;
-                end.wrapAndApplyHeader(reinterpret_cast<char *>(e.data()), 0, e.size())
-                    .correlationId(q.correlationId())
-                    .entryCount(static_cast<std::int32_t>(m_c.balances.size()));
-                e.resize(money::MessageHeader::encodedLength() + end.encodedLength());
-                m_inbox.push_back(e);
-                return;
-            }
-            case money::RequestHoldSnapshot::sbeTemplateId():
-            {
-                money::RequestHoldSnapshot q;
-                in(q);
-                Bytes e(64);
-                money::HoldSnapshotEnd end;
-                end.wrapAndApplyHeader(reinterpret_cast<char *>(e.data()), 0, e.size()).correlationId(q.correlationId()).entryCount(0);
-                e.resize(money::MessageHeader::encodedLength() + end.encodedLength());
-                m_inbox.push_back(e);
+                std::vector<std::int64_t> page;
+                std::int64_t next = 0;
+                for (const auto &[user, assets] : users)
+                {
+                    const auto at = m_c.changedAt.find(user);
+                    if (user <= q.afterUserId() ||
+                        (0 != q.changedSince() && (m_c.changedAt.end() == at || at->second <= q.changedSince())))
+                    {
+                        continue;
+                    }
+                    if (page.size() == m_c.usersPerPage)
+                    {
+                        next = page.back();
+                        break;
+                    }
+                    page.push_back(user);
+                }
+                std::int32_t rows = 0;
+                for (const std::int64_t user : page)
+                {
+                    rows += static_cast<std::int32_t>(users[user].size());
+                    Bytes b(256 + 32 * users[user].size()); // one frame per user
+                    money::LedgerPage m;
+                    m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).correlationId(q.correlationId());
+                    m.usersCount(1).next().userId(user).balances(static_cast<std::int32_t>(users[user].size())).holds(0);
+                    auto &balances = m.balancesCount(static_cast<std::uint16_t>(users[user].size()));
+                    for (const auto &[asset, amount] : users[user])
+                    {
+                        balances.next().userId(user).assetId(asset).available(amount).locked(0);
+                    }
+                    m.holdsCount(0);
+                    b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+                    if (0 == m_c.lostRows.count(m_c.ledgerPages))
+                    {
+                        m_inbox.push_back(b);
+                    }
+                }
+                if (0 == m_c.lostEnds.count(m_c.ledgerPages))
+                {
+                    Bytes e(128);
+                    money::LedgerPageEnd end;
+                    end.wrapAndApplyHeader(reinterpret_cast<char *>(e.data()), 0, e.size())
+                        .correlationId(q.correlationId())
+                        .users(static_cast<std::int32_t>(page.size()))
+                        .balances(rows)
+                        .holds(0)
+                        .nextUserId(next)
+                        .asOfLogPosition(m_c.logPosition)
+                        .ledgerChangedAt(0)
+                        .consumePosition(0)
+                        .lastAppliedTradeId(m_c.lastTrade)
+                        .journalSeq(0);
+                    e.resize(money::MessageHeader::encodedLength() + end.encodedLength());
+                    m_inbox.push_back(e);
+                }
+                if (m_c.afterPage)
+                {
+                    m_c.afterPage(m_c);
+                }
                 return;
             }
             case money::RequestOrderSnapshot::sbeTemplateId():

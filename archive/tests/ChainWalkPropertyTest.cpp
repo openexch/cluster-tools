@@ -456,6 +456,7 @@ std::string runScenario(std::uint64_t seed)
     {
         auto src = std::make_unique<Source>();
         build(sc, s, src->archive);
+        src->archive.answerSteps = static_cast<int>((seed + s) % 4); // an archive that answers some steps later
         src->policy = std::make_unique<FollowPolicy>(s, settings, memo, &metrics, nullptr);
         src->loop = std::make_unique<FollowerLoop<SimArchive>>(src->archive, *src->policy, &metrics);
         sources.push_back(std::move(src));

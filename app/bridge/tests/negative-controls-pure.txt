@@ -10,6 +10,5 @@ BridgeConfigTest.channelsAreTheJavaBridgeLiterals|CONFIG_MTU_DEFAULT|the ingress
 MetricsRenderTest.haltedFollowsTheHaltRecord|HEALTH_HALTED_FROM_STATE|DOWN with a kept halt renders halted:false|CHECK( keptHaltReadsHalted )
 MetricsRenderTest.readyBitsRule|READY_IGNORES_REPORT_AGE|no report-age bit: a 31 s old report reads ready|CHECK( staleBit )
 MetricsRenderTest.readyBitsRule|READY_COUNTS_FORWARDS_ONLY|a skip walk (consumed position moving, no forward) reads not ready|CHECK( skipWalkReady )
-AckMapTest.boundedOverwriteCountedClearedOnSessionDown|ACKMAP_UNBOUNDED|the map grows past 2^20|CHECK( bounded )
-AckMapTest.forwardLatencyAnomalyBounds|LATENCY_RECORDS_GARBAGE|a future timestamp is recorded|CHECK( futureRefused )
+ForwardLatencyTest.anomalyBounds|LATENCY_RECORDS_GARBAGE|a future timestamp is recorded|CHECK( futureRefused )
 BridgeConfigTest.retiredNamesAreRefusedNamingTheNewOne|CONFIG_RETIRED_NAMES_IGNORED|a retired name (AE_AUTH_CREDENTIAL, BRIDGE_AE_*) set next to the new one is not refused|CHECK( refusedWithNewName )

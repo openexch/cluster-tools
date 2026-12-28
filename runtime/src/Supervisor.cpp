@@ -61,51 +61,74 @@ void Supervisor::blockSignals()
     pthread_sigmask(SIG_BLOCK, &set, nullptr);
 }
 
-void NonBlockingLogWriter::operator()(const LogRecord &r) noexcept
+bool NonBlockingLogWriter::operator()(const LogRecord &r) noexcept
 {
     char line[320];
     const int n = journalStream(m_fd)
         ? std::snprintf(line, sizeof(line), "%s%s\n", LogLevel::CRITICAL == r.level ? "CRITICAL " : "", r.text)
         : std::snprintf(line, sizeof(line), "%s [%lld] %s\n", nameOf(r.level),
               static_cast<long long>(r.nowNs / 1'000'000), r.text);
-    if (n > 0)
+    if (n <= 0)
     {
-        write(priorityOf(r.level), line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
+        return true;
     }
+    const std::size_t length = static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1);
+    if (LogLevel::CRITICAL == r.level)
+    {
+        return offer(priorityOf(r.level), line, length);
+    }
+    write(priorityOf(r.level), line, length);
+    return true;
 }
 
-bool NonBlockingLogWriter::write(Priority priority, const char *text, std::size_t length) noexcept
+bool NonBlockingLogWriter::offer(Priority priority, const char *text, std::size_t length) noexcept
 {
     if (!journalStream(m_fd))
     {
-        return write(text, length);
+        return offer(text, length);
     }
     try
     {
         const std::string line = journalLine(priority, std::string_view(text, length));
-        return write(line.data(), line.size());
+        return offer(line.data(), line.size());
     }
     catch (...) // out of memory: the line without its priority rather than no line
     {
-        return write(text, length);
+        return offer(text, length);
     }
+}
+
+bool NonBlockingLogWriter::offer(const char *text, std::size_t length) noexcept
+{
+    pollfd p{ m_fd, POLLOUT, 0 };
+    return 1 == ::poll(&p, 1, 0) && 0 != (p.revents & POLLOUT) && ::write(m_fd, text, length) == static_cast<ssize_t>(length);
+}
+
+bool NonBlockingLogWriter::write(Priority priority, const char *text, std::size_t length) noexcept
+{
+    if (offer(priority, text, length))
+    {
+        return true;
+    }
+    m_dropped.fetch_add(1, std::memory_order_relaxed);
+    return false;
 }
 
 bool NonBlockingLogWriter::write(const char *text, std::size_t length) noexcept
 {
+    if (offer(text, length))
+    {
+        return true;
+    }
+    m_dropped.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+bool NonBlockingLogWriter::writeLast(Priority priority, const char *text, std::size_t length) noexcept
+{
     pollfd p{ m_fd, POLLOUT, 0 };
-    if (::poll(&p, 1, 0) != 1 || 0 == (p.revents & POLLOUT))
-    {
-        m_dropped.fetch_add(1, std::memory_order_relaxed);
-        return false;
-    }
-    const ssize_t w = ::write(m_fd, text, length);
-    if (w != static_cast<ssize_t>(length))
-    {
-        m_dropped.fetch_add(1, std::memory_order_relaxed);
-        return false;
-    }
-    return true;
+    ::poll(&p, 1, LAST_LINE_WAIT_MS);
+    return write(priority, text, length);
 }
 
 void Supervisor::ignoreSigpipe()
@@ -126,7 +149,7 @@ void Supervisor::exitProcess(int code, const std::string &why)
     NonBlockingLogWriter writer(2); // never blocks on a stuck stderr
     if (n > 0)
     {
-        writer.write(0 == code ? Priority::INFO : Priority::ERROR, line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
+        writer.writeLast(0 == code ? Priority::INFO : Priority::ERROR, line, static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
     }
     std::_Exit(code);
 }
@@ -149,9 +172,27 @@ void Supervisor::drainLogs()
     }
 }
 
-int Supervisor::exitWith(int code, const std::string &why)
+void Supervisor::drainLastLogs()
 {
     drainLogs();
+    if (m_writer)
+    {
+        const std::int64_t start = monotonicNs();
+        while (!m_log.empty() && monotonicNs() - start < NonBlockingLogWriter::LAST_LINE_WAIT_MS * 1'000'000LL)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            drainLogs();
+        }
+    }
+    if (m_beforeLastLine)
+    {
+        m_beforeLastLine();
+    }
+}
+
+int Supervisor::exitWith(int code, const std::string &why)
+{
+    drainLastLogs();
     if (m_writer)
     {
         LogRecord r;
@@ -360,7 +401,7 @@ int Supervisor::run(const std::function<int()> &dutyBody, HttpServer *http)
         httpThread.join();
     }
     duty.join();
-    drainLogs();
+    drainLastLogs();
     return dutyCode.load(std::memory_order_acquire);
 }
 

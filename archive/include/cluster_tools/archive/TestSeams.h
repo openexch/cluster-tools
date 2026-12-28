@@ -25,6 +25,7 @@ enum class Rule : unsigned
     PEEK_LENGTH,
     PEEK_SCHEMA,
     PEEK_TEMPLATE,
+    PEEK_TEMPLATE_SINCE,      // RED shape: a template is legal at every version of the profile
     PEEK_BLOCK,
     PEEK_FRAME_LENGTH,
     PEEK_HEAD,
@@ -37,6 +38,9 @@ enum class Rule : unsigned
     FOLLOW_ROW5_DRAINED,
     FOLLOW_ROW6_EARLY_EOF,
     FOLLOW_ROW7A_IMAGE_END_PROBE,
+    FOLLOW_STALE_PROBE_ANSWER,       // RED shape: a probe sent before the image ended decides about that end
+    FOLLOW_CONSUMED_PROVES_NOTHING,  // off: a record the owner has not verified yet becomes a proof
+    FOLLOW_READ_WHILE_AWAITING,      // RED shape: no frame is read while an archive answer is awaited
     FOLLOW_ROW8_NEVER_CONNECTED,
     FOLLOW_ROW9_ARCHIVE_GONE,
     FOLLOW_ROW9A_UNKNOWN_RELIST,     // a probe answered UNKNOWN_RECORDING re-lists instead of ARCHIVE_GONE
@@ -77,7 +81,6 @@ enum class Rule : unsigned
     ADAPTER_STOP_REPLAY,      // 4.3 step 7 stopReplay on detach
     ADAPTER_STORAGE_PRECHECK, // 4.3 step 2
     ADAPTER_RESOLVE_ENDPOINT, // 4.3 step 5: the port-0 channel is sent unresolved
-    ADAPTER_INVOKER,          // 3.3: the archive Context gets no delegating invoker
     ADAPTER_CREDENTIALS,      // RED shape: the connect request carries no credentials
     ADAPTER_READER_NO_STOP_REPLAY, // RED shape: a reader sends the StopReplay its archive refuses
     ADAPTER_REPLAY_IMAGE_FILTER, // RED shape: every image of the replay subscription is polled and counted
@@ -91,6 +94,12 @@ enum class Rule : unsigned
     MEMO_SEED_BELT,           // RED shape: a seeded proof is used without the resume belt
     MEMO_CHECKPOINT_SOURCE,   // RED shape: the reader checkpoint takes its position from any source
     FOLLOW_VERDICT_EVERY_POLL, // RED shape: every poll while FOLLOWING counts as a source check (a stuck source reads clean)
+    // Which recording may speak
+    AUTHORITY_NEWEST_MUST_RUN, // off: a stopped newest recording is read although nobody knows where the next one starts
+    AUTHORITY_END_SEQ,         // off: an older recording is read past the start of a newer one
+    AUTHORITY_NAME_CHECK,      // off: a first record that does not fit the recording's name is delivered
+    MEMO_COLD_FROM_FIRST,      // off: a cold read of named recordings starts at the oldest one
+    MEMO_RESUME_AT_FRAME,      // off: a resume starts behind the proven record, the owner never sees it again
     COUNT
 };
 

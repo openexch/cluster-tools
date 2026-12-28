@@ -6,6 +6,8 @@
 // archive of the property test use, so the walk under test is the walk that ships.
 //
 // Port is a duck-typed archive endpoint:
+// No call waits: list, startReplay and probe answer "pending" until the archive did, and the same call is made again on
+// the next step, with the frames of the running replay read in between.
 //   bool isFatal() const;                       // the shared fatal monitor fired
 //   ConnectPoll connectStep();                  // start or poll the async connect
 //   void disconnect() noexcept;
@@ -63,7 +65,7 @@ public:
         }
         if (Phase::FOLLOWING == m_policy.phase())
         {
-            if (!paused)
+            if (!paused && !(m_policy.awaitingAnswer() && disabled(Rule::FOLLOW_READ_WHILE_AWAITING)))
             {
                 work += pollFragments(sink, fragmentLimit, now);
             }
@@ -146,7 +148,6 @@ private:
                 refused.length = length;
                 refused.hasPeek = admission.hasPeek;
                 refused.peek = admission.peek;
-                refused.laterRecordings = m_policy.hasLaterRecording();
                 refused.readWasMemoFree = m_policy.readWasMemoFree();
                 if (RefusalAction::SKIP_AND_CONTINUE == sink.onRefused(refused))
                 {
@@ -161,36 +162,47 @@ private:
                 m_policy.onForeignEpoch(admission.peek, now); // not delivered: the recording is not walked
                 return SinkAction::ABORT;
             }
+            switch (m_policy.authorityOf(admission.peek.journalSeq))
+            {
+                case FollowPolicy::Authority::OK:
+                    break;
+                case FollowPolicy::Authority::ENDED:
+                    m_policy.onAuthorityEnded(now);
+                    return SinkAction::ABORT;
+                case FollowPolicy::Authority::CONTRADICTED:
+                    m_policy.onNameContradicted(admission.peek.journalSeq, now);
+                    return SinkAction::ABORT;
+            }
             if (FrameCheck::FAULTED == m_policy.checkFrame(admission.peek, now))
             {
                 return SinkAction::ABORT;
             }
+            // An admitted frame is one unfragmented Aeron frame: header 32, padded to 32.
+            const std::int64_t startPosition = endPosition -
+                static_cast<std::int64_t>((length + 2 * FRAME_ALIGNMENT - 1) / FRAME_ALIGNMENT * FRAME_ALIGNMENT);
             const bool advanceEarly = disabled(Rule::FOLLOW_ADVANCE_BEFORE_SINK);
             if (advanceEarly)
             {
-                m_policy.onAccepted(admission.peek, endPosition); // RED shape
+                m_policy.onAccepted(admission.peek, startPosition, endPosition); // RED shape
             }
             JournalFrame frame;
             frame.sourceIndex = source;
             frame.key = key;
+            frame.startPosition = startPosition;
             frame.endPosition = endPosition;
             frame.bytes = bytes;
             frame.length = length;
             frame.peek = admission.peek;
             frame.readWasMemoFree = m_policy.readWasMemoFree();
-            frame.laterRecordings = m_policy.hasLaterRecording();
             const SinkAction action = sink.onFrame(frame);
-            if (SinkAction::CONSUME == action)
-            {
-                if (!advanceEarly)
-                {
-                    m_policy.onConsumed(admission.peek, endPosition);
-                }
-                return SinkAction::CONTINUE; // the ports see CONTINUE / BREAK / ABORT only
-            }
             if (SinkAction::ABORT != action && !advanceEarly)
             {
-                m_policy.onAccepted(admission.peek, endPosition);
+                m_policy.onAccepted(admission.peek, startPosition, endPosition,
+                    SinkAction::CONSUME != action || disabled(Rule::FOLLOW_CONSUMED_PROVES_NOTHING));
+            }
+            if (SinkAction::CONSUME == action)
+            {
+                return SinkAction::CONTINUE; // the ports see CONTINUE, BREAK and ABORT only
             }
             if (SinkAction::ABORT == action)
             {

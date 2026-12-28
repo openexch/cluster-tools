@@ -36,15 +36,21 @@ struct HaltRecord
     bool needOffer = false;      // re-offer at the next opportunity (session up, fence, 5 s)
     TimePoint nextOfferAt{};
     // A SOURCE_SCHEMA halt on which every source refused (SCHEMA) the first frame of its read: a journal
-    // of another schema at the chain head, never a bad copy to walk past (no successor walk, no re-scan exit, sticky
+    // of another schema at the chain head, never a bad copy (no re-scan exit, sticky
     // until a re-scan reads a source whose head is readable)
     bool foreignHead = false;
+    // A source's record at the core's cursor is not the one the core applied. No report ends it, and its re-scan starts
+    // when the core's own latch is gone: it ends with a source whose record at the cursor agrees, never with the
+    // recording that differed.
+    bool entryDiffers = false;
     int foreignSchema = -1; // the schemaId of the refused head frame (-1: not readable)
 
-    // CORE_REFUSED and CORE_BEHIND are the core's own latches: a bridge neither repeats nor clears them
+    // CORE_REFUSED and CORE_BEHIND are the core's own latches: a bridge neither repeats nor clears them.
+    // CORE_COMPARES_NOTHING says nothing about the feed that the core could keep.
     bool sendsFeedHalt() const noexcept
     {
-        return active && BridgeHalt::CORE_REFUSED != halt && BridgeHalt::CORE_BEHIND != halt;
+        return active && BridgeHalt::CORE_REFUSED != halt && BridgeHalt::CORE_BEHIND != halt &&
+            BridgeHalt::CORE_COMPARES_NOTHING != halt;
     }
 };
 

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-// The core's gate and halt codes as an operator reads them, from the raw wire bytes (money schema 14: GateState,
+// The core's gate and halt codes as an operator reads them, from the raw wire bytes (money schema 15: GateState,
 // GateReasons, HaltedBy, FeedHaltReason). A code this build does not know is named "unknown N": it never reads as OPEN,
 // as NONE or as a known code. adapters/sbe/tests/CodecLayoutTest.cpp compares every name with the generated enums.
 // These build strings: not for a hot path.
@@ -46,7 +46,11 @@ inline std::string gateReason(std::uint32_t bit)
         case 9: return "START_CHECK";
         case 10: return "CORE_BEHIND";
         case 11: return "MATCH_BEHIND";
+        case 12: return "BOOK_PENDING";
         case 13: return "NO_MATCHING";
+        case 14: return "EXCHANGE_HELD";
+        case 15: return "EXCHANGE_SEALED";
+        case 16: return "CANCELS_ONLY";
         default: return unknownCode(bit);
     }
 }

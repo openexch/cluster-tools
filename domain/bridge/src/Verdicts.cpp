@@ -36,12 +36,12 @@ void VerdictTable::atE(std::int64_t e) noexcept
 bool VerdictTable::set(std::size_t source, const Verdict &v, TimePoint now) noexcept
 {
     Verdict &slot = m_v[source];
-    if (!m_hasFirst && VerdictKind::REFUSED_STATIC != v.kind)
+    if (!m_hasFirst && (VerdictKind::HOLED == v.kind || VerdictKind::BAD == v.kind || VerdictKind::FOREIGN_EPOCH == v.kind))
     {
         m_hasFirst = true;
         m_firstAt = now;
     }
-    if (slot.kind == v.kind && slot.seq == v.seq && slot.epoch == v.epoch && slot.bad == v.bad)
+    if (slot.kind == v.kind && slot.seq == v.seq && slot.epoch == v.epoch && slot.bad == v.bad && slot.provesE == v.provesE)
     {
         return false;
     }

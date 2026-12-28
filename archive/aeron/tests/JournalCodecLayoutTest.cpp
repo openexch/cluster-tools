@@ -1,5 +1,5 @@
 // JournalCodecLayoutTest (WITH_BRIDGE): the 4.4 constants equal the
-// generated schema 4 codecs, and the six fixtures decode with them field for field.
+// generated schema 4 codecs, and the seven fixtures decode with them field for field.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
@@ -8,6 +8,7 @@
 #include "com_match_infrastructure_mejournal_generated/CommandOutcome.h"
 #include "com_match_infrastructure_mejournal_generated/CommandRelease.h"
 #include "com_match_infrastructure_mejournal_generated/EngineConfig.h"
+#include "com_match_infrastructure_mejournal_generated/MarketAdded.h"
 #include "com_match_infrastructure_mejournal_generated/MessageHeader.h"
 #include "com_match_infrastructure_mejournal_generated/Terminal.h"
 #include "com_match_infrastructure_mejournal_generated/Trade.h"
@@ -55,6 +56,7 @@ TEST_CASE("JournalCodecLayoutTest.constantsEqualTheGeneratedCodecs")
     CHECK(mj::CommandOutcome::sbeBlockLength() == BLOCK_OUTCOME);
     CHECK(mj::CommandRelease::sbeBlockLength() == BLOCK_RELEASE);
     CHECK(mj::EngineConfig::sbeBlockLength() == BLOCK_CONFIG);
+    CHECK(mj::MarketAdded::sbeBlockLength() == BLOCK_MARKET_ADDED);
     CHECK(mj::CommandRelease::Releases::sbeBlockLength() == RELEASE_ENTRY_BLOCK);
     CHECK(MESSAGE_HEADER_LENGTH + mj::Trade::journalSeqEncodingOffset() == FRAME_OFFSET_JOURNAL_SEQ);
     CHECK(MESSAGE_HEADER_LENGTH + mj::Trade::meEpochEncodingOffset() == FRAME_OFFSET_ME_EPOCH);
@@ -63,7 +65,7 @@ TEST_CASE("JournalCodecLayoutTest.constantsEqualTheGeneratedCodecs")
     CHECK(mj::Trade::sbeSchemaVersion() == JOURNAL_SCHEMA_VERSION);
 }
 
-TEST_CASE("JournalCodecLayoutTest.theSixFixturesDecodeWithThem")
+TEST_CASE("JournalCodecLayoutTest.theSevenFixturesDecodeWithThem")
 {
     auto config = fixture("java-config.bin");
     checkHead<mj::EngineConfig>(config, TEMPLATE_CONFIG, 1);
@@ -81,4 +83,14 @@ TEST_CASE("JournalCodecLayoutTest.theSixFixturesDecodeWithThem")
     r.wrapForDecode(release.data(), MESSAGE_HEADER_LENGTH, BLOCK_RELEASE, 1, release.size());
     auto &group = r.releases();
     CHECK(group.count() == (release.size() - RELEASE_MIN_FRAME) / RELEASE_ENTRY_BLOCK);
+    auto market = fixture("java-market.bin");
+    checkHead<mj::MarketAdded>(market, TEMPLATE_MARKET_ADDED, 7);
+    mj::MarketAdded m;
+    m.wrapForDecode(market.data(), MESSAGE_HEADER_LENGTH, BLOCK_MARKET_ADDED, 3, market.size());
+    CHECK(m.configVersion() == 2u);
+    CHECK(m.marketId() == 2);
+    CHECK(m.getSymbolAsString() == "ETH-USD");
+    CHECK(m.minPrice() == 100'000'000'000);
+    CHECK(m.maxPrice() == 1'000'000'000'000);
+    CHECK(m.tickSize() == 10'000'000);
 }

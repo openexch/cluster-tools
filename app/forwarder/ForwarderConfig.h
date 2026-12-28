@@ -62,7 +62,6 @@ struct ForwarderConfig
     std::string aeronDir;             // AERON_DIR (external only)
     std::string driverDir;            // FWD_DRIVER_DIR (embedded only)
     std::int64_t driverTimeoutMs = 0; // FWD_DRIVER_TIMEOUT_MS
-    int marketCount = domain::forwarder::TICK_MARKETS; // FWD_MARKET_COUNT, the catalog size (default 5)
     std::int64_t instanceId = 0;      // FWD_INSTANCE_ID
     runtime::IdleMode idleMode = runtime::IdleMode::BACKOFF; // FWD_IDLE_MODE (unset = backoff)
     std::string httpHost;             // FWD_HTTP_BIND host:port

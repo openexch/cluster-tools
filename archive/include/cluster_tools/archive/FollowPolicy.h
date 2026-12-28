@@ -9,7 +9,8 @@
 //
 // One duty iteration makes at most ONE archive control call (connect step, list, startReplay,
 // probe, stopReplay); fragment polling, image observation and the async-error poll are not control
-// calls. A paused follower (fragment limit 0) reads no fragments but still makes its control call,
+// calls. A list, startReplay or probe the port answers "pending" is asked again every iteration, and the frames
+// are read in between. A paused follower (fragment limit 0) reads no fragments but still makes its control call,
 // so rows 7a, 9 and 13 keep running (the pause rule).
 
 #include "cluster_tools/archive/ArchiveMetrics.h"
@@ -49,6 +50,10 @@ struct FollowSettings
     // this on, every restart of such an archive is a history change and the memo of that source is dropped.
     // Off = ARCHIVE_ID_UNKNOWN in every key (the bridge's behaviour).
     bool keyByArchiveId = false;
+    // Read only what each recording may speak for, by the name its writer gave it (authoritativeChain), and nothing from
+    // an archive where that is not known. On for an owner that acts on the records (the bridge); off = every recording
+    // is read to its end (ct-journal-tail shows what an archive holds).
+    bool authoritative = false;
 };
 
 enum class Phase : std::uint8_t
@@ -134,6 +139,8 @@ public:
     bool attached() const noexcept { return Phase::FOLLOWING == m_phase; }
     bool idle() const noexcept { return Phase::IDLE == m_phase; }
     bool connected() const noexcept { return m_connected; }
+    // FOLLOWING, with a probe or a timed re-list the archive has not answered yet.
+    bool awaitingAnswer() const noexcept { return ControlStep::NONE != m_awaited; }
 
     // Owner commands.
     void attach(TimePoint now);   // IDLE -> connect (or list when still connected)
@@ -143,9 +150,10 @@ public:
     // Throws std::invalid_argument below 1. A change forgets the recordings counted foreign and re-attaches.
     void expectEpoch(std::int64_t epoch, TimePoint now);
     const std::optional<std::int64_t> &expectedEpoch() const noexcept { return m_expectedEpoch; }
+    ArchiveWait archiveWait() const noexcept { return m_wait; }
     const JournalProfile &profile() const noexcept { return m_settings.profile; }
 #ifdef CT_TEST_SEAMS
-    void forceProbe() noexcept;   // test seam (9.3 invokerRunsWhileArchiveCallBlocks): probe on the next step
+    void forceProbe() noexcept;   // test seam (9.3 dutyNeverWaitsForTheArchive): probe on the next step
 #endif
 
     // Duty iteration inputs.
@@ -172,24 +180,26 @@ public:
     void onSinkBackPressure() noexcept;
 
     // Frame path (4.4 / 4.5 rows 2-4). checkFrame runs BEFORE the sink; onAccepted only after the
-    // sink answered CONTINUE or BREAK, so an aborted and redelivered frame is never a regression.
+    // sink took the frame, so an aborted and redelivered frame is never a regression.
     FrameCheck checkFrame(const Peek &peek, TimePoint now);
     // The epoch filter: true when the frame's epoch is not the expected one. onForeignEpoch marks the
     // recording foreign (counted once), finishes the replay and walks on to the next recording.
     bool foreignEpoch(const Peek &peek) const noexcept;
     void onForeignEpoch(const Peek &peek, TimePoint now);
     bool isForeign(const RecordingKey &key) const noexcept;
-    void onAccepted(const Peek &peek, std::int64_t endPosition);
-    // R1: SinkAction::CONSUME: the read position moves, no proof is recorded (and no hole marker read)
-    void onConsumed(const Peek &peek, std::int64_t endPosition);
+    // FollowSettings::authoritative: what the frame at `seq` means for the recording it is read from. Only OK is delivered.
+    enum class Authority : std::uint8_t { OK, ENDED, CONTRADICTED };
+    Authority authorityOf(std::int64_t seq) const noexcept;
+    void onAuthorityEnded(TimePoint now);                         // a newer recording speaks from here on: go there
+    void onNameContradicted(std::int64_t seq, TimePoint now);     // the archive gives nothing until its chain changes
+    // `proves` false: SinkAction::CONSUME, the read moves on and no proof is recorded.
+    void onAccepted(const Peek &peek, std::int64_t startPosition, std::int64_t endPosition, bool proves = true);
     void onRefused(Refusal reason, std::int64_t endPosition, TimePoint now);
     void onRefusalSkipped(std::int64_t endPosition);
 
     // State the adapter and the owner read.
     const Recording *currentRecording() const noexcept;
     std::size_t chainIndex() const noexcept { return m_index; }
-    // R1: the listing walked holds a recording after the current one (recordingId order)
-    bool hasLaterRecording() const noexcept { return m_index + 1 < m_chain.size(); }
     std::int64_t consumed() const noexcept { return m_consumed; }
     bool readWasMemoFree() const noexcept { return m_readMemoFree; }
     bool hasContinuation() const noexcept { return m_continueAfter.has_value(); }
@@ -215,8 +225,9 @@ private:
     void beginAttach(TimePoint now);
     void onListedWhileFollowing(const ListResult &result, TimePoint now);
     bool relistDue(TimePoint now) const noexcept;
+    void setWait(ArchiveWait wait, const RecordingKey &key);
     void resumeAndWalk(TimePoint now);
-    void walk(std::size_t index, std::int64_t from, bool fromProof, std::int64_t proofSeq, TimePoint now);
+    void walk(std::size_t index, std::int64_t from, bool fromProof, std::int64_t nextSeq, TimePoint now);
     void fault(FaultKind kind, TimePoint now, std::string detail, Refusal refusal = Refusal::NONE,
         std::uint8_t openFailure = 0);
     void beginDetach(AfterDetach next, bool stopReplay);
@@ -243,7 +254,7 @@ private:
     bool m_fromProof = false;
     bool m_fromSeed = false;      // the proof this read starts at was seeded by the owner
     bool m_resumeSeeded = false;
-    std::int64_t m_proofSeq = 0;
+    std::int64_t m_nextSeq = 0;   // the seq the first frame of a read from a proof carries (the belt)
     bool m_readMemoFree = true;
 
     ReplayRequest m_request;
@@ -259,6 +270,9 @@ private:
     TimePoint m_nextProbeAt{};
     bool m_probeNow = false;      // row 7a (image end on a live follow) or the test seam
     bool m_probeIsImageEnd = false;
+    // The probe or timed re-list the port has not answered yet (FOLLOWING only): no other request until it did.
+    ControlStep m_awaited = ControlStep::NONE;
+    bool m_awaitedForImageEnd = false; // the awaited probe was sent after the image ended
     std::optional<std::int64_t> m_probeBaseline;   // rows 11, 12: consumed at the previous unpaused probe
     TimePoint m_nextBoundedCheckAt{};
     std::optional<std::int64_t> m_boundedBaseline; // row 12b
@@ -283,6 +297,8 @@ private:
     StallVerdicts m_verdicts;
 
     std::optional<std::int64_t> m_expectedEpoch;
+    ArchiveWait m_wait = ArchiveWait::NONE;
+    std::vector<RecordingKey> m_contradicted;          // recordings whose frames did not fit their name
     std::vector<RecordingKey> m_foreign;               // recordings of another epoch on this source
     TimePoint m_nextRelistAt{};
     bool m_successorSeen = false;                      // a timed re-list showed a recording after the ACTIVE one

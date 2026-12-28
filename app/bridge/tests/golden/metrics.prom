@@ -135,32 +135,9 @@ bridge_forward_latency_ms_bucket{le="60000"} 2
 bridge_forward_latency_ms_bucket{le="+Inf"} 2
 bridge_forward_latency_ms_sum 73
 bridge_forward_latency_ms_count 2
-# HELP bridge_ack_latency_ms Offer returning OK to the SettlementApplied egress for that trade, ms
-# TYPE bridge_ack_latency_ms histogram
-bridge_ack_latency_ms_bucket{le="1"} 1
-bridge_ack_latency_ms_bucket{le="2"} 1
-bridge_ack_latency_ms_bucket{le="5"} 1
-bridge_ack_latency_ms_bucket{le="10"} 1
-bridge_ack_latency_ms_bucket{le="25"} 1
-bridge_ack_latency_ms_bucket{le="50"} 1
-bridge_ack_latency_ms_bucket{le="100"} 1
-bridge_ack_latency_ms_bucket{le="250"} 1
-bridge_ack_latency_ms_bucket{le="500"} 1
-bridge_ack_latency_ms_bucket{le="1000"} 1
-bridge_ack_latency_ms_bucket{le="2500"} 1
-bridge_ack_latency_ms_bucket{le="5000"} 1
-bridge_ack_latency_ms_bucket{le="10000"} 1
-bridge_ack_latency_ms_bucket{le="30000"} 1
-bridge_ack_latency_ms_bucket{le="60000"} 1
-bridge_ack_latency_ms_bucket{le="+Inf"} 1
-bridge_ack_latency_ms_sum 1
-bridge_ack_latency_ms_count 1
 # HELP bridge_clock_anomalies_total Forward-latency samples rejected as garbage (negative or > 1 h)
 # TYPE bridge_clock_anomalies_total counter
 bridge_clock_anomalies_total 1
-# HELP bridge_ack_map_skips_total Ack-map entries overwritten at the 2^20 bound
-# TYPE bridge_ack_map_skips_total counter
-bridge_ack_map_skips_total 0
 # HELP bridge_errors_total Session losses plus connect cycles that failed (Java name)
 # TYPE bridge_errors_total counter
 bridge_errors_total 1
@@ -200,7 +177,7 @@ bridge_storage_starved_seconds_total 0
 # HELP bridge_halted 1 while a halt is recorded (also a kept halt while DOWN)
 # TYPE bridge_halted gauge
 bridge_halted 0
-# HELP bridge_halt_reason BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND)
+# HELP bridge_halt_reason BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND, 6 CORE_COMPARES_NOTHING)
 # TYPE bridge_halt_reason gauge
 bridge_halt_reason 0
 # HELP bridge_core_halt_reason The core's haltReason in the last report (6 CORE_BEHIND: only the core sets and clears it)
@@ -228,10 +205,43 @@ bridge_degraded 0
 # TYPE bridge_source_verdicts gauge
 bridge_source_verdicts{source="0"} 0
 bridge_source_verdicts{source="1"} 0
-# HELP bridge_halt_relists_total Re-scan walks past a holed or bad recording into later ones (5.1 R1)
-# TYPE bridge_halt_relists_total counter
-bridge_halt_relists_total{source="0"} 0
-bridge_halt_relists_total{source="1"} 0
+# HELP bridge_source_unusable 1 while the source lacks or refuses a record the bridge needed (until it delivers past it)
+# TYPE bridge_source_unusable gauge
+bridge_source_unusable{source="0"} 0
+bridge_source_unusable{source="1"} 0
+# HELP bridge_journal_wait 1 while the archive gives no journal records at all, by reason
+# TYPE bridge_journal_wait gauge
+bridge_journal_wait{source="0",reason="newest_stopped"} 0
+bridge_journal_wait{source="0",reason="name_missing"} 0
+bridge_journal_wait{source="0",reason="name_unreadable"} 0
+bridge_journal_wait{source="0",reason="name_contradicted"} 0
+bridge_journal_wait{source="0",reason="older_still_active"} 0
+bridge_journal_wait{source="0",reason="genesis_mixed"} 0
+bridge_journal_wait{source="1",reason="newest_stopped"} 0
+bridge_journal_wait{source="1",reason="name_missing"} 0
+bridge_journal_wait{source="1",reason="name_unreadable"} 0
+bridge_journal_wait{source="1",reason="name_contradicted"} 0
+bridge_journal_wait{source="1",reason="older_still_active"} 0
+bridge_journal_wait{source="1",reason="genesis_mixed"} 0
+# HELP bridge_replay_slots_full 1 while the archive's last answer to a replay is that every slot is taken
+# TYPE bridge_replay_slots_full gauge
+bridge_replay_slots_full{source="0"} 0
+bridge_replay_slots_full{source="1"} 0
+# HELP bridge_all_replay_slots_full 1 while every configured archive refuses replays because every slot is taken: the core gets nothing
+# TYPE bridge_all_replay_slots_full gauge
+bridge_all_replay_slots_full 0
+# HELP bridge_core_differing_duplicates Records at or below the core's cursor, from any bridge, that were not the ones the core applied (the core's count, from its last report)
+# TYPE bridge_core_differing_duplicates gauge
+bridge_core_differing_duplicates 0
+# HELP bridge_cursor_entry_checks_total Records at the core's cursor offered again before another recording was read on
+# TYPE bridge_cursor_entry_checks_total counter
+bridge_cursor_entry_checks_total 0
+# HELP bridge_cursor_entry_differs_total Halts because the journal holds another record at the core's cursor
+# TYPE bridge_cursor_entry_differs_total counter
+bridge_cursor_entry_differs_total 0
+# HELP bridge_cursor_entry_absent_total Cursors whose record the archive no longer holds (nothing to compare)
+# TYPE bridge_cursor_entry_absent_total counter
+bridge_cursor_entry_absent_total 0
 # HELP bridge_forwarded_total Frames forwarded by kind
 # TYPE bridge_forwarded_total counter
 bridge_forwarded_total{kind="61"} 0
@@ -240,6 +250,7 @@ bridge_forwarded_total{kind="63"} 0
 bridge_forwarded_total{kind="64"} 0
 bridge_forwarded_total{kind="67"} 0
 bridge_forwarded_total{kind="68"} 0
+bridge_forwarded_total{kind="69"} 0
 # HELP bridge_forwarded_records_total Records forwarded by frame kind
 # TYPE bridge_forwarded_records_total counter
 bridge_forwarded_records_total{kind="61"} 0
@@ -248,6 +259,7 @@ bridge_forwarded_records_total{kind="63"} 0
 bridge_forwarded_records_total{kind="64"} 0
 bridge_forwarded_records_total{kind="67"} 0
 bridge_forwarded_records_total{kind="68"} 0
+bridge_forwarded_records_total{kind="69"} 0
 # HELP bridge_skipped_total Records skipped (seq <= last) by record template
 # TYPE bridge_skipped_total counter
 bridge_skipped_total{kind="1"} 0
@@ -255,6 +267,7 @@ bridge_skipped_total{kind="2"} 0
 bridge_skipped_total{kind="3"} 0
 bridge_skipped_total{kind="4"} 0
 bridge_skipped_total{kind="5"} 0
+bridge_skipped_total{kind="6"} 0
 # HELP bridge_feed_halts_sent_total FeedHalts offered by wire reason
 # TYPE bridge_feed_halts_sent_total counter
 bridge_feed_halts_sent_total{reason="0"} 0
@@ -270,9 +283,11 @@ bridge_fences_total{trigger="session_reestablished"} 0
 bridge_fences_total{trigger="settle_rejected_gap"} 0
 bridge_fences_total{trigger="settle_rejected_unbound"} 0
 bridge_fences_total{trigger="settle_rejected_epoch"} 0
+bridge_fences_total{trigger="settle_rejected_differs"} 0
 bridge_fences_total{trigger="report_loss"} 0
 bridge_fences_total{trigger="report_epoch_changed"} 0
 bridge_fences_total{trigger="report_cursor_regressed"} 0
+bridge_fences_total{trigger="report_differs"} 0
 bridge_fences_total{trigger="lane_ahead"} 0
 # HELP bridge_source_bad_total BAD verdicts by reason
 # TYPE bridge_source_bad_total counter
@@ -289,6 +304,7 @@ bridge_source_bad_total{reason="foreign_epoch"} 0
 bridge_source_bad_total{reason="malformed_extent"} 0
 bridge_source_bad_total{reason="stale_epoch_prefix"} 0
 bridge_source_bad_total{reason="foreign_journal_head"} 0
+bridge_source_bad_total{reason="other_history"} 0
 # HELP bridge_settle_rejected_total SettleRejected by reason code
 # TYPE bridge_settle_rejected_total counter
 bridge_settle_rejected_total{reason="0"} 0
@@ -300,6 +316,7 @@ bridge_settle_rejected_total{reason="5"} 0
 bridge_settle_rejected_total{reason="6"} 0
 bridge_settle_rejected_total{reason="7"} 0
 bridge_settle_rejected_total{reason="8"} 0
+bridge_settle_rejected_total{reason="9"} 0
 bridge_settle_rejected_total{reason="other"} 0
 # HELP bridge_frames_deferred_total Frames deferred (ABORT) by why
 # TYPE bridge_frames_deferred_total counter
@@ -309,6 +326,7 @@ bridge_frames_deferred_total{why="source"} 0
 bridge_frames_deferred_total{why="ring_full"} 0
 bridge_frames_deferred_total{why="keytable_full"} 0
 bridge_frames_deferred_total{why="closed"} 0
+bridge_frames_deferred_total{why="cursor_entry"} 0
 # HELP bridge_halt_recovered_total Halts left by recovery, by halt
 # TYPE bridge_halt_recovered_total counter
 bridge_halt_recovered_total{reason="GAP"} 1
@@ -316,15 +334,13 @@ bridge_halt_recovered_total{reason="EPOCH_MISMATCH"} 0
 bridge_halt_recovered_total{reason="SOURCE_SCHEMA"} 0
 bridge_halt_recovered_total{reason="CORE_REFUSED"} 0
 bridge_halt_recovered_total{reason="CORE_BEHIND"} 0
+bridge_halt_recovered_total{reason="CORE_COMPARES_NOTHING"} 0
 # HELP bridge_source_failovers_total Failovers to another source
 # TYPE bridge_source_failovers_total counter
 bridge_source_failovers_total 0
-# HELP bridge_halt_successor_attaches_total A halted re-scan forwarded e from a later recording (5.1 R1)
-# TYPE bridge_halt_successor_attaches_total counter
-bridge_halt_successor_attaches_total 0
-# HELP bridge_halt_stepbacks_total Memo-free re-reads after a FILL successor (5.1 R2)
-# TYPE bridge_halt_stepbacks_total counter
-bridge_halt_stepbacks_total 0
+# HELP bridge_scout_opens_total Replays opened on another source while the followed one was silent
+# TYPE bridge_scout_opens_total counter
+bridge_scout_opens_total 0
 # HELP bridge_staged_dropped_total Staged trades dropped by a fence
 # TYPE bridge_staged_dropped_total counter
 bridge_staged_dropped_total 0
@@ -358,9 +374,6 @@ bridge_backpressure_aborts_total 0
 # HELP bridge_ring_full_pauses_total Reads paused at the full ring
 # TYPE bridge_ring_full_pauses_total counter
 bridge_ring_full_pauses_total 0
-# HELP bridge_recording_start_stepback_total Recordings starting below an earlier recording's first seq
-# TYPE bridge_recording_start_stepback_total counter
-bridge_recording_start_stepback_total 0
 # HELP bridge_epochs_total Syncs started (Java name)
 # TYPE bridge_epochs_total counter
 bridge_epochs_total 0
@@ -447,12 +460,9 @@ bridge_replay_recording_position 0
 # HELP bridge_replay_consumed_position Consumed replay position
 # TYPE bridge_replay_consumed_position gauge
 bridge_replay_consumed_position 0
-# HELP bridge_archive_call_max_ms Longest archive control call since the previous scrape
+# HELP bridge_archive_call_max_ms Longest wait for an archive answer since the previous scrape
 # TYPE bridge_archive_call_max_ms gauge
-bridge_archive_call_max_ms 0
-# HELP bridge_invoker_max_gap_ms Longest gap between invoker calls since the previous scrape
-# TYPE bridge_invoker_max_gap_ms gauge
-bridge_invoker_max_gap_ms 12
+bridge_archive_call_max_ms 12
 # HELP bridge_duty_iteration_max_us Longest duty iteration since the previous scrape
 # TYPE bridge_duty_iteration_max_us gauge
 bridge_duty_iteration_max_us 0

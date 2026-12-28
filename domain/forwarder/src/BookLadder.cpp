@@ -53,6 +53,13 @@ LadderOutcome BookLadder::applySnapshot(const BookFrame &f, std::int64_t nowNs) 
 {
     m_counters.snapshots++;
 
+    // an old frame, before rule U: a market with a version does not lose it within a term
+    if (f.bookVersion < m_version && !seams::disabled(seams::Rule::LADDER_OLD_FRAMES))
+    {
+        m_counters.old++;
+        return LadderOutcome::OLD;
+    }
+
     // rule U (4.2): bookVersion 0 with two empty groups = "no versioned state": EMPTY from any state, never BROKEN
     if (0 == f.bookVersion && 0 == f.nBids && 0 == f.nAsks && 0 == f.statedCount[0] && 0 == f.statedCount[1])
     {
@@ -65,7 +72,7 @@ LadderOutcome BookLadder::applySnapshot(const BookFrame &f, std::int64_t nowNs) 
         m_version = 0;
         m_state = LadderState::EMPTY;
         m_cause = BreakCause::NONE;
-        m_lastSnapshotNs = -1;
+        m_lastSnapshotNs = seams::disabled(seams::Rule::LADDER_UNVERSIONED_IS_LIFE) ? -1 : nowNs;
         m_counters.unversioned++;
         return LadderOutcome::UNVERSIONED;
     }
@@ -81,11 +88,11 @@ LadderOutcome BookLadder::applySnapshot(const BookFrame &f, std::int64_t nowNs) 
     }
 
     // rule 1: replace both sides
-    const bool wasOk = LadderState::OK == m_state;
     const bool wasBroken = LadderState::BROKEN == m_state;
-    if (wasOk && f.bookVersion < m_version)
+    if (LadderState::OK == m_state && f.bookVersion == m_version)
     {
-        m_counters.versionRegressions++; // Case V: safe only because of the step 4 stale-term filter
+        m_lastSnapshotNs = nowNs; // the periodic snapshot of a quiet market
+        return LadderOutcome::SNAPSHOT_APPLIED;
     }
     for (int i = 0; i < f.nBids; i++)
     {
@@ -113,6 +120,12 @@ LadderOutcome BookLadder::applyDelta(const BookFrame &f, std::int64_t nowNs) noe
 {
     m_counters.deltas++;
 
+    // an old frame (an EMPTY ladder has version 0, and every delta ends above it)
+    if (f.bookVersion <= m_version && !seams::disabled(seams::Rule::LADDER_OLD_FRAMES))
+    {
+        m_counters.old++;
+        return LadderOutcome::OLD;
+    }
     // rule 4: only a snapshot leaves EMPTY or BROKEN
     if (LadderState::OK != m_state)
     {
@@ -354,11 +367,12 @@ int BookStitcher::onBookFrame(const BookFrame &f, std::int64_t nowNs, LadderOutc
         m_counters.malformedNoMarket++; // 4.2: malformed without a readable market
         return 0;
     }
-    if (!marketInRange(f.marketId, m_marketCount))
+    if (!marketInRange(f.marketId))
     {
-        m_counters.foreignMarket++; // RC-N6: a deployment mismatch, no ladder changes
+        m_counters.foreignMarket++; // no such market id, no ladder changes
         return 0;
     }
+    seen(f.marketId);
     const LadderOutcome got = m_ladders[f.marketId - 1].apply(f, nowNs);
     if (nullptr != outcome)
     {
@@ -374,30 +388,36 @@ int BookStitcher::onTradeFrame(const TradeFrame &f) noexcept
         m_counters.malformedNoMarket++;
         return 0;
     }
-    if (!marketInRange(f.marketId, m_marketCount))
+    if (!marketInRange(f.marketId))
     {
         m_counters.foreignMarket++;
         return 0;
     }
+    seen(f.marketId);
     const int slot = f.marketId - 1;
     if (validateTradeFrame(f) != Malformed::NONE)
     {
         m_counters.tradeMalformed[slot]++; // dropped whole: mark and ladder unchanged
         return 0;
     }
-    m_counters.tradeBatches[slot]++;
-    m_marks[slot].onBatch(f);
+    m_counters.trades[slot]++;
+    if (f.tradeId < m_marks[slot].tradeId())
+    {
+        m_counters.tradeOld[slot]++;
+        return 0;
+    }
+    m_marks[slot].onTrade(f);
     return f.marketId;
 }
 
-void BookStitcher::onMeSessionEnd(std::int64_t nowNs) noexcept
+void BookStitcher::resetLadders(std::int64_t nowNs) noexcept
 {
-    for (int i = 0; i < m_marketCount; i++)
+    for (int i = 0; i < m_highestMarket; i++)
     {
         m_ladders[i].reset(nowNs);
-        if (!seams::disabled(seams::Rule::LADDER_RESET_ON_SESSION_END))
+        if (seams::disabled(seams::Rule::LADDER_RESET_KEEPS_MARKS))
         {
-            m_marks[i].reset();
+            m_marks[i] = TradeMark{};
         }
     }
 }

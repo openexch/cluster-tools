@@ -35,8 +35,8 @@ void put(std::vector<std::uint8_t> &b, std::size_t at, T v)
     std::memcpy(b.data() + at, &v, sizeof v); // little-endian hosts only, like the codecs
 }
 
-// order schema 1 v12, template 22: block 36 (marketId 0, timestamp 4, bidVersion 12, askVersion 20, bookVersion 28),
-// then the bid and the ask group (entry 20: price 0, quantity 8, orderCount 16)
+// order schema 1 v15, template 22: block 44 (term 0, epoch 8, marketId 16, sentAtUs 20, bookVersion 28,
+// clusterTimeUs 36), then the bid and the ask group (entry 20: price 0, quantity 8, orderCount 16)
 std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version)
 {
     const std::int64_t bids[][3] = { { 100, 5, 1 }, { 99, 3, 2 } };
@@ -46,12 +46,12 @@ std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version)
     put<std::uint16_t>(b, 2, fc::T_BOOK_SNAPSHOT);
     put<std::uint16_t>(b, 4, fc::MATCH_SCHEMA_ID);
     put<std::uint16_t>(b, 6, fc::MATCH_VERSION);
-    put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 8 + 4, 1700000000000000LL); // sentAtUs
-    put<std::int64_t>(b, 8 + 12, version);
-    put<std::int64_t>(b, 8 + 20, version);
+    put<std::int64_t>(b, 8, 4);        // leadershipTermId
+    put<std::int64_t>(b, 8 + 8, 3);    // meEpoch
+    put<std::int32_t>(b, 8 + 16, market);
+    put<std::int64_t>(b, 8 + 20, 1700000000000000LL); // sentAtUs
     put<std::int64_t>(b, 8 + 28, version);
-    put<std::int64_t>(b, 8 + 36, 1699999999000000LL); // clusterTimeUs (v13)
+    put<std::int64_t>(b, 8 + 36, 1699999999000000LL); // clusterTimeUs
     std::size_t at = 8 + 44;
     put<std::uint16_t>(b, at, 20);
     put<std::uint16_t>(b, at + 2, 2);
@@ -76,7 +76,7 @@ std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version)
     return b;
 }
 
-// ME journal schema 4 v2, record 1: block 109 at the schema's offsets
+// ME journal schema 4 v2 or v3, record 1: block 109 at the schema's offsets
 std::vector<std::uint8_t> journalTrade()
 {
     std::vector<std::uint8_t> b(jc::TRADE_RECORD_LENGTH, 0);
@@ -116,12 +116,12 @@ int main()
     expect(ladder.state() == fwd::LadderState::OK && ladder.version() == 7, "the ladder is OK at version 7");
     expect(ladder.bidCount() == 2 && ladder.askCount() == 1 && ladder.bestBid() == 100 && ladder.bestAsk() == 101 &&
             ladder.bid(1).orderCount == 2, "the ladder holds the levels with their order counts");
-    const auto foreign = snapshot(6, 1);
+    const auto foreign = snapshot(65, 1);
     fwd::BookFrame other;
     expect(fc::readHeader(foreign.data(), foreign.size(), header) &&
             fc::decodeBookSnapshot(foreign.data(), foreign.size(), header, other) && stitcher.onBookFrame(other, 2) == 0 &&
-            stitcher.counters().foreignMarket == 1, "a market outside 1..5 is counted foreign");
-    stitcher.onMeSessionEnd(3);
+            stitcher.counters().foreignMarket == 1, "a market outside 1..64 is counted foreign");
+    stitcher.resetLadders(3);
     expect(stitcher.ladder(2).state() == fwd::LadderState::EMPTY, "a session end empties the ladders");
 
     // the tape: record 1, public fields only

@@ -1,4 +1,4 @@
-// GenesisRunner over the in-process ME and core of FakeClusters.h: the phases in the cut's order, the request cap,
+// GenesisRunner over the in-process ME and core of FakeClusters.h: the phases in the cut's order, the limits,
 // the activation record, the refusals of a non-empty cluster and of a state that is not the exact prefix, a genesis
 // killed after each phase and in the middle of the deposits, the gate OPEN retry bound. The rules a negative control
 // switches off come from the seams (CT_TEST_DISABLE_<RULE>=1, negative-controls.txt), read the way ct-genesis reads
@@ -41,8 +41,8 @@ gn::GenesisPlan plan(const char *path = CT_GENESIS_EXAMPLE)
 }
 
 // a member's capabilities as its /health body prints them
-constexpr const char *CORE_HEALTH = "wire=14-14 behaviors=5 layouts=12";
-constexpr const char *ME_HEALTH = "wire=14-14 behaviors=2 layouts=5";
+constexpr const char *CORE_HEALTH = "wire=15-15 behaviors=5 layouts=12";
+constexpr const char *ME_HEALTH = "wire=15-15 behaviors=2 layouts=5";
 
 struct Harness
 {
@@ -59,6 +59,10 @@ struct Harness
     // the ME members report the hash of the EngineConfig their cluster recorded; false = the builds' own meConfigHash
     bool recordedMeHash = true;
     std::string meHash;
+    std::int64_t meVersion = 0; // the ME's recorded configVersion; 0 = the plan's
+    int meMembersBehind = 0;    // the reads after which the ME members show `next`
+    std::string nextMeHash;
+    std::int64_t nextMeVersion = 0;
 
     static std::vector<gn::MemberBuild> oneBuild(const std::string &build)
     {
@@ -100,11 +104,21 @@ struct Harness
             }
             const std::string token = 0 == clusters.configVersion ? "none" : gn::catalogRiskDigest(recorded);
             auto members = builds;
+            if (meMembersBehind > 0 && 0 == --meMembersBehind)
+            {
+                meHash = nextMeHash;
+                meVersion = nextMeVersion;
+            }
             for (auto &member : members)
             {
                 if ("core" != member.cluster)
                 {
                     if (recordedMeHash) member.meConfigHash = 0 == clusters.meEpoch ? "0" : meHash;
+                    if (member.metrics.empty())
+                    {
+                        member.metrics = "match_engine_effective_config_version " +
+                            std::to_string(0 != meVersion ? meVersion : std::int64_t{ p.me.configVersion }) + "\n";
+                    }
                     continue;
                 }
                 if (member.memberId == 2 && missingRiskToken) continue;
@@ -165,6 +179,15 @@ struct Harness
 constexpr gn::Phase ORDER[] = { gn::Phase::ME_GENESIS, gn::Phase::ARM_MONEY_JOURNAL, gn::Phase::CORE_GENESIS,
     gn::Phase::CONFIGURE_RISK, gn::Phase::FUND, gn::Phase::VERIFY_FUNDED, gn::Phase::ACTIVATE };
 
+// one line of tests/fixtures, without its line end
+std::string fixture(const char *name)
+{
+    std::ifstream in(std::string(CT_GENESIS_FIXTURES) + "/" + name);
+    std::string text;
+    REQUIRE(std::getline(in, text));
+    return text;
+}
+
 bool contains(const std::string &text, const std::string &needle)
 {
     return std::string::npos != text.find(needle);
@@ -188,7 +211,16 @@ void fullGenesis(Harness &h)
 
 }
 
-TEST_CASE("full genesis sets the request cap")
+TEST_CASE("a genesis states nothing about differing feed duplicates")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.clusters.lastDifferingSeen = 0;
+    fullGenesis(h);
+    CHECK_MESSAGE(-1 == h.clusters.lastDifferingSeen, "that field is the word of a bridge on its own source");
+}
+
+TEST_CASE("full genesis records the planned limits")
 {
     gn::seams::resetForTest();
     Harness h;
@@ -196,32 +228,33 @@ TEST_CASE("full genesis sets the request cap")
     {
         h.run(phase);
     }
-    // the request cap first: it is the rule this case pins (the fixture never sends CoreLimitsSet)
-    if (2048 != h.clusters.cap || 0 == h.sentOf(gn::wire::T_CORE_LIMITS_SET))
+    if (h.p.limits != h.clusters.limits || 1 != h.sentOf(gn::wire::T_CORE_LIMITS_SET))
     {
-        FAIL_CHECK("genesis left the request cap unset (cap " << h.clusters.cap << ", CoreLimitsSet sent "
-                                                              << h.sentOf(gn::wire::T_CORE_LIMITS_SET) << " time(s))");
+        FAIL_CHECK("genesis left the limits unset (" << gn::limitsText(h.clusters.limits) << ", CoreLimitsSet sent "
+                                                     << h.sentOf(gn::wire::T_CORE_LIMITS_SET) << " time(s))");
     }
-    CHECK(1 == h.clusters.limitsVersion);
     CHECK_MESSAGE(gn::EXIT_OK == h.verify(), h.out.str());
 }
 
-TEST_CASE("without CoreLimitsSet every phase runs: only the limits say so")
+TEST_CASE("without CoreLimitsSet the core refuses the first deposit and nothing is booked")
 {
     gn::seams::resetForTest();
     Harness h;
-    for (gn::Phase phase : ORDER)
+    h.p.gate = gn::GateMode::HELD_FOR_GO_LIVE;
+    for (std::size_t i = 0; i < 5; ++i)
     {
         auto options = h.options();
         options.limitsStep = false;
         h.meHash = gn::engineConfigHash(h.p.me);
-        h.recordedMeHash = true;
         gn::GenesisRunner runner(h.p, h.links, h.store, options, h.out);
-        REQUIRE_MESSAGE(gn::EXIT_OK == runner.runPhase(phase), h.out.str());
+        const int rc = runner.runPhase(ORDER[i]);
+        REQUIRE_MESSAGE((gn::Phase::FUND == ORDER[i] ? gn::EXIT_FAILED : gn::EXIT_OK) == rc, h.out.str());
     }
-    CHECK(0 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
-    CHECK(contains(h.statusText(), "limits version 0 requestPerUserCap 256 (plan 1, 2048)"));
-    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(contains(h.out.str(), "deposit 1 (user "));
+    CHECK(contains(h.out.str(), " LIMITS_MISSING"));
+    CHECK(1 == h.sentOf(gn::wire::T_DEPOSIT));
+    CHECK(h.clusters.balances.empty());
+    CHECK(contains(h.statusText(), ", no limits record"));
 }
 
 TEST_CASE("full genesis: every phase in the cut's order, the gate OPEN inside core_genesis, behaviour 5, the record")
@@ -236,8 +269,8 @@ TEST_CASE("full genesis: every phase in the cut's order, the gate OPEN inside co
     // the ME first, one EngineConfig
     CHECK(1 == h.clusters.engineConfigs);
     CHECK(h.p.genesisId == h.clusters.meEpoch);
-    // core order: SetMoneyJournal, the one CoreConfig (behaviour 5 ADOPTed), the OPEN tries, the risk rows,
-    // CoreLimitsSet, deposits; activate sends nothing
+    // core order: SetMoneyJournal, the one CoreConfig (behaviour 5 ADOPTed), CoreLimitsSet, the OPEN tries,
+    // the risk rows, deposits; activate sends nothing
     std::vector<std::uint16_t> commands;
     for (std::uint16_t t : h.clusters.coreCommands)
     {
@@ -250,21 +283,20 @@ TEST_CASE("full genesis: every phase in the cut's order, the gate OPEN inside co
             }
         }
     }
-    const std::vector<std::uint16_t> want = { 32, 70, 73, 71, 77, 1 };
+    const std::vector<std::uint16_t> want = { 32, 70, 77, 73, 71, 1 };
     CHECK(want == commands);
     CHECK(4 == h.clusters.openTries); // refused ME_LANE_INACTIVE until the bridge bound the epoch, then OPEN
     CHECK(1 == h.sentOf(gn::wire::T_CORE_CONFIG));
     CHECK(1 == h.clusters.configVersion);
     CHECK(5 == h.clusters.behaviorVersion);
-    CHECK(14 == h.clusters.maxWireVersion); // the genesis ADOPTs the money wire of this build
+    CHECK(15 == h.clusters.maxWireVersion); // the genesis ADOPTs the money wire of this build
     CHECK(contains(h.out.str(), "CoreConfig 1 at behaviour 5 ADOPTED"));
     // one read per phase verb, and one more to read the risk table back after configure_risk, fund and activate
-    CHECK(10 == h.buildReads);
+    CHECK(11 == h.buildReads); // one of them reads the ME's config back after activate
     CHECK(0 == h.clusters.gate);
-    CHECK(2048 == h.clusters.cap);
     CHECK(1 == h.store.writes);
     CHECK(contains(h.store.text, "\"genesisId\": 7301000000000001"));
-    CHECK(contains(h.store.text, "\"requestPerUserCap\": 2048"));
+    CHECK(contains(h.store.text, "\"limits\": " + fixture("limits-activation.json") + ","));
     const std::string s = h.statusText();
     CHECK(contains(s, "state: COMPLETE"));
     CHECK(contains(s, "last complete phase: activate"));
@@ -299,7 +331,7 @@ TEST_CASE("second genesis on a live cluster is refused")
     for (std::size_t i = coreCommands; i < h.clusters.coreCommands.size(); ++i)
     {
         const std::uint16_t t = h.clusters.coreCommands[i];
-        CHECK((7 == t || 56 == t || 8 == t || 9 == t || 53 == t));
+        CHECK((7 == t || 56 == t || 86 == t || 53 == t));
     }
     // and on a cluster that holds only a balance (no genesis at all)
     h.wipe();
@@ -345,6 +377,155 @@ TEST_CASE("genesis killed after phase k: status names k, the next verb continues
     }
 }
 
+TEST_CASE("the limits record is on the core before the first deposit, every value in its own field")
+{
+    gn::seams::resetForTest();
+    for (const gn::GateMode mode : { gn::GateMode::OPEN_AT_GENESIS, gn::GateMode::HELD_FOR_GO_LIVE })
+    {
+        Harness h;
+        h.p.gate = mode;
+        h.p.limits = { 3, 11'000, 61'000, 5, 1'001, 7, 9 };
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+        }
+        CHECK(h.p.limits == h.clusters.limits);
+        CHECK(contains(h.statusText(), "limits: version 3 orderRequestTtlMs 11000 moneyRequestTtlMs 61000 "
+            "orderEventRingCapacity 5 maxRememberedRequests 1001 maxUsers 7 maxOpenOrders 9\n"));
+        for (std::size_t i = 3; i < std::size(ORDER); ++i)
+        {
+            REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+        }
+        CHECK(1 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
+    }
+}
+
+TEST_CASE("a genesis goes on with the recorded limits only: another record is refused and nothing is sent")
+{
+    gn::seams::resetForTest();
+    for (std::size_t k = 2; k + 1 < std::size(ORDER); ++k) // stopped after core_genesis or later
+    {
+        CAPTURE(gn::phaseName(ORDER[k]));
+        Harness h;
+        for (std::size_t i = 0; i <= k; ++i)
+        {
+            REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+        }
+        h.p.limits.maxUsers = 30'000;
+        const auto risk = h.sentOf(gn::wire::T_RISK_CONFIG_SET);
+        const auto deposits = h.sentOf(gn::wire::T_DEPOSIT);
+        h.out.str("");
+        CHECK(gn::EXIT_REFUSED == h.run(ORDER[k + 1]));
+        CHECK(contains(h.out.str(), "the core's limits record is not the planned one: maxUsers 20000 (plan 30000)"));
+        CHECK(risk == h.sentOf(gn::wire::T_RISK_CONFIG_SET));
+        CHECK(deposits == h.sentOf(gn::wire::T_DEPOSIT));
+        CHECK(1 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
+        CHECK(h.store.text.empty());
+        h.p.limits.maxUsers = 20'000;
+        CHECK_MESSAGE(gn::EXIT_OK == h.run(ORDER[k + 1]), h.out.str());
+    }
+}
+
+TEST_CASE("a raise of the limits between two phases stops nothing, and the activation record names it")
+{
+    gn::seams::resetForTest();
+    for (std::size_t k = 2; k + 1 < std::size(ORDER); ++k)
+    {
+        CAPTURE(gn::phaseName(ORDER[k]));
+        Harness h;
+        for (std::size_t i = 0; i < std::size(ORDER); ++i)
+        {
+            REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+            if (k == i)
+            {
+                h.clusters.limits.configVersion = 2;
+                h.clusters.limits.maxUsers = 30'000;
+            }
+        }
+        CHECK(contains(h.store.text, "\"limitsVersion\": 2"));
+        CHECK(contains(h.store.text, "\"maxUsers\": 30000"));
+        CHECK_MESSAGE(gn::EXIT_OK == h.verify(), h.out.str());
+        CHECK(1 == h.sentOf(gn::wire::T_CORE_LIMITS_SET));
+    }
+}
+
+TEST_CASE("a raise of the open orders past the ME's order table stops the genesis and nothing more is sent")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    for (std::size_t i = 0; i <= 2; ++i)
+    {
+        REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+    }
+    CHECK_FALSE(contains(h.out.str(), "BOOK_FULL"));
+    h.clusters.limits.configVersion = 2;
+    h.clusters.limits.maxOpenOrders = 80'000;
+    h.out.str("");
+    CHECK(gn::EXIT_REFUSED == h.run(ORDER[3]));
+    CHECK(contains(h.out.str(), "maxOpenOrders 80000 is too high for me.commandLedgerCapacity 100000: at most 79999"));
+    CHECK(0 == h.sentOf(gn::wire::T_RISK_CONFIG_SET));
+    CHECK(0 == h.sentOf(gn::wire::T_DEPOSIT));
+}
+
+TEST_CASE("core_genesis names a book side smaller than the open orders")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    h.p.limits.maxOpenOrders = 70'000;
+    for (std::size_t i = 0; i <= 2; ++i)
+    {
+        REQUIRE_MESSAGE(gn::EXIT_OK == h.run(ORDER[i]), h.out.str());
+    }
+    CHECK(contains(h.out.str(), "ct-genesis: note: me.bookCapacity 65536 is below limits.maxOpenOrders 70000"));
+}
+
+TEST_CASE("a deposit refused for the limits is named and never counted as done")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        REQUIRE(gn::EXIT_OK == h.run(ORDER[i]));
+    }
+    // the first one: nothing is booked, so the phase can be run again
+    h.clusters.roomForUsers = 0;
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.run(gn::Phase::FUND));
+    CHECK(contains(h.out.str(), "deposit 1 (user "));
+    CHECK(contains(h.out.str(), " TOO_MANY_USERS"));
+    CHECK_FALSE(contains(h.out.str(), "acknowledged"));
+    CHECK(h.clusters.balances.empty());
+    CHECK(contains(h.statusText(), "(next: fund)"));
+    // a later one
+    h.clusters.roomForUsers = 1;
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.run(gn::Phase::FUND));
+    CHECK(contains(h.out.str(), " TOO_MANY_USERS"));
+    CHECK_FALSE(contains(h.out.str(), "acknowledged"));
+    const std::string s = h.statusText();
+    CHECK(contains(s, line("fund", "PARTIAL")));
+    CHECK(contains(s, "state: NOT_A_PREFIX"));
+    for (gn::Phase later : { gn::Phase::FUND, gn::Phase::VERIFY_FUNDED, gn::Phase::ACTIVATE })
+    {
+        CHECK(gn::EXIT_REFUSED == h.run(later));
+    }
+    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(h.store.text.empty());
+}
+
+TEST_CASE("the rejects about the limits have their names")
+{
+    using Money = fk::money::RejectReason;
+    using Core = fk::money::CoreRejectReason;
+    CHECK("TOO_MANY_PENDING_REQUESTS" == gn::wire::depositReasonName(Money::TOO_MANY_PENDING_REQUESTS));
+    CHECK("TOO_MANY_USERS" == gn::wire::depositReasonName(Money::TOO_MANY_USERS));
+    CHECK("LIMITS_MISSING" == gn::wire::depositReasonName(Money::LIMITS_MISSING));
+    CHECK("TOO_MANY_PENDING_REQUESTS" == gn::wire::coreReasonName(Core::TOO_MANY_PENDING_REQUESTS));
+    CHECK("LIMITS_MISSING" == gn::wire::coreReasonName(Core::LIMITS_MISSING));
+    CHECK("TOO_MANY_OPEN_ORDERS" == gn::wire::coreReasonName(Core::TOO_MANY_OPEN_ORDERS));
+    CHECK("LIMIT_BELOW_USE" == gn::wire::coreReasonName(Core::LIMIT_BELOW_USE));
+}
+
 TEST_CASE("a partial fund refuses the rerun")
 {
     gn::seams::resetForTest();
@@ -353,8 +534,8 @@ TEST_CASE("a partial fund refuses the rerun")
     {
         REQUIRE(gn::EXIT_OK == h.run(ORDER[i]));
     }
-    // killed after two of the six deposits (the admission reads are five queries)
-    h.clusters.sendBudget = 5 + 2;
+    // killed after two of the six deposits (the admission reads are four queries)
+    h.clusters.sendBudget = 4 + 2;
     CHECK(gn::EXIT_FAILED == h.run(gn::Phase::FUND));
     REQUIRE(2 == h.sentOf(gn::wire::T_DEPOSIT));
     h.clusters.sendBudget = -1;
@@ -393,15 +574,15 @@ TEST_CASE("a partial core_genesis refuses every verb; killed inside the ME phase
     REQUIRE(gn::EXIT_OK == h.run(gn::Phase::ME_GENESIS));
     REQUIRE(gn::EXIT_OK == h.run(gn::Phase::ARM_MONEY_JOURNAL));
     const std::size_t before = h.clusters.sends;
-    // the reads of the admission (5 queries) and the genesis CoreConfig: killed right after it
-    h.clusters.sendBudget = 6;
+    // the reads of the admission (4 queries) and the genesis CoreConfig: killed right after it
+    h.clusters.sendBudget = 5;
     CHECK(gn::EXIT_FAILED == h.run(gn::Phase::CORE_GENESIS));
-    CHECK(before + 6 == h.clusters.sends);
+    CHECK(before + 5 == h.clusters.sends);
     REQUIRE(1 == h.clusters.configVersion);
     h.clusters.sendBudget = -1;
     const std::string s = h.statusText();
     CHECK(contains(s, line("core_genesis", "PARTIAL")));
-    CHECK(contains(s, "CoreConfig 1 recorded, the global gate is SUSPENDED"));
+    CHECK(contains(s, "CoreConfig 1 recorded, the global gate is SUSPENDED (reasons 0x20), no limits record"));
     h.out.str("");
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::CORE_GENESIS));
     CHECK(contains(h.out.str(), "genesis state is not a prefix of the plan: core_genesis is PARTIAL: CoreConfig 1 recorded"));
@@ -470,7 +651,7 @@ TEST_CASE("a second genesis after a wipe starts clean with a new genesis id")
     CHECK(gn::EXIT_OK == h.verify());
 }
 
-TEST_CASE("the genesis CoreConfig is money v14: configVersion 1 at behaviour 5 with the wire ceiling 14")
+TEST_CASE("the genesis CoreConfig is money v15: configVersion 1 at behaviour 5 with the wire ceiling 15")
 {
     gn::seams::resetForTest();
     const gn::GenesisPlan p = plan();
@@ -481,7 +662,7 @@ TEST_CASE("the genesis CoreConfig is money v14: configVersion 1 at behaviour 5 w
     fk::money::MessageHeader h(buf, b.size());
     CHECK(70 == h.templateId());
     CHECK(2 == h.schemaId());
-    CHECK(14 == h.version());
+    CHECK(15 == h.version());
     CHECK(26 == h.blockLength()); // root: 24 + maxWireVersion uint16 at offset 24
     fk::money::CoreConfig m;
     m.wrapForDecode(buf, fk::money::MessageHeader::encodedLength(), h.blockLength(), h.version(), b.size());
@@ -489,10 +670,10 @@ TEST_CASE("the genesis CoreConfig is money v14: configVersion 1 at behaviour 5 w
     CHECK(1u == m.configVersion());
     CHECK(5u == m.behaviorVersion());
     CHECK(p.genesisId == m.genesisId());
-    CHECK(14 == m.maxWireVersion());
+    CHECK(15 == m.maxWireVersion());
     CHECK(24 == fk::money::CoreConfig::maxWireVersionEncodingOffset());
     // the raw bytes at the field's offset, little endian: no codec on either side can hide a moved field
-    CHECK(14 == (b[fk::money::MessageHeader::encodedLength() + 24] | (b[fk::money::MessageHeader::encodedLength() + 25] << 8)));
+    CHECK(15 == (b[fk::money::MessageHeader::encodedLength() + 24] | (b[fk::money::MessageHeader::encodedLength() + 25] << 8)));
     CHECK(p.markets.size() == m.markets().count());
 }
 
@@ -804,6 +985,47 @@ TEST_CASE("open_gate: an OPEN refused by the start check is named and is never r
     }
 }
 
+TEST_CASE("a paused or closed core: the OPEN is not repeated and the refusal says why")
+{
+    using Reason = fk::money::CoreRejectReason;
+    for (const auto &[reason, text] : { std::pair<std::uint8_t, const char *>{ Reason::EXCHANGE_HELD, "EXCHANGE_HELD (the exchange is paused" },
+             std::pair<std::uint8_t, const char *>{ Reason::EXCHANGE_SEALED, "EXCHANGE_SEALED (the exchange is closed for good" } })
+    {
+        CAPTURE(text);
+        gn::seams::resetForTest();
+        Harness h;
+        REQUIRE(gn::EXIT_OK == h.run(gn::Phase::ME_GENESIS));
+        REQUIRE(gn::EXIT_OK == h.run(gn::Phase::ARM_MONEY_JOURNAL));
+        h.clusters.bindAfterOpenTries = 0; // the bridge is bound: only the pause is left to refuse the OPEN
+        h.clusters.refuseOpen = reason;
+        CHECK(gn::EXIT_FAILED == h.run(gn::Phase::CORE_GENESIS, 5));
+        const bool askedOnce = 1 == h.clusters.openTries;
+        CHECK(askedOnce); // PAUSE_CHECK RED: asked again up to the bound
+        CHECK(contains(h.out.str(), text));
+    }
+}
+
+TEST_CASE("a paused or closed core refuses the deposits by name")
+{
+    using Reason = fk::money::RejectReason;
+    for (const auto &[reason, text] : { std::pair<std::uint8_t, const char *>{ Reason::EXCHANGE_HELD, "EXCHANGE_HELD (the exchange is paused" },
+             std::pair<std::uint8_t, const char *>{ Reason::EXCHANGE_SEALED, "EXCHANGE_SEALED (the exchange is closed for good" } })
+    {
+        CAPTURE(text);
+        gn::seams::resetForTest();
+        Harness h;
+        for (const gn::Phase phase : { gn::Phase::ME_GENESIS, gn::Phase::ARM_MONEY_JOURNAL, gn::Phase::CORE_GENESIS,
+                 gn::Phase::CONFIGURE_RISK })
+        {
+            REQUIRE(gn::EXIT_OK == h.run(phase));
+        }
+        h.clusters.refuseDeposit = reason;
+        CHECK(gn::EXIT_FAILED == h.run(gn::Phase::FUND));
+        CHECK(contains(h.out.str(), text));
+        CHECK(h.clusters.balances.empty());
+    }
+}
+
 TEST_CASE("open_gate: an OPEN refused because the bridge has not bound the ME epoch is repeated until it has")
 {
     gn::seams::resetForTest();
@@ -898,7 +1120,7 @@ TEST_CASE("a frame of another money schema version is malformed, never decoded")
 {
     std::vector<std::uint8_t> ack = fk::adminAck(5, 70, 0, 0, 1);
     REQUIRE(gn::wire::CoreFrame::Kind::ADMIN_ACK == gn::wire::decodeCore(ack.data(), ack.size()).kind);
-    for (const std::uint8_t version : { 12, 13, 15 })
+    for (const std::uint8_t version : { 13, 14, 16 })
     {
         ack[6] = version;
         const auto f = gn::wire::decodeCore(ack.data(), ack.size());
@@ -988,12 +1210,13 @@ TEST_CASE("open_gate: SUSPENDED with no reason, with ADMIN beside GENESIS, or AP
     const std::pair<std::uint32_t, const char *> cases[] = { { 0x0u, "0x0: none" }, { 0x21u, "0x21: ADMIN, GENESIS" },
         { 0x60u, "0x60: GENESIS, APPLY_FAULT" }, { 0x220u, "0x220: GENESIS, START_CHECK" },
         { 0x420u, "0x420: GENESIS, CORE_BEHIND" }, { 0x820u, "0x820: GENESIS, MATCH_BEHIND" },
-        { 0x1020u, "0x1020: GENESIS, unknown 12" } };
+        { 0x1020u, "0x1020: GENESIS, BOOK_PENDING" }, { 0x4020u, "0x4020: GENESIS, EXCHANGE_HELD" } };
     for (const auto &[reasons, named] : cases)
     {
         CAPTURE(reasons);
         HeldHarness h;
         heldGenesis(h);
+        h.clusters.reasonsStay = true;
         h.clusters.gateReasons = reasons;
         h.out.str("");
         CHECK(gn::EXIT_REFUSED == h.openGate());
@@ -1103,10 +1326,10 @@ struct CatalogHarness : HeldHarness
 TEST_CASE("catalog: every core and ME member must support the plan before EngineConfig")
 {
     gn::seams::resetForTest();
-    for (const std::string capabilities : { "", "wire=14-14 behaviors=4 layouts=12",
-        "wire=14-14 behaviors=4,15 layouts=12", "wire=13-13 behaviors=5 layouts=12",
-        "wire=14-14 behaviors=5 layouts=11", "wire=14-14 behaviors=5 layouts=12 wire=13-13",
-        "wire=14-14 behaviors=4,5x layouts=12" })
+    for (const std::string capabilities : { "", "wire=15-15 behaviors=4 layouts=12",
+        "wire=15-15 behaviors=4,15 layouts=12", "wire=13-13 behaviors=5 layouts=12",
+        "wire=15-15 behaviors=5 layouts=11", "wire=15-15 behaviors=5 layouts=12 wire=13-13",
+        "wire=15-15 behaviors=4,5x layouts=12" })
     {
         CAPTURE(capabilities);
         CatalogHarness h;
@@ -1120,7 +1343,7 @@ TEST_CASE("catalog: every core and ME member must support the plan before Engine
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
     CHECK(contains(h.out.str(), "must report riskSha256"));
     h.missingRiskToken = false;
-    h.builds.back().health = "wire=14-14 behaviors=1";
+    h.builds.back().health = "wire=15-15 behaviors=1";
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
     h.builds.resize(3);
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
@@ -1144,13 +1367,13 @@ TEST_CASE("catalog: a changed plan under the same epoch cannot arm the journal o
     CHECK(0 == later.sentOf(gn::wire::T_CORE_CONFIG));
 }
 
-TEST_CASE("catalog: explicit empty funding is a check after risk and limits and never sends deposits")
+TEST_CASE("catalog: explicit empty funding is a check after the risk rows and never sends deposits")
 {
     gn::seams::resetForTest();
     CatalogHarness h;
     h.through(gn::Phase::CORE_GENESIS);
     CHECK(5u == h.clusters.behaviorVersion);
-    CHECK(14 == h.clusters.maxWireVersion);
+    CHECK(15 == h.clusters.maxWireVersion);
     CHECK(h.p.markets == h.clusters.markets);
     CHECK(h.p.assets == h.clusters.assets);
     CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::FUND));
@@ -1204,13 +1427,13 @@ TEST_CASE("catalog: verify and open_gate refuse drift after activation")
     CatalogHarness h;
     h.through(gn::Phase::ACTIVATE);
     SUBCASE("core changed a risk row while held") { ++h.clusters.risk[1].row.maxQuantity; }
-    SUBCASE("core changed the request cap while held") { ++h.clusters.cap; }
+    SUBCASE("core changed the limits while held") { ++h.clusters.limits.maxUsers; }
     SUBCASE("core changed the lot") { ++h.clusters.markets[1].lotSize; }
     SUBCASE("core changed the quote") { h.clusters.markets[1].quoteAssetId = 0; }
     SUBCASE("core changed asset codes") { h.clusters.assets[1].code = "BAD"; }
     SUBCASE("core changed asset scale") { h.clusters.assets[0].scale = 6; }
     SUBCASE("core changed the wire ceiling") { h.clusters.maxWireVersion++; }
-    SUBCASE("core member does not support behaviour 5") { h.builds[1].health = "wire=14-14 behaviors=4 layouts=12"; }
+    SUBCASE("core member does not support behaviour 5") { h.builds[1].health = "wire=15-15 behaviors=4 layouts=12"; }
     SUBCASE("ME member reports a different configuration") { h.builds[4].meConfigHash = "1"; }
     CHECK(gn::EXIT_FAILED == h.verify());
     CHECK(gn::EXIT_REFUSED == h.openGate());
@@ -1253,7 +1476,7 @@ TEST_CASE("catalog: configure_risk fails readback on a hidden mismatch and preve
     h.through(gn::Phase::CORE_GENESIS);
     auto options = h.options();
     options.memberBuilds = [&, read = options.memberBuilds] {
-        if (h.clusters.limitsVersion != 0) h.clusters.risk[1].row.maxOpenOrders = 1;
+        if (h.clusters.risk.size() == h.p.risk.size()) h.clusters.risk[1].row.maxOpenOrders = 1;
         return read();
     };
     gn::GenesisRunner runner(h.p, h.links, h.store, options, h.out);
@@ -1628,5 +1851,451 @@ TEST_CASE("services: a gate closed for another reason during the wait is not ope
         CHECK(1 == h.sentOf(gn::wire::T_ORDER_ENTRY_GATE));
         CHECK(1 == h.clusters.gate);
         CHECK_MESSAGE(contains(h.out.str(), "and is not sent again: the global gate is SUSPENDED (reasons 0x21: ADMIN, GENESIS)"), h.out.str());
+    }
+}
+
+// ------------------------------------------------------------------ status after markets were added
+
+namespace {
+
+// The catalog example, activated and opened, and markets listed on it the way the engines record them.
+struct ListedHarness : HeldHarness
+{
+    ListedHarness()
+    {
+        p = plan(CT_GENESIS_CATALOG);
+        heldGenesis(*this);
+        REQUIRE_MESSAGE(gn::EXIT_OK == openGate(), out.str());
+        REQUIRE(0 == clusters.gate);
+    }
+
+    // the core takes the next market; `newAsset` brings its base asset
+    void core(bool newAsset = false)
+    {
+        gn::CoreMarket row = p.markets.front();
+        row.marketId = static_cast<std::int32_t>(clusters.markets.size()) + 1;
+        row.symbol = "X" + std::to_string(row.marketId) + "-USD";
+        if (newAsset)
+        {
+            row.baseAssetId = static_cast<std::int32_t>(clusters.assets.size());
+            clusters.assets.push_back({ row.baseAssetId, "X" + std::to_string(row.marketId), 8 });
+        }
+        clusters.markets.push_back(row);
+        gn::RiskRow risk = p.risk.front();
+        risk.marketId = row.marketId;
+        clusters.risk[row.marketId] = { 1, risk };
+        clusters.configVersion++;
+        clusters.marketReasons[row.marketId] = gn::GATE_REASON_BOOK_PENDING_BIT | gn::GATE_REASON_ADMIN_BIT;
+    }
+
+    // what an ME that recorded `rows` listed markets reports
+    std::string hashOf(std::size_t rows) const
+    {
+        cluster_tools::domain::EngineConfig me = p.me;
+        for (std::size_t i = 0; i < rows; ++i)
+        {
+            const gn::CoreMarket &m = clusters.markets.at(p.markets.size() + i);
+            me.markets.push_back({ m.marketId, m.symbol, m.minPrice, m.maxPrice, m.tickSize });
+        }
+        return gn::engineConfigHash(me);
+    }
+
+    void match(std::size_t rows)
+    {
+        meHash = hashOf(rows);
+        meVersion = p.me.configVersion + static_cast<std::int64_t>(rows);
+        for (std::size_t i = 0; i < rows; ++i)
+        {
+            clusters.marketReasons[static_cast<std::int32_t>(p.markets.size() + i) + 1] &= ~gn::GATE_REASON_BOOK_PENDING_BIT;
+        }
+    }
+
+    // quick: a state that does not fit is read again until this runs out
+    std::string quickStatus(int rc = gn::EXIT_OK)
+    {
+        out.str("");
+        auto o = options();
+        o.timeouts.replyMs = 1;
+        gn::GenesisRunner runner(p, links, store, o, out);
+        CHECK(rc == runner.status());
+        return out.str();
+    }
+};
+
+}
+
+TEST_CASE("status: a listing stays COMPLETE from the core's row to the open market")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    CHECK(contains(h.statusText(), "listed: []\n"));
+
+    h.core(true);
+    std::string s = h.statusText();
+    CHECK(contains(s, "state: COMPLETE\n"));
+    CHECK(contains(s, "last complete phase: activate\n"));
+    CHECK(contains(s, "listed: [{\"marketId\":3,\"symbol\":\"X3-USD\",\"state\":\"pending\"}]\n"));
+
+    h.match(1);
+    s = h.statusText();
+    CHECK(contains(s, "state: COMPLETE\n"));
+    CHECK(contains(s, "\"state\":\"closed\"}]\n"));
+
+    h.clusters.marketReasons[3] = 0;
+    h.core();
+    s = h.statusText();
+    CHECK(contains(s, "state: COMPLETE\n"));
+    CHECK(contains(s, "listed: [{\"marketId\":3,\"symbol\":\"X3-USD\",\"state\":\"open\"},"
+                      "{\"marketId\":4,\"symbol\":\"X4-USD\",\"state\":\"pending\"}]\n"));
+
+    // the whole exchange suspended: the risk table has more rows than the plan, and that is no difference
+    h.clusters.gate = 1;
+    h.clusters.gateReasons = gn::GATE_REASON_ADMIN_BIT;
+    CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+    CHECK(1 == h.clusters.openTries);
+}
+
+TEST_CASE("status: a changed genesis row beside a listing stays foreign")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core(true);
+    ++h.clusters.markets[1].lotSize;
+    const std::string s = h.quickStatus();
+    INFO(s);
+    CHECK_MESSAGE(!contains(s, "state: COMPLETE"), "status took a changed genesis row for the genesis");
+    CHECK(contains(s, "core_genesis is FOREIGN"));
+    CHECK(contains(s, "do not wipe it"));
+    CHECK_FALSE(contains(s, "recovery: wipe"));
+    CHECK(contains(s, "listed: []\n"));
+}
+
+TEST_CASE("status: what no listing can leave behind is foreign, and named")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core(true);
+    std::string named;
+    SUBCASE("a market id that is not the next one")
+    {
+        h.clusters.markets.back().marketId = 9;
+        named = "listed market 9 X3-USD does not have the next market id, 3";
+    }
+    SUBCASE("an asset id that is not the next one")
+    {
+        h.clusters.assets.back().assetId = 9;
+        named = "does not have the next asset id, 3";
+    }
+    SUBCASE("an asset of no market")
+    {
+        h.clusters.assets.push_back({ 4, "ZZZ", 8 });
+        named = "new asset 4 ZZZ belongs to no listed market";
+    }
+    SUBCASE("a changed genesis asset")
+    {
+        h.clusters.assets[0].scale = 6;
+        named = "assets differ from the plan";
+    }
+    SUBCASE("a core config version below the listed markets")
+    {
+        h.clusters.configVersion = 1;
+        named = "the core records config version 1, below 2";
+    }
+    SUBCASE("a wire ceiling below the genesis one")
+    {
+        h.clusters.maxWireVersion--;
+        named = "below the genesis one";
+    }
+    SUBCASE("the ME holds the market with another tick")
+    {
+        ++h.clusters.markets.back().tickSize;
+        h.match(1);
+        --h.clusters.markets.back().tickSize;
+        named = "ME member 0 and the core hold different values for market 3 X3-USD";
+    }
+    SUBCASE("an ME config version below the markets it holds")
+    {
+        h.match(1);
+        h.meVersion--;
+        named = "ME member 0 records config version";
+    }
+    SUBCASE("the ME lost the genesis rows")
+    {
+        h.meHash = "1";
+        named = "ME member 0 does not hold the genesis rows";
+    }
+    SUBCASE("the core has the book and no ME member has the market")
+    {
+        h.clusters.marketReasons[3] = gn::GATE_REASON_ADMIN_BIT;
+        named = "the core has the book of market 3 X3-USD and no ME member holds the market";
+    }
+    const std::string s = h.quickStatus();
+    INFO(s);
+    CHECK(contains(s, "state: NOT_A_PREFIX"));
+    CHECK(contains(s, "is FOREIGN"));
+    CHECK(contains(s, named.c_str()));
+}
+
+TEST_CASE("status: a market that only the ME holds is foreign")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core();
+    h.match(1);
+    h.clusters.markets.pop_back(); // the core never had it
+    h.clusters.risk.erase(3);
+    h.clusters.marketReasons.clear();
+    h.clusters.configVersion--;
+    const std::string s = h.quickStatus();
+    INFO(s);
+    CHECK(contains(s, "state: NOT_A_PREFIX"));
+    CHECK(contains(s, "ME member 0 holds market 3, which the core does not have"));
+}
+
+TEST_CASE("status: a version raised by another command is right, a lower one is not")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    SUBCASE("beside a listing") { h.core(); h.match(1); }
+    SUBCASE("without one") {}
+    h.clusters.configVersion += 5;
+    h.clusters.behaviorVersion++;
+    h.clusters.maxWireVersion++;
+    h.meVersion = (0 != h.meVersion ? h.meVersion : std::int64_t{ h.p.me.configVersion }) + 4;
+    CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+    h.clusters.behaviorVersion = 4;
+    CHECK(contains(h.quickStatus(), "state: NOT_A_PREFIX"));
+}
+
+TEST_CASE("status: an ME member that lags or cannot be read is not another environment")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core();
+    h.match(1);
+    const std::string recorded = h.meHash;
+    h.recordedMeHash = false;
+    for (auto &m : h.builds) if ("ME" == m.cluster) m.meConfigHash = recorded;
+    SUBCASE("a follower still applies the listing")
+    {
+        h.builds[4].meConfigHash = h.hashOf(0);
+        CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+    }
+    SUBCASE("one member does not answer")
+    {
+        h.builds[5].problem = "no /health reply: refused";
+        const std::string s = h.statusText();
+        CHECK(contains(s, "state: COMPLETE\n"));
+        CHECK(contains(s, "not read: ME member 2: no /health reply: refused\n"));
+    }
+    SUBCASE("no member can be read: the state is not known")
+    {
+        for (auto &m : h.builds) if ("ME" == m.cluster) m.problem = "no /health reply: refused";
+        const std::string s = h.quickStatus(gn::EXIT_FAILED);
+        CHECK(contains(s, "status: cannot read the clusters: no ME member's config could be read"));
+        CHECK_FALSE(contains(s, "state: "));
+    }
+}
+
+TEST_CASE("status: an ME member that has not replayed its log yet is not read, never foreign")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    SUBCASE("beside a listing") { h.core(); h.match(1); }
+    SUBCASE("without one") {}
+    const std::string recorded = h.meHash;
+    const std::int64_t version = 0 != h.meVersion ? h.meVersion : std::int64_t{ h.p.me.configVersion };
+    h.recordedMeHash = false;
+    const auto report = [](gn::MemberBuild &m, const std::string &hash, std::int64_t v) {
+        m.meConfigHash = hash;
+        m.metrics = "match_engine_effective_config_version " + std::to_string(v) + "\n";
+    };
+    for (auto &m : h.builds) if ("ME" == m.cluster) report(m, recorded, version);
+    report(h.builds[5], "0", 0); // its endpoint answers before the replay
+    std::string s = h.quickStatus();
+    CHECK(contains(s, "state: COMPLETE\n"));
+    CHECK(contains(s, "not read: ME member 2: no config recorded yet (match_engine_effective_config_version 0)\n"));
+
+    for (auto &m : h.builds) if ("ME" == m.cluster) report(m, "0", 0);
+    s = h.quickStatus(gn::EXIT_FAILED);
+    CHECK(contains(s, "status: cannot read the clusters: no ME member's config could be read"));
+    CHECK_FALSE(contains(s, "state: "));
+}
+
+TEST_CASE("status: a listing between the read of the core and the read of the ME is read again")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core();
+    h.clusters.marketReasons[3] = gn::GATE_REASON_ADMIN_BIT; // the core has the book, the ME read is the older one
+    h.nextMeHash = h.hashOf(1);
+    h.nextMeVersion = h.p.me.configVersion + 1;
+    h.meMembersBehind = 2;
+    CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+    CHECK(0 == h.meMembersBehind);
+}
+
+TEST_CASE("verify and open_gate after a listing: named, never foreign, and nothing is sent")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core(true);
+    h.match(1);
+    h.out.str("");
+    CHECK(gn::EXIT_FAILED == h.verify());
+    CHECK(contains(h.out.str(), "NOT DONE: markets were added after the genesis: 3 X3-USD"));
+    CHECK_FALSE(contains(h.out.str(), "FOREIGN"));
+    h.out.str("");
+    CHECK(gn::EXIT_OK == h.openGate());
+    CHECK(contains(h.out.str(), "already OPEN (nothing sent)"));
+    h.clusters.gate = 1;
+    h.clusters.gateReasons = gn::GATE_REASON_ADMIN_BIT;
+    h.out.str("");
+    CHECK(gn::EXIT_REFUSED == h.openGate());
+    CHECK(contains(h.out.str(), "open_gate: refused: markets were added after the genesis: 3 X3-USD"));
+    CHECK(1 == h.clusters.openTries);
+    for (const gn::Phase phase : gn::ALL_PHASES)
+    {
+        CAPTURE(gn::phaseName(phase));
+        CHECK(gn::EXIT_REFUSED == h.run(phase));
+    }
+}
+
+TEST_CASE("a listing before the activation is named and no phase goes on")
+{
+    gn::seams::resetForTest();
+    ListedHarness h;
+    h.core(true);
+    h.store.text.clear();
+    const std::string s = h.quickStatus();
+    CHECK(contains(s, "state: NOT_A_PREFIX"));
+    CHECK(contains(s, "markets were added after the genesis: 3 X3-USD"));
+    CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ACTIVATE));
+}
+
+// ---- the balances in pages
+
+TEST_CASE("status: money that moves while the pages are read is shown as it was at one moment")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    for (std::size_t i = 0; i < 5; ++i) // up to the deposits: after the activation the balances are not judged
+    {
+        REQUIRE(gn::EXIT_OK == h.run(ORDER[i]));
+    }
+    REQUIRE(h.clusters.balances.size() >= 2);
+    const auto first = h.clusters.balances.begin()->first;
+    const auto last = h.clusters.balances.rbegin()->first;
+    REQUIRE(first.first != last.first);
+    h.clusters.usersPerPage = 1;
+    h.clusters.ledgerPages = 0;
+    bool moved = false;
+    h.clusters.afterPage = [&](fk::Clusters &c) {
+        if (!moved) // the first user is read, the last one is not: 1 goes from the one to the other
+        {
+            moved = true;
+            c.balances[first] -= 1;
+            c.balances[{ last.first, first.second }] += 1;
+            c.logPosition += 64;
+            c.changedAt[first.first] = c.logPosition;
+            c.changedAt[last.first] = c.logPosition;
+        }
+        else if (c.changedAt.size() == 2 && c.ledgerPages > 20)
+        {
+            FAIL("the read does not end");
+        }
+    };
+    h.clusters.usersPerPage = 1;
+    const std::string s = h.statusText();
+    h.clusters.afterPage = nullptr;
+    CHECK_MESSAGE(contains(s, std::to_string(h.clusters.balances[first])), "status shows money of two moments: " << s);
+}
+
+TEST_CASE("a page of balances that a leader change took is asked for again")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    fullGenesis(h);
+    SUBCASE("its end") { h.clusters.lostEnds = { h.clusters.ledgerPages + 1 }; }
+    SUBCASE("its rows") { h.clusters.lostRows = { h.clusters.ledgerPages + 1 }; }
+    h.out.str("");
+    CHECK_MESSAGE(gn::EXIT_OK == h.verify(), h.out.str());
+}
+
+TEST_CASE("without the balances there is no judgement")
+{
+    gn::seams::resetForTest();
+    Harness h;
+    fullGenesis(h);
+    h.out.str("");
+    SUBCASE("refused")
+    {
+        h.clusters.refusePages = 20;
+        const int before = h.clusters.ledgerPages;
+        CHECK(gn::EXIT_OK != h.verify());
+        CHECK(contains(h.out.str(), "RequestLedgerPage: template 86 refused by the core (reason 20 UNAUTHORIZED_CLASS)"));
+        CHECK(1 == h.clusters.ledgerPages - before); // not asked again
+    }
+    SUBCASE("money that never rests")
+    {
+        const auto user = h.clusters.balances.begin()->first.first;
+        h.clusters.balances[{ user + 1'000, 0 }] = 1;
+        h.clusters.usersPerPage = 1;
+        h.clusters.afterPage = [user](fk::Clusters &c) {
+            c.logPosition += 64;
+            c.changedAt[user] = c.logPosition;
+            c.changedAt[user + 1'000] = c.logPosition;
+        };
+        CHECK(gn::EXIT_OK != h.verify());
+        CHECK(contains(h.out.str(), "RequestLedgerPage: the balances changed faster than they could be read"));
+    }
+}
+
+TEST_CASE("versions: a genesis recorded by an earlier build is complete for this one, and none is started with its input")
+{
+    gn::seams::resetForTest();
+    CatalogHarness h;
+    SUBCASE("an exchange that runs since then")
+    {
+        h.through(gn::Phase::ACTIVATE);
+        h.p.versions.coreMaxWire = 14;
+        h.p.versions.meMaxWire = 14;
+        h.clusters.maxWireVersion = 14;
+        for (auto &m : h.builds) m.health = std::string("wire=14-15 ") + m.health.substr(m.health.find("behaviors="));
+        CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+        CHECK(gn::EXIT_OK == h.verify());
+        h.clusters.maxWireVersion = 15; // raised by a later update
+        CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+        h.clusters.maxWireVersion = 13;
+        CHECK(contains(h.statusText(), "state: NOT_A_PREFIX"));
+    }
+    SUBCASE("one with a book this build does not write")
+    {
+        h.through(gn::Phase::ACTIVATE);
+        h.p.versions.meImpl = "direct";
+        CHECK_FALSE(contains(h.statusText(), "state: COMPLETE\n")); // the members still report the array book
+        const std::string direct = gn::engineConfigHash(h.p.me, "direct");
+        CHECK(direct != gn::engineConfigHash(h.p.me));
+        h.meHash = direct;
+        for (auto &m : h.builds)
+        {
+            if ("ME" == m.cluster) m.meConfigHash = direct;
+        }
+        CHECK(contains(h.statusText(), "state: COMPLETE\n"));
+        CHECK(gn::EXIT_OK == h.verify());
+    }
+    SUBCASE("empty clusters")
+    {
+        h.p.versions.meMaxWire = 14;
+        CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::ME_GENESIS));
+        CHECK(contains(h.out.str(), "versions.meMaxWire is 14, this ct-genesis writes 15: start a new genesis"));
+        CHECK(0 == h.clusters.engineConfigs);
+    }
+    SUBCASE("the build changed before the core's config")
+    {
+        h.through(gn::Phase::ARM_MONEY_JOURNAL);
+        h.p.versions.coreMaxWire = 14;
+        CHECK(gn::EXIT_REFUSED == h.run(gn::Phase::CORE_GENESIS));
+        CHECK(0 == h.clusters.configVersion);
     }
 }

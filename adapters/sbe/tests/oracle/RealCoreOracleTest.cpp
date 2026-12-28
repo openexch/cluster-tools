@@ -8,7 +8,8 @@
 // re-journalled duplicate recordings, back-pressure.
 //
 // Class 1 (clean): the final snapshotSha256 equals the story's clean hash; lastAppliedJournalSeq == N; no latch
-// (the `L` line of DUMP asserted); feedDuplicateCount == 0 (N = 1); invariantsHold; per sync ascending
+// (the `L` line of DUMP asserted); feedDuplicateCount == the checks of the record at the cursor that reached the core,
+// feedDuplicateMismatchCount == 0 (N = 1); invariantsHold; per sync ascending
 // offers. Class 2 (a hole on every source): GAP at e; DUMP(e - 1) equals the clean model prefix with `L true 1`;
 // after an operator refill the re-scan recovers with `L false 0`. The halt closed every market, so the core holds the
 // stops of each reopened market until its next trade: the snapshot carries that mark (MARKET_STATE stopsWait and
@@ -25,21 +26,27 @@
 // Class 3: an outcome with ledgerCapacity 0 (or a release entry with commandIdHigh 0) on every copy: the
 // core refuses it, the bridge rotates once per source and parks in CORE_REFUSED, the seq offered at most
 // stormFences x sources times.
+// Beside the classes: operators skipped every record the core could still compare, and the way out of it; a fast bridge and
+// a slow one, that compares after every start and finds the core ahead of it each time, with the core's history and with
+// another one.
 #include "doctest/doctest.h"
 
 #include "BridgeFeedFiles.h"
 #include "ServeClient.h"
 #include "SimArchive.h"
 
+#include "cluster_tools/archive/AttachSet.h"
 #include "cluster_tools/adapters/sbe/BridgeCodec.h"
 #include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 #include "cluster_tools/archive/FollowPolicy.h"
 #include "cluster_tools/archive/FollowerLoop.h"
 #include "cluster_tools/archive/ResumeMemo.h"
+#include "cluster_tools/domain/bridge/ApplyScout.h"
 #include "cluster_tools/domain/bridge/BridgeDomain.h"
 
 #include "com_openexchange_core_infrastructure_generated/CreateOrder.h"
 #include "com_openexchange_core_infrastructure_generated/Deposit.h"
+#include "com_openexchange_core_infrastructure_generated/FeedLatchClear.h"
 #include "com_openexchange_core_infrastructure_generated/MarketTick.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEntryGate.h"
@@ -48,6 +55,7 @@
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <random>
@@ -117,7 +125,8 @@ std::vector<std::int64_t> seqsOf(const std::uint8_t *f, std::size_t n)
         case T_ME_JOURNAL_TERMINAL: out.push_back(rd64(f + 8 + 53)); break;
         case T_ME_COMMAND_OUTCOME: out.push_back(rd64(f + 8 + 124)); break;
         case T_ME_COMMAND_RELEASE:
-        case T_ME_ENGINE_CONFIG: out.push_back(rd64(f + 8 + 8)); break;
+        case T_ME_ENGINE_CONFIG:
+        case T_ME_MARKET_ADDED: out.push_back(rd64(f + 8 + 8)); break;
         default: break;
     }
     return out;
@@ -138,6 +147,15 @@ std::vector<std::string> moneyLines(const ct_oracle::ServeClient::Dump &d)
     return out;
 }
 
+// A frame on its way. `check`: the record at the cursor, offered again for the core to compare. The bridge counts each of
+// them, and the core counts each one that reaches it as a duplicate.
+struct OnItsWay : ct_oracle::Bytes
+{
+    bool check = false;
+
+    OnItsWay(ct_oracle::Bytes b, bool c) : ct_oracle::Bytes(std::move(b)), check(c) {}
+};
+
 // the core port: frames are in flight (uncommitted) until the "cluster" commits them to serve in order
 struct OracleCore : CorePort
 {
@@ -145,7 +163,9 @@ struct OracleCore : CorePort
     std::int64_t session;
     std::mt19937_64 &rng;
     BridgeDomain *domain = nullptr;
-    std::deque<ct_oracle::Bytes> inflight;
+    std::deque<OnItsWay> inflight;
+    std::uint64_t checksOffered = 0;  // by the bridge process of now
+    std::int64_t checksCommitted = 0; // by all of them
     std::deque<std::pair<long, ct_oracle::Bytes>> egress; // (the iteration it was emitted, the frame)
     long iteration = 0;
     int lag = 1; // egress reaches the domain lag duty iterations after the commit
@@ -171,6 +191,7 @@ struct OracleCore : CorePort
             return OfferOutcome::RETRY;
         }
         const std::vector<std::int64_t> seqs = seqsOf(f, n);
+        bool check = false;
         if (!seqs.empty() && nullptr != domain)
         {
             if (domain->syncs() != offerSync)
@@ -178,6 +199,9 @@ struct OracleCore : CorePort
                 offerSync = domain->syncs();
                 nextInSync = domain->syncCursor() + 1;
             }
+            check = 1 == seqs.size() && seqs.front() == nextInSync - 1; // the one offer that may go back, by one record
+            checksOffered += check ? 1 : 0;
+            nextInSync -= check ? 1 : 0;
             for (std::int64_t s : seqs)
             {
                 if (s != nextInSync && failure.empty())
@@ -197,16 +221,28 @@ struct OracleCore : CorePort
             lastHaltExpected = rd64(f + 8 + 17);
             lastHaltSeen = rd64(f + 8 + 25);
         }
-        inflight.emplace_back(f, f + n);
+        inflight.emplace_back(ct_oracle::Bytes(f, f + n), check);
         return OfferOutcome::OK;
+    }
+
+    // Every offer that went back by one record is one the bridge meant as a check, and none is missing.
+    void countChecks(const BridgeMetrics &m)
+    {
+        const std::uint64_t counted = BridgeMetrics::get(m.cursorEntryChecks);
+        if (counted != checksOffered && failure.empty())
+        {
+            failure = "the bridge counted " + std::to_string(counted) + " checks of the record at the cursor and offered " +
+                std::to_string(checksOffered);
+        }
     }
 
     void commit(std::size_t max = ~std::size_t(0))
     {
         while (!inflight.empty() && max-- > 0)
         {
-            const ct_oracle::Bytes f = inflight.front();
+            const OnItsWay f = inflight.front();
             inflight.pop_front();
+            checksCommitted += f.check ? 1 : 0;
             const std::uint16_t t = static_cast<std::uint16_t>(f[2] | (f[3] << 8));
             if (T_QUERY_FEED_POSITION == t)
             {
@@ -266,8 +302,7 @@ struct Bridge
     std::unique_ptr<BridgeDomain> domain;
     std::vector<std::unique_ptr<FollowPolicy>> policies;
     std::vector<std::unique_ptr<FollowerLoop<SimArchive>>> loops;
-    std::size_t current = 0;
-    std::optional<std::size_t> pending;
+    AttachSet<FollowerLoop<SimArchive>> attached;
 
     Bridge(std::vector<std::unique_ptr<SimArchive>> &archives, OracleCore &core, std::int64_t identity)
     {
@@ -287,6 +322,11 @@ struct Bridge
         settings.holeGrace = 6'000ms;
         settings.unreachableRetry = 1'000ms;
         settings.probeInterval = 1'000ms;
+        settings.scoutAfter = 100ms;
+        settings.scoutStay = 3'000ms;
+        settings.scoutHurriedStay = 300ms;
+        settings.scoutGrace = 50ms;
+        settings.scoutStagger = 100ms;
         memo = std::make_unique<ResumeMemo>(n, &archiveMetrics);
         domain = std::make_unique<BridgeDomain>(settings, *memo, archiveMetrics, codec, core, metrics);
         FollowSettings fs;
@@ -296,22 +336,23 @@ struct Bridge
         {
             policies.push_back(std::make_unique<FollowPolicy>(i, fs, *memo, &archiveMetrics, domain.get()));
             loops.push_back(std::make_unique<FollowerLoop<SimArchive>>(*archives[i], *policies[i], &archiveMetrics));
+            attached.add(*loops.back());
         }
         core.domain = domain.get();
     }
 
     void start(TimePoint now)
     {
-        policies[0]->attach(now);
+        attached.start(now, domain->current());
         domain->onSessionUp(now);
     }
 
     void stop(TimePoint now)
     {
-        policies[current]->detach(now);
+        attached.stop(now);
         for (int i = 0; i < 20; ++i)
         {
-            loops[current]->doWork(*domain, 0, now);
+            (void)attached.doWork(*domain, 0, now);
         }
     }
 
@@ -319,23 +360,17 @@ struct Bridge
     {
         const int domainLimit = domain->fragmentLimit();
         const int limit = domainLimit > 0 ? std::min(domainLimit, static_cast<int>(1 + rng() % 8)) : 0;
-        const int work = loops[current]->doWork(*domain, limit, now);
-        if (pending && policies[current]->idle() && !policies[current]->wantsDisconnect())
-        {
-            current = *pending;
-            pending.reset();
-            policies[current]->attach(now);
-        }
+        const int work = attached.doWork(*domain, limit, now);
         domain->onPollDone(work, now);
+        (void)applyScout(domain->takeScoutCommand(), attached, now);
         const SourceCommand cmd = domain->takeSourceCommand();
-        if (SourceCommandKind::SWITCH == cmd.kind && (cmd.index != current || pending))
+        if (SourceCommandKind::SWITCH == cmd.kind)
         {
-            pending = cmd.index;
-            policies[current]->detach(now);
+            attached.switchTo(cmd.index, now);
         }
         else if (SourceCommandKind::REATTACH == cmd.kind)
         {
-            policies[current]->reattach(now);
+            attached.reattach(now);
         }
         domain->tick(now);
     }
@@ -695,6 +730,7 @@ std::string judgeReopened(ct_oracle::ServeClient &hole, const Story &story, cons
 struct Outcome
 {
     std::string failure;
+    std::int64_t checks = 0; // of the record at the cursor, that reached the core
     int restarts = 0, elections = 0, holes = 0, rejournals = 0;
     int candidates = 0, heldOut = 0; // HOLE: the records a hole may be at, and those heldPastTrigger leaves out
     int lostFrames = 0; // FRAME entries an election dropped uncommitted (FENCE_OFF needs at least one)
@@ -850,6 +886,8 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
             core.commit(); // what the old process offered reaches the log before the new one queries
             core.deliver(now, true);
             bridge->stop(now);
+            core.countChecks(bridge->metrics);
+            core.checksOffered = 0;
             core.domain = nullptr;
             core.egress.clear();
             bridge.reset();
@@ -1093,9 +1131,16 @@ Outcome scenario(std::uint64_t seed, Kind kind, const std::string &work, std::in
     {
         return coreFail("invariantsHold is " + ct_oracle::jsonField(result, "invariantsHold"));
     }
-    if (ct_oracle::duplicateCount(result) != 0)
+    core.countChecks(bridge->metrics);
+    out.checks = core.checksCommitted;
+    if (ct_oracle::duplicateCount(result) != core.checksCommitted)
     {
-        return coreFail("feedDuplicateCount " + std::to_string(ct_oracle::duplicateCount(result)) + " (N = 1: every re-offer follows a fence)");
+        return coreFail("feedDuplicateCount " + std::to_string(ct_oracle::duplicateCount(result)) + ", checks of the record at the cursor " +
+            std::to_string(core.checksCommitted) + " (N = 1: every other re-offer follows a fence)");
+    }
+    if (ct_oracle::jsonField(result, "feedDuplicateMismatchCount") != "0")
+    {
+        return coreFail("feedDuplicateMismatchCount " + ct_oracle::jsonField(result, "feedDuplicateMismatchCount"));
     }
     if (!core.failure.empty())
     {
@@ -1126,6 +1171,38 @@ int runs(const char *env, int dflt)
     return v ? std::atoi(v) : dflt;
 }
 
+void wr64(ct_oracle::Bytes &b, std::size_t at, std::int64_t v)
+{
+    std::memcpy(b.data() + at, &v, sizeof(v));
+}
+
+// Every journal record begins with journalSeq, meEpoch and egressSeq behind its header.
+constexpr std::size_t AT_SEQ = 8, AT_EPOCH = 16, AT_EGRESS = 24, AT_CONFIG_VERSION = 32;
+
+// The match engine's record of an added market, as the engine wrote it, at another place in the journal. The core refuses
+// one whose configVersion is not above the last one it saw (0), and an operator may skip it.
+ct_oracle::Bytes marketRecord(std::int64_t seq, std::int64_t epoch, std::uint32_t configVersion)
+{
+    ct_oracle::Bytes b = ct_bridge_codec_test::readFile(std::string(CT_MEJOURNAL_FIXTURE_DIR) + "/java-market.bin");
+    wr64(b, AT_SEQ, seq);
+    wr64(b, AT_EPOCH, epoch);
+    wr64(b, AT_EGRESS, (std::int64_t(1) << 40) + seq);
+    std::memcpy(b.data() + AT_CONFIG_VERSION, &configVersion, sizeof(configVersion));
+    return b;
+}
+
+ct_oracle::Bytes skipFrame(std::int64_t correlationId, std::int64_t seq)
+{
+    ct_oracle::Bytes b(256);
+    money::FeedLatchClear m;
+    m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .correlationId(correlationId)
+        .haltReason(money::FeedHaltReason::SOURCE_SCHEMA)
+        .journalSeq(seq);
+    b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+    return b;
+}
+
 std::uint64_t base()
 {
     const char *v = std::getenv("CT_ORACLE_SEED");
@@ -1138,6 +1215,7 @@ TEST_CASE("RealCoreOracleTest.theRealCoreEndsInTheCleanStateAcrossRestartsElecti
 {
     const int n = runs("CT_ORACLE_RUNS", 10);
     int failures = 0, restarts = 0, elections = 0, holes = 0, rejournals = 0, lostFrames = 0;
+    std::int64_t checks = 0;
     std::string first;
     for (int i = 0; i < n; ++i)
     {
@@ -1146,6 +1224,7 @@ TEST_CASE("RealCoreOracleTest.theRealCoreEndsInTheCleanStateAcrossRestartsElecti
         elections += o.elections;
         lostFrames += o.lostFrames;
         holes += o.holes;
+        checks += o.checks;
         rejournals += o.rejournals;
         if (!o.failure.empty() && failures++ == 0)
         {
@@ -1153,9 +1232,11 @@ TEST_CASE("RealCoreOracleTest.theRealCoreEndsInTheCleanStateAcrossRestartsElecti
         }
     }
     MESSAGE("E3 oracle (clean): " << n << " stories, restarts " << restarts << ", elections " << elections
-            << " (lost frames " << lostFrames << "), partial holes " << holes << ", re-journals " << rejournals);
+            << " (lost frames " << lostFrames << "), partial holes " << holes << ", re-journals " << rejournals
+            << ", checks at the cursor " << checks);
     INFO(first);
     CHECK(failures == 0);
+    CHECK(checks > 0);
     CHECK(lostFrames > 0); // non-vacuity: an election dropped an uncommitted frame, so a missing fence would show
 }
 
@@ -1204,4 +1285,233 @@ TEST_CASE("RealCoreOracleTest.aCoreOnlyRangeRecordEndsInCoreRefusedWithoutAReoff
     MESSAGE("E3 oracle (core-only range record): " << n << " stories");
     INFO(first);
     CHECK(failures == 0);
+}
+
+TEST_CASE("RealCoreOracleTest.aCoreWithoutARecordToCompareIsNotFedUntilItNamesOneAgain")
+{
+    // Operators skipped 65,536 records in a row: the core has a cursor and knows no record at or below it.
+    namespace fs = std::filesystem;
+    constexpr std::int64_t SKIPS = 65'536, BEHIND = 20;
+    constexpr int WALK = 30'000; // steps: the bridge reads 1 to 8 records in each, from the first of over 65,557 on
+    const std::string dir = workDir() + "/story-skipped", java = CT_JAVA, jar = CT_FEED_HARNESS_JAR;
+    fs::remove_all(dir);
+    REQUIRE(run("'" + java + "' -jar '" + jar + "' story 7 8 '" + dir + "' 2> '" + dir + ".story.log'") == "");
+    const Story story = readStory(dir);
+    ct_oracle::ServeClient serve(java, jar, dir + ".serve.log");
+    const ct_oracle::Ready ready = serve.boot(dir);
+    std::vector<std::unique_ptr<SimArchive>> archives;
+    archives.push_back(std::make_unique<SimArchive>());
+    SimRecording &journal = archives[0]->record();
+    std::mt19937_64 rng(7);
+    TimePoint now{};
+    long iteration = 0;
+    const auto steps = [&](Bridge &b, OracleCore &core, int n, const std::function<bool()> &until) {
+        for (int i = 0; i < n; ++i)
+        {
+            now += 10ms;
+            core.iteration = ++iteration;
+            core.commit();
+            core.deliver(now);
+            b.step(now, rng);
+            if (until())
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::int64_t cursor = 0;
+    const std::int64_t epoch = rd64(story.rounds[0].front().data() + AT_EPOCH);
+    {
+        OracleCore core(serve, ready.bridgeSession, rng);
+        Bridge first(archives, core, ready.identity);
+        first.start(now);
+        (void)serve.round(0);
+        for (const ct_oracle::Bytes &r : story.rounds[0])
+        {
+            archives[0]->append(journal, r);
+        }
+        REQUIRE(steps(first, core, 3'000, [&] { return first.domain->view().cursor == ready.barriers[0]; }));
+        first.stop(now);
+    }
+    BridgeCodec codec;
+    const auto toCore = [&](const ct_oracle::Bytes &record) {
+        std::uint8_t frame[512];
+        const std::size_t n = codec.encodeRecord(record.data(), record.size(), frame, sizeof(frame), MONEY_WIRE_LOWEST);
+        REQUIRE(n > 0);
+        (void)serve.frame(ready.bridgeSession, frame, n);
+    };
+    cursor = ready.barriers[0];
+    for (std::int64_t i = 0; i < SKIPS; ++i)
+    {
+        const ct_oracle::Bytes refused = marketRecord(++cursor, epoch, 0);
+        archives[0]->append(journal, refused);
+        toCore(refused);
+        const ct_oracle::Bytes skip = skipFrame(cursor, cursor);
+        (void)serve.frame(ADMIN_SESSION, skip.data(), skip.size());
+    }
+    for (std::int64_t i = 1; i <= BEHIND; ++i)
+    {
+        archives[0]->append(journal, marketRecord(cursor + i, epoch, static_cast<std::uint32_t>(1'000 + i)));
+    }
+    OracleCore core(serve, ready.bridgeSession, rng);
+    Bridge bridge(archives, core, ready.identity);
+    bridge.start(now);
+    const bool halted = steps(bridge, core, 3'000, [&] { return bridge.domain->view().halt == BridgeHalt::CORE_COMPARES_NOTHING; });
+    CHECK(halted);
+    CHECK(bridge.domain->view().cursor == cursor); // the core's own: every record was skipped
+    const int queries = core.queries;
+    (void)steps(bridge, core, WALK, [] { return false; });
+    const bool nothingOffered = 0 == core.frames && 0 == core.feedHalts;
+    CHECK(nothingOffered);
+    CHECK(core.queries > queries + 5); // it goes on asking
+    CHECK(serve.dump().latchLine() == "L false 0"); // the market is not closed
+
+    // another bridge, that had compared before the first skip, books the next record: the core names one again
+    toCore(marketRecord(cursor + 1, epoch, 1'001));
+    CHECK(steps(bridge, core, WALK, [&] { return bridge.domain->view().cursor == cursor + BEHIND; }));
+    CHECK(bridge.domain->view().halt == BridgeHalt::NONE);
+    core.commit();
+    const std::string result = serve.finish();
+    CHECK(ct_oracle::jsonField(result, "lastAppliedJournalSeq") == std::to_string(cursor + BEHIND));
+    CHECK(ct_oracle::jsonField(result, "feedDuplicateMismatchCount") == "0");
+    CHECK(core.checksCommitted == 1); // it compared before it went on (the result has no duplicate count for an added market)
+    CHECK(ct_oracle::jsonField(result, "invariantsHold") == "true");
+    CHECK(core.failure == "");
+    MESSAGE("no record to compare: cursor " << cursor << ", queries " << core.queries << ", checks " << core.checksCommitted);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("RealCoreOracleTest.aSlowBridgeThatComparesAgainAndAgainNeverDisturbsTheFastOne")
+{
+    // The fast one feeds a round of 20,000 records. The slow one hears the core late and loses its session again and again:
+    // each time it compares anew, and the cursor has moved on whenever it is ready. Its archive holds the core's records,
+    // or others from the first tenth of the round on.
+    namespace fs = std::filesystem;
+    for (bool otherHistory : { false, true })
+    {
+        CAPTURE(otherHistory);
+        const std::string dir = workDir() + "/story-two-lanes", java = CT_JAVA, jar = CT_FEED_HARNESS_JAR;
+        fs::remove_all(dir);
+        REQUIRE(run("'" + java + "' -jar '" + jar + "' story 11 8 '" + dir + "' --long-round 20000 2> '" + dir + ".story.log'") == "");
+        const Story story = readStory(dir);
+        ct_oracle::ServeClient serve(java, jar, dir + ".serve.log");
+        const ct_oracle::Ready ready = serve.boot(dir);
+        std::vector<std::unique_ptr<SimArchive>> archives[2];
+        for (auto &a : archives)
+        {
+            a.push_back(std::make_unique<SimArchive>());
+            (void)a[0]->record();
+        }
+        const std::int64_t end = ready.barriers[1], half = ready.barriers[0] + (end - ready.barriers[0]) / 2,
+                           otherFrom = ready.barriers[0] + (end - ready.barriers[0]) / 10;
+        std::int64_t appended = 0;
+        const auto append = [&](std::size_t round) {
+            (void)serve.round(static_cast<std::uint32_t>(round));
+            for (ct_oracle::Bytes r : story.rounds[round])
+            {
+                ++appended;
+                archives[0][0]->append(archives[0][0]->recordings.front(), r);
+                if (otherHistory && appended > otherFrom)
+                {
+                    wr64(r, AT_EGRESS, rd64(r.data() + AT_EGRESS) + 1);
+                }
+                archives[1][0]->append(archives[1][0]->recordings.front(), r);
+            }
+        };
+        std::mt19937_64 rng(11);
+        OracleCore fastCore(serve, ready.bridgeSession, rng), slowCore(serve, ready.bridgeSession + 1'000, rng);
+        slowCore.lag = 7;
+        (void)serve.openBridge(slowCore.session, ready.identity + 1);
+        Bridge fast(archives[0], fastCore, ready.identity), slow(archives[1], slowCore, ready.identity + 1);
+        TimePoint now{};
+        long iteration = 0;
+        std::uint64_t slowForwarded = 0, slowChecks = 0, slowSyncs = 0;
+        bool fastRuns = true;
+        long nextLoss = 30; // the iteration in which the slow one loses its session; after a loss, the next is due 30 after its check
+        const auto steps = [&](int n, const std::function<bool()> &until) {
+            for (int i = 0; i < n && !until(); ++i)
+            {
+                now += 10ms;
+                ++iteration;
+                for (OracleCore *core : { &fastCore, &slowCore })
+                {
+                    core->iteration = iteration;
+                    core->commit();
+                    core->deliver(now);
+                }
+                for (int k = 0; fastRuns && k < 2; ++k)
+                {
+                    fast.step(now, rng);
+                }
+                slow.step(now, rng);
+                const std::uint64_t checks = BridgeMetrics::get(slow.metrics.cursorEntryChecks);
+                if (nextLoss < 0 && checks > slowChecks)
+                {
+                    nextLoss = iteration + 30;
+                }
+                if (fastRuns && iteration == nextLoss && slow.domain->view().halt == BridgeHalt::NONE)
+                {
+                    slowChecks = checks;
+                    nextLoss = -1;
+                    slowCore.inflight.clear();
+                    slowCore.egress.clear();
+                    slow.domain->onSessionDown(now);
+                    slow.domain->onSessionUp(now);
+                }
+            }
+            return until();
+        };
+        fast.start(now);
+        slow.start(now);
+        append(0);
+        REQUIRE(steps(3'000, [&] { return fast.domain->view().cursor >= ready.barriers[0]; }));
+        append(1);
+        const std::uint64_t fastSyncs = fast.domain->syncs();
+        const TimePoint from = now;
+        const std::int64_t handOver = otherHistory ? end : half;
+        const bool fed = steps(60'000, [&] { return fast.domain->view().last >= handOver; });
+        // the slow one reads half as fast: it may reach its first other record only now
+        CHECK((!otherHistory || steps(60'000, [&] { return slow.domain->view().halt == BridgeHalt::SOURCE_SCHEMA; })));
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
+        for (const auto &c : slow.metrics.forwardedRecords)
+        {
+            slowForwarded += BridgeMetrics::get(c);
+        }
+        slowChecks = BridgeMetrics::get(slow.metrics.cursorEntryChecks);
+        slowSyncs = slow.domain->syncs();
+        const std::uint64_t resyncs = fast.domain->syncs() - fastSyncs;
+        CHECK(fed);
+        MESSAGE("other history " << otherHistory << ": " << handOver << " records in " << took << " ms, new syncs of the fast one "
+                << resyncs << ", halts " << fast.metrics.fenceCount(FenceTrigger::REPORT_DIFFERS) << "; the slow one: syncs " << slowSyncs
+                << ", checks " << slowChecks << ", forwarded " << slowForwarded << ", halt " << std::string(bridgeHaltName(slow.domain->view().halt)));
+        CHECK(slowChecks >= 3);
+        CHECK(fast.domain->view().halt == BridgeHalt::NONE);
+        CHECK(0 == fastCore.feedHalts);
+        if (!otherHistory)
+        {
+            CHECK(0 == resyncs);      // nothing of the slow one's ever stops the fast one
+            CHECK(slowForwarded > 0); // and it has its turn beside it: it agrees, and forwards
+            fastRuns = false;         // the fast one dies: the slow one takes over
+            fast.stop(now);
+            fastCore.inflight.clear();
+            CHECK(steps(60'000, [&] { return slow.domain->view().cursor == end; }));
+        }
+        else
+        {
+            CHECK(slow.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
+        }
+        CHECK(steps(3'000, [&] { return slowCore.inflight.empty() && fastCore.inflight.empty(); }));
+        const std::string result = serve.finish();
+        const std::string differing = ct_oracle::jsonField(result, "feedDuplicateMismatchCount");
+        CHECK(ct_oracle::jsonField(result, "lastAppliedJournalSeq") == std::to_string(end));
+        CHECK(ct_oracle::jsonField(result, "invariantsHold") == "true");
+        CAPTURE(differing);
+        CHECK((otherHistory ? std::stoll(differing) > 0 : differing == "0"));
+        // one new sync of the fast one for each time the count rose, and no more
+        CHECK(resyncs <= static_cast<std::uint64_t>(std::stoll(differing)));
+        CHECK(fastCore.failure == "");
+        CHECK(slowCore.failure == "");
+        fs::remove_all(dir);
+    }
 }

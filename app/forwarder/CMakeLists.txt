@@ -105,6 +105,26 @@ if(WITH_AERON)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative-controls.txt")
         set_tests_properties(forwarder.app_negative_controls PROPERTIES TIMEOUT 900)
 
+        # The ME market data stream and its ladder over a real media driver, with every allocation of the reader counted
+        add_executable(ct_forwarder_market_data_aeron_tests tests/MarketDataAeronTest.cpp ${CT_EMBEDDED_DRIVER_SOURCE})
+        target_link_libraries(ct_forwarder_market_data_aeron_tests PRIVATE aeron_driver_static ct_runtime_aeron
+            ct_forwarder_codec ct_forwarder_domain_seamed ct_client_aeron ct_sbe_codecs)
+        target_include_directories(ct_forwarder_market_data_aeron_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+        target_compile_options(ct_forwarder_market_data_aeron_tests PRIVATE -Wall -Wextra)
+        target_link_options(ct_forwarder_market_data_aeron_tests PRIVATE
+            "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
+        add_test(NAME forwarder.market_data_aeron COMMAND ct_forwarder_market_data_aeron_tests)
+        # the same against the aeronmd binary, and the RED shape (a tag shared by two sessions)
+        add_dependencies(ct_forwarder_market_data_aeron_tests aeronmd)
+        add_test(NAME forwarder.market_data_aeronmd COMMAND ct_forwarder_market_data_aeron_tests)
+        set_tests_properties(forwarder.market_data_aeronmd PROPERTIES ENVIRONMENT "CT_AERONMD=$<TARGET_FILE:aeronmd>")
+        add_test(NAME forwarder.market_data_aeron_negative_controls
+            COMMAND bash "${PROJECT_SOURCE_DIR}/archive/tests/run-negative-controls.sh"
+                "$<TARGET_FILE:ct_forwarder_market_data_aeron_tests>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative-controls-market-data-aeron.txt")
+        set_tests_properties(forwarder.market_data_aeron forwarder.market_data_aeronmd
+            forwarder.market_data_aeron_negative_controls PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+
         # The start sequence in both driver modes and the conductor stall, against the real binaries
         add_executable(ct_forwarder_main_aeron_tests tests/MainAeronTest.cpp ${CT_EMBEDDED_DRIVER_SOURCE})
         target_link_libraries(ct_forwarder_main_aeron_tests PRIVATE aeron_driver_static ct_forwarder_pure_seamed

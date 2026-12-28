@@ -1,6 +1,7 @@
 #ifndef CLUSTER_TOOLS_CLIENT_CLUSTER_CLIENT_H
 #define CLUSTER_TOOLS_CLIENT_CLUSTER_CLIENT_H
 
+#include <algorithm>
 #include <array>
 #include <openssl/hmac.h>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include "cluster_tools/client/ClientSettings.h"
 #include "cluster_tools/client/IngressEndpoints.h"
 #include "cluster_tools/client/Protocol.h"
+#include "cluster_tools/client/TestSeams.h"
 #include "cluster_tools/client/Transport.h"
 
 #include "cluster_tools/client/Credentials.h"
@@ -122,6 +124,8 @@ struct ClientCounters
     std::uint64_t unknownSchemaFragments = 0;
     std::uint64_t foreignSessionFragments = 0;
     std::uint64_t malformedFragments = 0;
+
+    std::uint64_t marketDataSubscriptionFailures = 0; // refused, failed or not answered in time; tried again
 };
 
 struct NullObserver
@@ -134,6 +138,10 @@ class ClusterClient
 public:
     static constexpr std::size_t SESSION_HEADER_LENGTH = 32; // MessageHeader 8 + SessionMessageHeader 24
     static constexpr std::size_t KEEPALIVE_LENGTH = 24;      // MessageHeader 8 + SessionKeepAlive 16
+    // The market data subscription never decides about the session. The connect request waits this long for it, and a
+    // subscription that failed is added again after a constant pause for as long as the session is open.
+    static constexpr std::int64_t MARKET_DATA_CONNECT_WAIT_NS = 1'000'000'000LL;
+    static constexpr std::int64_t MARKET_DATA_RETRY_NS = 5'000'000'000LL;
 
     ClusterClient(Transport &transport, ClientSettings settings, Observer *observer = nullptr) :
         m_transport(transport),
@@ -206,10 +214,14 @@ public:
             {
                 int work = sendKeepAliveIfDue(now);
                 work += checkDeadlines(now);
+                work += isSessionLive() ? stepMarketData(now) : 0;
                 return work;
             }
             case ClientState::AWAIT_NEW_LEADER:
-                return checkDeadlines(now);
+            {
+                const int work = checkDeadlines(now);
+                return work + (isSessionLive() ? stepMarketData(now) : 0);
+            }
             default:
                 return 0;
         }
@@ -252,6 +264,52 @@ public:
         }
         work += checkDeadlines(m_transport.nanoTime());
         return work;
+    }
+
+    // Drain up to fragmentLimit fragments of the market data stream (settings().marketDataStreamId): its messages carry
+    // no session header and are handed over raw. MarketDataStream.h is the reader. A close() from the handler is
+    // deferred to the end of the poll, as in poll().
+    template<typename Handler>
+    int pollMarketData(Handler &&handler, int fragmentLimit)
+    {
+        if (!isSessionLive() || 0 == m_settings.marketDataStreamId)
+        {
+            return 0;
+        }
+        m_inPoll = true;
+        int work = 0;
+        try
+        {
+            work = m_transport.pollMarketData(handler, fragmentLimit);
+        }
+        catch (...)
+        {
+            m_inPoll = false;
+            processDeferred();
+            throw;
+        }
+        m_inPoll = false;
+        processDeferred();
+        return work;
+    }
+
+    bool isMarketDataConnected() const { return isSessionLive() && m_transport.isMarketDataConnected(); }
+
+    // The session's market data subscription stands. False while it is added, or waits to be added again.
+    bool isMarketDataSubscribed() const { return isSessionLive() && MarketData::READY == m_marketData; }
+    // Counts the subscriptions that came to stand: another number is another subscription, and what was sent between
+    // the two is lost.
+    std::uint64_t marketDataSubscriptions() const { return m_marketDataSubscriptions; }
+    const std::string &marketDataError() const { return m_marketDataError; } // of the last failed subscription
+
+    // Close the market data subscription and add a new one. The session stays as it is: the engine sends to its
+    // address, and does not know which subscription reads there. Not from inside a poll handler.
+    void renewMarketData()
+    {
+        if (isSessionLive() && 0 != m_settings.marketDataStreamId && !m_inPoll)
+        {
+            addMarketData(m_transport.nanoTime());
+        }
     }
 
     // One non-blocking offer of an engine-schema message (the client prepends the session
@@ -317,6 +375,8 @@ public:
 
     ClientState state() const { return m_state; }
     bool isConnected() const { return ClientState::CONNECTED == m_state; }
+    // A session is open, also while it waits for a new leader.
+    bool hasSession() const { return isSessionLive(); }
     CloseReason closeReason() const { return m_closeReason; }
     ConnectError connectError() const { return m_connectError; }
     const std::string &lastDetail() const { return m_lastDetail; }
@@ -339,6 +399,8 @@ private:
         BACKOFF,
         CREATE_EGRESS,
         AWAIT_EGRESS,
+        CREATE_MARKET_DATA,
+        AWAIT_MARKET_DATA,
         RESOLVE_EGRESS,
         CREATE_INGRESS,
         AWAIT_PUBLICATION,
@@ -352,6 +414,14 @@ private:
         std::string endpoint;
         PublicationId publication = NO_PUBLICATION;
         bool failed = false;
+    };
+
+    enum class MarketData : std::uint8_t
+    {
+        NONE,
+        PENDING, // added, the driver has not answered: until m_marketDataAtNs
+        READY,
+        FAILED,  // added again at m_marketDataAtNs
     };
 
     // Outcome of the connect response, recorded inside the egress callback and applied after
@@ -398,7 +468,68 @@ private:
         m_chosen = -1;
         m_redirected = false;
         m_outcome = ConnectOutcome{};
-        m_step = m_subscriptionActive ? Step::RESOLVE_EGRESS : Step::CREATE_EGRESS;
+        m_step = m_subscriptionActive ? afterEgress() : Step::CREATE_EGRESS;
+    }
+
+    // The market data subscription is there before the connect request goes out, so the leader's first frame finds it.
+    // If it cannot be had, the session opens without it: commands do not wait for prices.
+    Step afterEgress() const
+    {
+        return 0 == m_settings.marketDataStreamId || MarketData::NONE != m_marketData ?
+            Step::RESOLVE_EGRESS : Step::CREATE_MARKET_DATA;
+    }
+
+    void addMarketData(std::int64_t now)
+    {
+        if (!m_transport.addMarketDataSubscription(m_settings.marketDataStreamId))
+        {
+            marketDataFailed(now, "refused");
+            return;
+        }
+        m_marketData = MarketData::PENDING;
+        m_marketDataAtNs = now + m_settings.messageTimeoutNs;
+    }
+
+    void marketDataFailed(std::int64_t now, const char *how)
+    {
+        m_counters.marketDataSubscriptionFailures++;
+        m_marketDataError = std::string("market data subscription ") + how + ": " + std::string(m_transport.lastError());
+        m_marketData = MarketData::FAILED;
+        m_marketDataAtNs = now + MARKET_DATA_RETRY_NS;
+    }
+
+    int stepMarketData(std::int64_t now)
+    {
+        switch (m_marketData)
+        {
+            case MarketData::PENDING:
+                switch (m_transport.marketDataSubscriptionStatus())
+                {
+                    case Registration::READY:
+                        m_marketData = MarketData::READY;
+                        m_marketDataSubscriptions++;
+                        return 1;
+                    case Registration::FAILED:
+                        marketDataFailed(now, "failed");
+                        return 1;
+                    default:
+                        if (now - m_marketDataAtNs >= 0)
+                        {
+                            marketDataFailed(now, "not answered by the media driver");
+                            return 1;
+                        }
+                        return 0;
+                }
+            case MarketData::FAILED:
+                if (now - m_marketDataAtNs >= 0)
+                {
+                    addMarketData(now);
+                    return 1;
+                }
+                return 0;
+            default:
+                return 0;
+        }
     }
 
     int stepConnect(std::int64_t now)
@@ -422,7 +553,8 @@ private:
         switch (m_step)
         {
             case Step::CREATE_EGRESS:
-                if (!m_transport.addEgressSubscription(m_settings.responseChannel, m_settings.egressStreamId))
+                if (!m_transport.addEgressSubscription(m_settings.responseChannel, m_settings.egressStreamId,
+                        0 != m_settings.marketDataStreamId))
                 {
                     failAttempt(now, "egress subscription refused: " + std::string(m_transport.lastError()));
                     return 1;
@@ -435,7 +567,7 @@ private:
                 switch (m_transport.egressSubscriptionStatus())
                 {
                     case Registration::READY:
-                        m_step = Step::RESOLVE_EGRESS;
+                        m_step = afterEgress();
                         return 1;
                     case Registration::FAILED:
                         m_transport.closeEgressSubscription();
@@ -445,6 +577,30 @@ private:
                     default:
                         return 0;
                 }
+
+            case Step::CREATE_MARKET_DATA:
+                addMarketData(now);
+                m_marketDataWaitUntilNs = now + std::min(MARKET_DATA_CONNECT_WAIT_NS, m_settings.messageTimeoutNs / 4);
+                m_step = Step::AWAIT_MARKET_DATA;
+                return 1;
+
+            case Step::AWAIT_MARKET_DATA:
+                stepMarketData(now);
+                if (MarketData::READY != m_marketData && test_seams::disabled(test_seams::SESSION_WITHOUT_MARKET_DATA))
+                {
+                    if (MarketData::FAILED == m_marketData)
+                    {
+                        m_marketData = MarketData::NONE;
+                        failAttempt(now, m_marketDataError); // RED shape: no session without prices
+                    }
+                    return 1;
+                }
+                if (MarketData::PENDING == m_marketData && now - m_marketDataWaitUntilNs < 0)
+                {
+                    return 0;
+                }
+                m_step = Step::RESOLVE_EGRESS;
+                return 1;
 
             case Step::RESOLVE_EGRESS:
             {
@@ -845,6 +1001,8 @@ private:
             case Step::BACKOFF: return "BACKOFF";
             case Step::CREATE_EGRESS: return "CREATE_EGRESS";
             case Step::AWAIT_EGRESS: return "AWAIT_EGRESS";
+            case Step::CREATE_MARKET_DATA: return "CREATE_MARKET_DATA";
+            case Step::AWAIT_MARKET_DATA: return "AWAIT_MARKET_DATA";
             case Step::RESOLVE_EGRESS: return "RESOLVE_EGRESS";
             case Step::CREATE_INGRESS: return "CREATE_INGRESS";
             case Step::AWAIT_PUBLICATION: return "AWAIT_PUBLICATION";
@@ -1204,6 +1362,7 @@ private:
             m_transport.closeEgressSubscription();
             m_subscriptionActive = false;
         }
+        m_marketData = MarketData::NONE;
         m_imageBound = false;
     }
 
@@ -1223,6 +1382,11 @@ private:
     int m_chosen = -1;
     bool m_redirected = false;
     bool m_subscriptionActive = false;
+    MarketData m_marketData = MarketData::NONE;
+    std::int64_t m_marketDataAtNs = 0;
+    std::int64_t m_marketDataWaitUntilNs = 0;
+    std::uint64_t m_marketDataSubscriptions = 0;
+    std::string m_marketDataError;
     std::string m_resolvedResponseChannel;
     std::vector<std::uint8_t> m_request;
     std::array<std::uint8_t, 6> m_hello{};

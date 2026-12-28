@@ -40,7 +40,6 @@
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/SettleRejected.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "io_aeron_cluster_codecs/SessionMessageHeader.h"
 
 namespace ct_bridge_app_test {
@@ -85,7 +84,11 @@ inline Bytes reportFrame(const FeedPositionReport &r)
         .meEpoch(r.meEpoch)
         .lastAppliedJournalSeq(r.lastAppliedJournalSeq)
         .feedHalted(static_cast<money::BoolFlag::Value>(r.feedHaltedRaw))
-        .haltReason(static_cast<money::FeedHaltReason::Value>(r.haltReasonRaw));
+        .haltReason(static_cast<money::FeedHaltReason::Value>(r.haltReasonRaw))
+        .differingDuplicates(r.differingDuplicates)
+        .lastDifferingDuplicateSeq(r.lastDifferingSeq)
+        .lastDifferingDuplicateIdentity(r.lastDifferingIdentity)
+        .lastComparableJournalSeq(r.lastComparableSeq);
     b.resize(8 + e.encodedLength());
     return b;
 }
@@ -128,15 +131,6 @@ inline Bytes orderRejectFrame(std::uint16_t refTemplateId, std::uint8_t reasonRa
         .refTemplateId(refTemplateId)
         .reason(static_cast<money::CoreRejectReason::Value>(reasonRaw))
         .meReason(255).detail(0).rejectedAtUs(0);
-    b.resize(8 + e.encodedLength());
-    return b;
-}
-
-inline Bytes settlementAppliedFrame(std::int64_t tradeId)
-{
-    Bytes b = moneyFrame(64);
-    money::SettlementApplied e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).tradeId(tradeId).buyerUserId(1).sellerUserId(2);
     b.resize(8 + e.encodedLength());
     return b;
 }
@@ -216,7 +210,7 @@ static_assert(cl::ClusterTransport<RingTransport>);
 struct RigSources
 {
     SimSources sim;
-    std::function<void()> duringDoWork; // e.g. a blocked archive call that runs the agent's invoker
+    std::function<void()> duringDoWork; // runs inside the next duty step (a slow step, a fault)
     int stops = 0;
 
     void start(TimePoint now, std::size_t first = 0) { sim.start(now, first); }
@@ -240,11 +234,15 @@ struct RigSources
         {
             duringStop();
         }
-        sim.pending.reset();
-        sim.policies[sim.current]->detach(now);
+        sim.stop(now);
     }
-    std::size_t current() const { return sim.current; }
-    bool currentIdle() const { return sim.policies[sim.current]->idle(); }
+    std::size_t current() const { return sim.current(); }
+    bool idle() const { return sim.idle(); }
+    int othersRead() const { return sim.othersRead(); }
+    void scout(std::size_t index, TimePoint now) { sim.scout(index, now); }
+    void reattachScout(TimePoint now) { sim.reattachScout(now); }
+    void endScout(TimePoint now) { sim.endScout(now); }
+    void adoptScout(TimePoint now) { sim.adoptScout(now); }
 };
 
 // ------------------------------------------------------------------ the rig
@@ -276,7 +274,6 @@ struct AppRigT
     FakeEncoder encoder;
     StubCore core;
     runtime::LogRing log;
-    runtime::DutyHeartbeat heartbeat;
     std::unique_ptr<Agent> agent;
     std::size_t sourceCount = 1;
 
@@ -298,6 +295,8 @@ struct AppRigT
         ANSWER_FIRST_LATE, // only the first RegisterSession of a session is answered, `lateNs` later
         DUPLICATE_IDENTITY // REJECTED with that reason until `duplicateUntilNs`, then ACCEPT (the old session timed out)
     } reg = Reg::ACCEPT;
+    std::int64_t closeAtNs = -1;
+    bool closeOnDuplicate = false; // as the core does: the refused session is closed right behind its answer
     std::int64_t duplicateUntilNs = 0;
     std::int64_t lateNs = 7 * SECOND;
     std::set<std::int64_t> registeredSessions;
@@ -321,6 +320,7 @@ struct AppRigT
     };
     std::deque<Pending> egressQueue;
     bool holdEgress = false;
+    bool coreClosed = false; // closed for good: the feed is dropped without a word, a FeedHalt refused EXCHANGE_SEALED
     struct Delivered
     {
         long step = 0;
@@ -352,6 +352,7 @@ struct AppRigT
         memo = std::make_unique<ResumeMemo>(n, &archiveMetrics);
         FollowSettings fs;
         fs.backoff = 100ms;
+        fs.authoritative = true;
         sources.sim.build(n, *memo, archiveMetrics, &tap, fs);
         app::AgentSettings s;
         s.identity = 0xB1;
@@ -369,7 +370,7 @@ struct AppRigT
         {
             tweak(s);
         }
-        agent = std::make_unique<Agent>(*client, sources, tap, *memo, archiveMetrics, encoder, s, &log, &heartbeat);
+        agent = std::make_unique<Agent>(*client, sources, tap, *memo, archiveMetrics, encoder, s, &log);
         observer.target = agent.get();
     }
 
@@ -549,6 +550,10 @@ struct AppRigT
                     if (t.now < duplicateUntilNs)
                     {
                         emit(adminAckFrame(corr, 80, ADMIN_REJECTED, cluster_tools::sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY));
+                        if (closeOnDuplicate)
+                        {
+                            closeAtNs = t.now + 20 * MS;
+                        }
                         return;
                     }
                     registeredSessions.insert(session);
@@ -570,6 +575,14 @@ struct AppRigT
             emit(orderRejectFrame(f.moneyTemplate, 35)); // UNREGISTERED_SESSION: the core forgot this session
             return;
         }
+        if (coreClosed && T_QUERY_FEED_POSITION != f.moneyTemplate)
+        {
+            if (T_FEED_HALT == f.moneyTemplate)
+            {
+                emit(adminAckFrame(f.correlationId, T_FEED_HALT, ADMIN_REJECTED, 53));
+            }
+            return;
+        }
         core.tryOffer(a.payload.data(), a.payload.size());
     }
 
@@ -577,6 +590,11 @@ struct AppRigT
     {
         ++stepNo;
         t.now += advanceNs;
+        if (closeAtNs >= 0 && t.now >= closeAtNs)
+        {
+            closeAtNs = -1;
+            closeSession();
+        }
         doAnswerConnects();
         pumpEgress();
         const int work = agent->doWork();
@@ -660,7 +678,8 @@ struct AppRigT
     static bool isFeed(std::uint16_t t)
     {
         return T_ME_JOURNAL_TRADE == t || T_ME_JOURNAL_TRADE_BATCH == t || T_ME_JOURNAL_TERMINAL == t ||
-            T_ME_COMMAND_OUTCOME == t || T_ME_COMMAND_RELEASE == t || T_ME_ENGINE_CONFIG == t;
+            T_ME_COMMAND_OUTCOME == t || T_ME_COMMAND_RELEASE == t || T_ME_ENGINE_CONFIG == t ||
+            T_ME_MARKET_ADDED == t;
     }
     long firstFeedStepAfter(long step) const
     {

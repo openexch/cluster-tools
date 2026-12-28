@@ -14,13 +14,14 @@
 #include <string>
 
 #include "cluster_tools/adapters/sbe/BridgeCodec.h"
+#include "cluster_tools/adapters/sbe/CoreReasons.h"
 #include "cluster_tools/archive/ArchiveMetrics.h"
 #include "cluster_tools/archive/Follow.h"
 #include "cluster_tools/archive/ResumeMemo.h"
-#include "cluster_tools/client/Backoff.h"
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
 #include "cluster_tools/domain/EngineWire.h"
+#include "cluster_tools/domain/bridge/ApplyScout.h"
 #include "cluster_tools/domain/bridge/BridgeDomain.h"
 #include "cluster_tools/domain/bridge/BridgeMetrics.h"
 #include "cluster_tools/domain/bridge/BridgeSettings.h"
@@ -44,8 +45,8 @@
 // `last` or the cursor; the egress it dispatches goes to the registrar or the domain, the frames it sees after an OK
 // offer feed two observability histograms only. onSessionUp only at a C3 entry (registrar.isRegistered() for the
 // client's current session and term); the NewLeader fence inside the client's callback, before any later step of the
-// same iteration can offer. onStateChange only RECORDS (it can fire from doWork() inside the archive invoker, where no
-// domain call is allowed); the link machine runs in step 2 only.
+// same iteration can offer. onStateChange only RECORDS (it fires from inside the client's own step); the link
+// machine runs in step 2 only.
 
 namespace cluster_tools { namespace app { namespace bridge {
 
@@ -144,70 +145,25 @@ struct AgentSettings
     const char *version = "dev";
     const char *build = "unknown"; // source_sha, /health.build
     std::uint8_t driverMode = 0;
-    std::int64_t reconnectBackoffInitialNs = 1'000'000'000LL;
-    std::int64_t reconnectBackoffMaxNs = 30'000'000'000LL;
+    // The wait after a lost session or an exhausted connect cycle. Constant: the client already backs off between the
+    // attempts of a cycle, and a second growing wait on top kept a returned core without its fills for up to 30 s more.
+    std::int64_t reconnectWaitNs = 1'000'000'000LL;
     std::int64_t registrarResendNs = 5'000'000'000LL;
     // Duplicate identity: a REJECTED DUPLICATE_IDENTITY (the old session of this identity is still
     // registered at the core until its session timeout, e.g. after a kill -9; the core's 10 s clock restarts after an
-    // election) is retried with a bounded backoff for 60 s (2 x the 10 s timeout plus a slow election), then exits 78 as
-    // a genuine duplicate BRIDGE_INSTANCE_ID
+    // election) is retried every second for 60 s (2 x the 10 s timeout plus a slow election), then exits 78 as a genuine
+    // duplicate BRIDGE_INSTANCE_ID. The wait does not grow: it is the time the feed stands still after the identity is free
     std::int64_t duplicateIdentityBudgetNs = 60'000'000'000LL;
-    std::int64_t duplicateIdentityRetryInitialNs = 500'000'000LL;
-    std::int64_t duplicateIdentityRetryMaxNs = 4'000'000'000LL;
+    std::int64_t duplicateIdentityRetryNs = 1'000'000'000LL;
     // Tests only: the domain's timers (not operator knobs) and its correlation base.
     std::function<void(domain::bridge::BridgeSettings &)> tweakDomain;
-    // The epoch-us clock of O3 (default: the system clock) and the 1 ms park of the invoker (default: sleep 1 ms).
+    // The epoch-us clock of O3 (default: the system clock).
     std::function<std::int64_t()> epochUs;
-    std::function<void()> park;
     // The newest money schema version this build reads and encodes; a test names another.
     domain::MoneyWire newestMoneyWire{ sbe_adapter::bridge_codec::MONEY_VERSION };
 };
 
 namespace detail {
-
-template<typename S>
-std::size_t currentOf(S &s)
-{
-    if constexpr (requires { s.current(); })
-    {
-        return s.current();
-    }
-    else
-    {
-        return s.current;
-    }
-}
-
-template<typename S>
-void stopSources(S &s, archive::TimePoint now)
-{
-    if constexpr (requires { s.stop(now); })
-    {
-        s.stop(now);
-    }
-    else
-    {
-        s.pending.reset();
-        s.policies[s.current]->detach(now);
-    }
-}
-
-template<typename S>
-bool currentIdle(S &s)
-{
-    if constexpr (requires { s.currentIdle(); })
-    {
-        return s.currentIdle();
-    }
-    else if constexpr (requires { s.follower(std::size_t{ 0 }); })
-    {
-        return s.follower(s.current()).policy().idle();
-    }
-    else
-    {
-        return s.policies[s.current]->idle();
-    }
-}
 
 inline std::int64_t systemEpochUs()
 {
@@ -224,30 +180,28 @@ public:
     static constexpr std::size_t VERDICT_DRAIN = 32;
     static constexpr std::uint32_t CHANNELS = client::core_channel::ACKS | client::core_channel::SETTLEMENTS;
     static constexpr std::int64_t STOP_DRAIN_NS = 1'000'000'000LL; // 3.4: the stop drain is bounded by time
+    static constexpr std::int64_t REFUSED_REPLAY_QUIET_NS = 10'000'000'000LL;
     static constexpr std::int64_t STOP_EXIT_MARGIN_NS = 500'000'000LL; // the close and the exit after the drain
 
     using Registrar = client::CoreSessionRegistrar<CoreClient>;
     using TimePoint = archive::TimePoint;
 
     // `memo`: the one ResumeMemo the sources follow with (production: sources.memo()). `tap`: the observer the
-    // sources were built with; the agent binds it to its domain. `heartbeat`: the duty heartbeat (the invoker beats it
-    // during a blocked archive call).
+    // sources were built with; the agent binds it to its domain.
     BridgeAgent(CoreClient &client, Sources &sources, ObserverTap &tap, archive::ResumeMemo &memo,
         archive::ArchiveMetrics &archiveMetrics, domain::bridge::FrameEncoder &encoder, AgentSettings settings,
-        runtime::LogRing *log = nullptr, runtime::DutyHeartbeat *heartbeat = nullptr) :
+        runtime::LogRing *log = nullptr) :
         m_client(client),
         m_sources(sources),
         m_tap(tap),
         m_archive(archiveMetrics),
         m_settings(std::move(settings)),
         m_log(log),
-        m_heartbeat(heartbeat),
         m_coreWire(domain::MONEY_WIRE_LOWEST, m_settings.newestMoneyWire),
         m_port(client, m_coreWire, m_counters, this),
         m_domainSettings(domainSettings(m_settings)),
         m_domain(m_domainSettings, memo, archiveMetrics, encoder, m_port, m_metrics),
         m_registrar(client, registrarSettings(m_settings)),
-        m_backoff(m_settings.reconnectBackoffInitialNs, m_settings.reconnectBackoffMaxNs),
         m_negctlSink(m_domain)
     {
         if (!m_settings.epochUs)
@@ -264,12 +218,12 @@ public:
     BridgeAgent(const BridgeAgent &) = delete;
     BridgeAgent &operator=(const BridgeAgent &) = delete;
 
-    // ---- 3.3 step 7: the sources start at source 0; the link machine connects on the first iteration
+    // ---- 3.3 step 7: the sources start at the domain's start source; the link machine connects on the first iteration
     void start()
     {
         updateNow();
         m_consumedChangedAt = m_now;
-        m_sources.start(m_now, 0);
+        m_sources.start(m_now, m_domain.current());
     }
 
     // ---- control (duty thread)
@@ -294,7 +248,6 @@ public:
         }
         updateNow();
         const std::int64_t t0 = m_nowNs;
-        m_lastInvokeNs = m_nowNs;
         if (m_stopRequested || m_stop.set())
         {
             finish();
@@ -306,7 +259,6 @@ public:
         if (m_fencePending) // FENCE_DEFERRED RED shape only
         {
             m_fencePending = false;
-            domainCall();
             m_domain.onFence(domain::bridge::FenceTrigger::NEW_LEADER, m_now);
         }
         // 2. client and registrar, then the link machine (the ONLY place it runs)
@@ -326,9 +278,14 @@ public:
             m_sources.doWork(m_negctlSink, limit, m_now) :
             m_sources.doWork(m_domain, limit, m_now);
         work += n;
+        if constexpr (requires { m_sources.othersRead(); })
+        {
+            work += m_sources.othersRead(); // not idle, but not the followed source's either (the empty-poll flush)
+        }
         // 4.
         m_domain.onPollDone(n, m_now);
         // 5.
+        work += domain::bridge::applyScout(m_domain.takeScoutCommand(), m_sources, m_now) ? 1 : 0;
         const domain::bridge::SourceCommand cmd = m_domain.takeSourceCommand();
         if (domain::bridge::SourceCommandKind::SWITCH == cmd.kind)
         {
@@ -438,30 +395,6 @@ public:
         }
     }
 
-    // The invoker given to the SourceSet: runs inside a blocked archive call, after every yield of the
-    // archive client. client.doWork() (keepalives, deadlines), the heartbeat, the gap gauge, park 1 ms; never
-    // poll(), never an offer, never an archive call, never the domain.
-    void invoke()
-    {
-        m_inInvoker = true;
-        m_client.doWork();
-        m_inInvoker = false;
-        if (!app_seams::disabled(app_seams::Rule::INVOKER_NO_BEAT) && nullptr != m_heartbeat)
-        {
-            m_heartbeat->beat();
-        }
-        updateNow();
-        const std::int64_t gapNs = m_nowNs - m_lastInvokeNs;
-        archive::ArchiveMetrics::raiseMax(m_archive.invokerMaxGapMs,
-            static_cast<std::uint64_t>(gapNs > 0 ? gapNs / 1'000'000 : 0));
-        m_lastInvokeNs = m_nowNs;
-        m_invokes++;
-        if (m_settings.park)
-        {
-            m_settings.park();
-        }
-    }
-
     // ---- the snapshot for the StatusBoard (every 100 ms) and the tests
     void fillSnapshot(BridgeSnapshot &s) const
     {
@@ -502,10 +435,12 @@ public:
         s.app = m_counters;
         s.app.storageStarvedSeconds = m_anyStorage.starvedSeconds(m_nowNs); // wall seconds with either starved
         s.app.sourceFaults = m_tap.faults();
-        s.app.ackMapSkips = m_ackMap.skips();
-        s.app.ackUnknown = m_ackMap.unknown();
+        for (std::size_t i = 0; i < m_settings.sourceCount && i < archive::MAX_SOURCES; ++i)
+        {
+            s.replaySlotsFull[i] = m_tap.slotsFull(i);
+        }
+        s.allReplaySlotsFullMs = m_slotsFullNs < 0 || m_slotsReadNs >= 0 ? -1 : (m_nowNs - m_slotsFullNs) / 1'000'000;
         s.forwardLatency = m_forward;
-        s.ackLatency = m_ackLatency;
         s.logDropped = nullptr == m_log ? 0 : m_log->dropped();
     }
 
@@ -518,7 +453,7 @@ public:
         in.progressAt = m_consumedChangedAt > in.view.lastForwardAt ? m_consumedChangedAt : in.view.lastForwardAt;
         in.progressAt = m_syncCursorChangedAt > in.progressAt ? m_syncCursorChangedAt : in.progressAt; // 3.6
         in.forwardAt = TimePoint{} == in.view.lastForwardAt ? m_startedAt : in.view.lastForwardAt;
-        in.backlogBytes = m_archive.sourceBacklogBytes.load(std::memory_order_relaxed);
+        in.backlogBytes = m_archive.sourceBacklogBytes[m_domain.current()].load(std::memory_order_relaxed);
         for (std::size_t i = 0; i < m_settings.sourceCount && i < archive::MAX_SOURCES; ++i)
         {
             in.anySourceAttached = in.anySourceAttached ||
@@ -538,17 +473,13 @@ public:
     const domain::bridge::BridgeMetrics &metrics() const noexcept { return m_metrics; }
     const Registrar &registrar() const noexcept { return m_registrar; }
     const AppCounters &counters() const noexcept { return m_counters; }
-    const AckMap &ackMap() const noexcept { return m_ackMap; }
     const LatencyHistogram &forwardLatency() const noexcept { return m_forward; }
-    const LatencyHistogram &ackLatency() const noexcept { return m_ackLatency; }
     const domain::bridge::BridgeSettings &domainSettings() const noexcept { return m_domainSettings; }
     std::int64_t snapshotReportAgeMs() const noexcept
     {
         const TimePoint at = m_domain.view().lastReportAt;
         return TimePoint{} == at ? -1 : ageMs(at);
     }
-    std::uint64_t domainCallsInsideInvoker() const noexcept { return m_domainCallsInInvoker; }
-    std::uint64_t invokes() const noexcept { return m_invokes; }
     bool stateChangeRecorded() const noexcept { return m_stateChanged; }
     TimePoint now() const noexcept { return m_now; }
 
@@ -556,10 +487,6 @@ public:
     void onClientStateChange(client::ClientState, client::ClientState) noexcept override
     {
         m_stateChanged = true; // records only: the link machine reads the client state in step 2
-        if (app_seams::disabled(app_seams::Rule::LINK_MACHINE_IN_CALLBACK))
-        {
-            linkStep(); // RED shape: the machine runs here, also inside the archive invoker
-        }
     }
 
     void onClientNewLeader(const client::NewLeaderInfo &info) noexcept override
@@ -569,7 +496,6 @@ public:
             info.leaderMemberId, static_cast<unsigned long long>(info.offersInEndedTerm));
         if (app_seams::disabled(app_seams::Rule::FENCE_WAITS_REPORT_OFF))
         {
-            domainCall();
             m_domain.onSessionUp(m_now); // RED shape: a leader change re-ups the session instead of fencing
             return;
         }
@@ -579,7 +505,6 @@ public:
         }
         else
         {
-            domainCall();
             m_domain.onFence(domain::bridge::FenceTrigger::NEW_LEADER, m_now); // At the event
         }
         resetUp();
@@ -590,7 +515,7 @@ public:
         }
     }
 
-    // ---- OfferObserver (O3, O4): after an OK offer of a 61 / 62
+    // ---- OfferObserver (O3): after an OK offer of a 61 / 62
     void onOfferOk(const std::uint8_t *frame, std::size_t length) noexcept override
     {
         if (length < 4)
@@ -659,6 +584,8 @@ private:
         s.identity = a.identity;
         s.sourceCount = a.sourceCount;
         s.probeInterval = a.probeInterval;
+        // The two bridges start on different members, so one lagging member does not hold both
+        s.startSource = a.sourceCount > 0 ? static_cast<std::size_t>(a.identity) % a.sourceCount : 0;
         if (a.tweakDomain)
         {
             a.tweakDomain(s);
@@ -683,11 +610,10 @@ private:
         return r;
     }
 
-    static void onTradeOffered(void *context, std::int64_t tradeId, std::int64_t meTimeUs)
+    static void onTradeOffered(void *context, std::int64_t, std::int64_t meTimeUs)
     {
         auto *self = static_cast<BridgeAgent *>(context);
         recordForwardLatency(self->m_forward, self->m_counters.clockAnomalies, self->m_offerEpochUs, meTimeUs);
-        self->m_ackMap.onOffered(tradeId, self->m_nowNs);
     }
 
     void updateNow()
@@ -703,14 +629,6 @@ private:
     std::int64_t ageMs(TimePoint at) const noexcept
     {
         return std::chrono::duration_cast<std::chrono::milliseconds>(m_now - at).count();
-    }
-
-    void domainCall() noexcept
-    {
-        if (m_inInvoker)
-        {
-            m_domainCallsInInvoker++;
-        }
     }
 
     void resetUp() noexcept
@@ -772,7 +690,7 @@ private:
             m_sources.doWork(m_domain, 0, m_now); // may issue one archive control call
         }
         m_client.close();
-        const std::size_t current = detail::currentOf(m_sources);
+        const std::size_t current = m_sources.current();
         if (m_tap.sourceIsDead(current))
         {
             log(runtime::LogLevel::INFO, "stop: source %zu is dead (%s): detached without stopReplay", current,
@@ -787,7 +705,7 @@ private:
         }
         else
         {
-            detail::stopSources(m_sources, m_now);
+            m_sources.stop(m_now);
             auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(STOP_DRAIN_NS);
             if (m_stopRequested)
             {
@@ -795,7 +713,7 @@ private:
                     m_stopRequestedAtNs + STOP_JOIN_BOUND_NS - STOP_EXIT_MARGIN_NS));
                 deadline = std::min(deadline, bound);
             }
-            while (!detail::currentIdle(m_sources) && std::chrono::steady_clock::now() < deadline)
+            while (!m_sources.idle() && std::chrono::steady_clock::now() < deadline)
             {
                 updateNow();
                 m_sources.doWork(m_domain, 0, m_now);
@@ -835,7 +753,7 @@ private:
         using namespace domain::bridge;
         return T_QUERY_FEED_POSITION == t || T_ME_JOURNAL_TRADE == t || T_ME_JOURNAL_TRADE_BATCH == t ||
             T_ME_JOURNAL_TERMINAL == t || T_ME_COMMAND_OUTCOME == t || T_FEED_HALT == t || T_ME_COMMAND_RELEASE == t ||
-            T_ME_ENGINE_CONFIG == t;
+            T_ME_ENGINE_CONFIG == t || T_ME_MARKET_ADDED == t;
     }
 
     void ignored(std::uint16_t templateId) noexcept
@@ -870,7 +788,6 @@ private:
                 static_cast<unsigned>(templateId)); // RED shape (C8)
             return;
         }
-        domainCall();
         m_domain.onMalformedEgress(templateId, m_now);
     }
 
@@ -945,7 +862,17 @@ private:
                 }
                 if (T_FEED_HALT == event.ack.refTemplateId)
                 {
-                    domainCall();
+                    // A core that is closed for good takes no FeedHalt and needs none: it applies nothing any more. The
+                    // domain would read the refusal as a bug of its own, send the fallback halt and end 70, on and on.
+                    if (ADMIN_REJECTED == event.ack.resultRaw && sbe_adapter::CORE_REJECT_EXCHANGE_SEALED == event.ack.reason &&
+                        !app_seams::disabled(app_seams::Rule::CLOSED_CORE_IS_A_BUG))
+                    {
+                        stop(EXIT_CONFIG, "F12_CORE_CLOSED", "the core is closed for good and refused our FeedHalt (reason %u "
+                            "%s): it applies nothing any more, this bridge has nothing left to do",
+                            static_cast<unsigned>(event.ack.reason),
+                            sbe_adapter::coreRejectReasonName(event.ack.reason).c_str());
+                        return;
+                    }
                     m_domain.onAdminAck(event.ack, m_now); // row 3
                     return;
                 }
@@ -959,12 +886,10 @@ private:
                 const codec::EgressKind kind = codec::BridgeCodec::decodeEgress(m.payload, m.length, event);
                 if (codec::EgressKind::REPORT == kind)
                 {
-                    domainCall();
                     m_domain.onReport(event.report, m_now); // row 4
                 }
                 else if (codec::EgressKind::SETTLE_REJECTED == kind)
                 {
-                    domainCall();
                     m_domain.onSettleRejected(event.reject, m_now); // row 5
                 }
                 else
@@ -987,21 +912,6 @@ private:
                     return;
                 }
                 onOrderReject(r); // row 6
-                return;
-            }
-            case codec::T_SETTLEMENT_APPLIED:
-            {
-                std::int64_t tradeId = 0;
-                if (!codec::BridgeCodec::decodeSettlementApplied(m.payload, m.length, tradeId))
-                {
-                    m_counters.coreMalformed++;
-                    return;
-                }
-                std::int64_t latencyMs = 0;
-                if (m_ackMap.onApplied(tradeId, m_nowNs, latencyMs)) // row 7 (O4, observability only)
-                {
-                    m_ackLatency.record(latencyMs);
-                }
                 return;
             }
             default:
@@ -1040,7 +950,6 @@ private:
             log(runtime::LogLevel::WARN, "core says this session is unregistered (OrderReject naming %u): re-registering "
                 "and fencing (SESSION_REESTABLISHED)", static_cast<unsigned>(r.refTemplateId));
             m_registrar.requestReRegistration();
-            domainCall();
             m_domain.onFence(FenceTrigger::SESSION_REESTABLISHED, m_now);
             resetUp();
             m_link = CoreLink::C2_CONNECTED;
@@ -1061,8 +970,8 @@ private:
         m_counters.orderReject[r.reasonRaw]++;
         if (runtime::shouldLog(m_counters.orderReject[r.reasonRaw]))
         {
-            log(runtime::LogLevel::WARN, "core OrderReject naming %u reason %u (counted)", static_cast<unsigned>(r.refTemplateId),
-                static_cast<unsigned>(r.reasonRaw));
+            log(runtime::LogLevel::WARN, "core OrderReject naming %u reason %u %s (counted)", static_cast<unsigned>(r.refTemplateId),
+                static_cast<unsigned>(r.reasonRaw), sbe_adapter::coreRejectReasonName(r.reasonRaw).c_str());
         }
     }
 
@@ -1131,10 +1040,12 @@ private:
     }
 
     // REJECTED DUPLICATE_IDENTITY: another live registered session holds this identity. After a kill -9 the
-    // dead session stays registered at the core until its session timeout, so a prompt restart meets it: retry with a
-    // bounded backoff for 60 s, then exit 78 (a second process with the same BRIDGE_INSTANCE_ID).
-    // The bound counts CONNECTED time only (dupClock): while the bridge has no core session nothing can be
-    // learnt about the other holder, and a core restart or election restarts the core's session-timeout clock anyway. A
+    // dead session stays registered at the core until its session timeout, so a prompt restart meets it: retry every
+    // second for 60 s, then exit 78 (a second process with the same BRIDGE_INSTANCE_ID).
+    // The core closes the session right after such a refusal, so the bound counts the time in which the core was reachable
+    // (dupClock): the connected time, and the pause from a session closed after its refusal to the next one when no
+    // connect failed in between. While the core does not answer nothing can be learnt about the other holder, and a core
+    // restart or election restarts the core's session-timeout clock anyway. A
     // new session or term inside an episode retries at once (the registrar keeps its REJECTED across the session change),
     // so every 78 follows a REJECTED ack in the current session and term.
     void duplicateIdentity()
@@ -1142,7 +1053,8 @@ private:
         const bool wallClock = app_seams::disabled(app_seams::Rule::DUPLICATE_BUDGET_WALL_CLOCK);
         if (!m_client.isConnected())
         {
-            return; // sessionLost's check: judged on the next CONNECTED step, in that session
+            refusedSessionClosed();
+            return; // judged on the next CONNECTED step, in that session
         }
         const std::int64_t budgetNs = m_settings.duplicateIdentityBudgetNs;
         const std::int64_t epoch = static_cast<std::int64_t>(m_client.sessionEpoch());
@@ -1154,7 +1066,7 @@ private:
             m_dupLastNs = m_nowNs;
             m_dupEpoch = epoch;
             m_dupTerm = term;
-            m_dupBackoffNs = m_settings.duplicateIdentityRetryInitialNs;
+            m_dupWaits = 0;
         }
         else if ((epoch != m_dupEpoch || term != m_dupTerm) && !wallClock)
         {
@@ -1162,7 +1074,7 @@ private:
             m_dupEpoch = epoch;
             m_dupTerm = term;
             m_dupNextNs = -1;
-            m_dupBackoffNs = m_settings.duplicateIdentityRetryInitialNs;
+            m_dupWaits = 0;
             if (m_registrar.retryAfterRejection())
             {
                 m_counters.duplicateIdentityRetries++;
@@ -1177,31 +1089,30 @@ private:
         const std::int64_t heldNs = m_dupHeldNs;
         if (heldNs >= budgetNs)
         {
-            stop(EXIT_CONFIG, "F8_DUPLICATE_IDENTITY",
-                "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) for %.1f s connected (>= the %.0f s bound: 2 x the "
-                "core session timeout plus an election): another live process holds identity %lld (a duplicate "
-                "BRIDGE_INSTANCE_ID)",
-                static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
-                static_cast<double>(heldNs) / 1e9, static_cast<double>(budgetNs) / 1e9,
-                static_cast<long long>(m_settings.identity));
+            stopDuplicate();
             return;
         }
         if (m_dupNextNs < 0)
         {
-            m_dupNextNs = m_nowNs + m_dupBackoffNs;
+            const std::int64_t waitNs = app_seams::disabled(app_seams::Rule::DUPLICATE_RETRY_GROWS)
+                ? 500'000'000LL << std::min<std::int64_t>(m_dupWaits, 3) : m_settings.duplicateIdentityRetryNs;
+            m_dupNextNs = m_nowNs + waitNs;
+            if (0 != m_dupWaits++ % 10)
+            {
+                return; // one line in ten seconds
+            }
             log(runtime::LogLevel::WARN, "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u): identity %lld is held by "
                 "another live session (the previous process before its core session timeout?); retry %llu in %lld ms, "
                 "%.1f s of the %.1f s connected budget left", static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
                 static_cast<long long>(m_settings.identity),
                 static_cast<unsigned long long>(m_counters.duplicateIdentityRetries + 1),
-                static_cast<long long>(m_dupBackoffNs / 1'000'000), static_cast<double>(budgetNs - heldNs) / 1e9,
+                static_cast<long long>(waitNs / 1'000'000), static_cast<double>(budgetNs - heldNs) / 1e9,
                 static_cast<double>(budgetNs) / 1e9);
             return;
         }
         if (m_nowNs - m_dupNextNs >= 0)
         {
             m_dupNextNs = -1;
-            m_dupBackoffNs = std::min(2 * m_dupBackoffNs, m_settings.duplicateIdentityRetryMaxNs);
             if (m_registrar.retryAfterRejection())
             {
                 m_counters.duplicateIdentityRetries++;
@@ -1209,8 +1120,55 @@ private:
         }
     }
 
-    // The DUPLICATE_IDENTITY episode's clock: adds the time between two CONNECTED link steps, nothing while the
-    // client is connecting, closed or awaiting a new leader. Runs at the top of every link step of an open episode.
+    void stopDuplicate()
+    {
+        stop(EXIT_CONFIG, "F8_DUPLICATE_IDENTITY",
+            "RegisterSession REJECTED DUPLICATE_IDENTITY (reason %u) for %.1f s of a reachable core (>= the %.0f s bound: "
+            "2 x the core session timeout plus an election): another live process holds identity %lld (a duplicate "
+            "BRIDGE_INSTANCE_ID)",
+            static_cast<unsigned>(sbe_adapter::bridge_codec::CORE_REJECT_DUPLICATE_IDENTITY),
+            static_cast<double>(m_dupHeldNs) / 1e9, static_cast<double>(m_settings.duplicateIdentityBudgetNs) / 1e9,
+            static_cast<long long>(m_settings.identity));
+    }
+
+    std::uint64_t connectFailures() const
+    {
+        return m_client.counters().connectAttemptsFailed + m_counters.connectCyclesFailed;
+    }
+
+    // The core closed a session it had answered with DUPLICATE_IDENTITY: the pause to the next session counts too.
+    void refusedSessionClosed()
+    {
+        const std::int64_t epoch = static_cast<std::int64_t>(m_client.sessionEpoch());
+        if (client::CloseReason::SESSION_CLOSED_BY_CLUSTER != m_client.closeReason() ||
+            app_seams::disabled(app_seams::Rule::DUPLICATE_BUDGET_CONNECTED_ONLY))
+        {
+            return;
+        }
+        if (!m_dupActive)
+        {
+            m_dupActive = true;
+            m_dupHeldNs = 0;
+            m_dupLastNs = -1;
+            m_dupEpoch = epoch;
+            m_dupTerm = m_client.leadershipTermId();
+            m_dupWaits = 0;
+        }
+        else if (epoch != m_dupEpoch)
+        {
+            return; // this session closed before it was asked: the refusal is an older session's
+        }
+        if (m_dupHeldNs >= m_settings.duplicateIdentityBudgetNs)
+        {
+            stopDuplicate();
+            return;
+        }
+        m_dupGapFromNs = m_nowNs;
+        m_dupGapFailures = connectFailures();
+    }
+
+    // The DUPLICATE_IDENTITY episode's clock: adds the time between two CONNECTED link steps and the pause after a session
+    // the core closed with its refusal, nothing while the core answers no connect or has no leader. Runs at the top of every link step of an open episode.
     void dupClock(bool connected)
     {
         if (!m_dupActive)
@@ -1225,13 +1183,21 @@ private:
         {
             m_dupHeldNs += m_nowNs - m_dupLastNs;
         }
+        else if (connected && m_dupGapFromNs >= 0 && connectFailures() == m_dupGapFailures)
+        {
+            m_dupHeldNs += m_nowNs - m_dupGapFromNs;
+        }
+        if (connected)
+        {
+            m_dupGapFromNs = -1;
+        }
         m_dupLastNs = connected ? m_nowNs : -1;
     }
 
     void down()
     {
         m_link = CoreLink::C0_DOWN;
-        m_nextConnectNs = m_nowNs + m_backoff.next();
+        m_nextConnectNs = m_nowNs + m_settings.reconnectWaitNs;
     }
 
     void sessionLost()
@@ -1245,11 +1211,9 @@ private:
             m_client.lastDetail().c_str());
         if (!app_seams::disabled(app_seams::Rule::RECONNECT_WITHOUT_SESSION_DOWN))
         {
-            domainCall();
             m_domain.onSessionDown(m_now); // exactly once per session loss
             m_counters.sessionDowns++;
         }
-        m_ackMap.clear();
         resetUp();
         m_c3BeforeC4 = false;
         down();
@@ -1261,7 +1225,6 @@ private:
         const UpKey key{ true, m_client.sessionEpoch(), m_client.leadershipTermId() };
         if (!m_upReportedFor.valid || m_upReportedFor.sessionEpoch != key.sessionEpoch || m_upReportedFor.term != key.term)
         {
-            domainCall();
             m_domain.onSessionUp(m_now);
             m_counters.sessionUps++;
             m_upReportedFor = key;
@@ -1271,13 +1234,13 @@ private:
         }
         m_link = CoreLink::C3_REGISTERED;
         m_c3BeforeC4 = false;
-        m_backoff.reset();
         if (!app_seams::disabled(app_seams::Rule::DUP_EPISODE_NEVER_RESET))
         {
             m_dupActive = false; // a registration ends a DUPLICATE_IDENTITY episode (C4: the next one starts at 0)
             m_dupHeldNs = 0;
             m_dupLastNs = -1;
             m_dupNextNs = -1;
+            m_dupGapFromNs = -1;
         }
     }
 
@@ -1395,8 +1358,112 @@ private:
 
     // ------------------------------------------------------------------ step 7
 
+    void logArchiveWaits()
+    {
+        for (std::size_t i = 0; i < m_settings.sourceCount && i < archive::MAX_SOURCES; ++i)
+        {
+            ObserverTap::WaitNote &note = m_tap.waitNote(i);
+            if (!note.fresh)
+            {
+                continue;
+            }
+            note.fresh = false;
+            if (archive::ArchiveWait::NONE == note.wait)
+            {
+                log(runtime::LogLevel::INFO, "journal archive %zu gives records again", i);
+                continue;
+            }
+            // an ordinary stop of a member passes through newest_stopped
+            log(archive::ArchiveWait::NEWEST_STOPPED == note.wait ? runtime::LogLevel::INFO : runtime::LogLevel::WARN,
+                "journal archive %zu gives no records (%s, recording %lld): %s", i, archive::archiveWaitName(note.wait),
+                static_cast<long long>(note.recordingId), archiveWaitText(note.wait));
+        }
+    }
+
+    // One line when an archive begins to refuse replays for a reason, and one with the count when it has ended: a replay has
+    // opened and none was refused for that reason for 10 s, so an archive that goes back and forth does not fill the log.
+    void logRefusedReplays()
+    {
+        const bool everyOne = app_seams::disabled(app_seams::Rule::REFUSED_REPLAY_EACH_LOGGED);
+        for (std::size_t i = 0; i < m_settings.sourceCount && i < archive::MAX_SOURCES; ++i)
+        {
+            ObserverTap::Refusals &refusals = m_tap.refusals(i);
+            for (std::size_t f = 0; f < refusals.size(); ++f)
+            {
+                ObserverTap::RefusalNote &note = refusals[f];
+                if (0 == note.count)
+                {
+                    continue;
+                }
+                const char *reason = archive::openFailureLabel(static_cast<archive::OpenFailure>(f));
+                if (!note.logged)
+                {
+                    note.logged = true;
+                    if (archive::OpenFailure::MAX_REPLAYS == static_cast<archive::OpenFailure>(f))
+                    {
+                        log(runtime::LogLevel::WARN, "journal archive %zu opens no replay (%s): %.90s. All replay slots of this Match "
+                            "member are taken; it answers, so it is not the network", i, reason, note.detail);
+                    }
+                    else
+                    {
+                        log(runtime::LogLevel::WARN, "journal archive %zu opens no replay (%s): %s", i, reason, note.detail);
+                    }
+                }
+                if (note.opened && note.openedNs < 0)
+                {
+                    note.openedNs = m_nowNs;
+                }
+                if (everyOne || (note.opened && m_nowNs - note.openedNs >= REFUSED_REPLAY_QUIET_NS))
+                {
+                    log(runtime::LogLevel::INFO, "journal archive %zu opens replays again (%s): %llu were refused", i, reason,
+                        static_cast<unsigned long long>(note.count));
+                    note = {};
+                }
+            }
+        }
+        superviseReplaySlots();
+    }
+
+    // Every member refuses because its replay slots are taken: nothing of the match engine reaches the core, and no other
+    // source helps. The bridge can only say so.
+    void superviseReplaySlots()
+    {
+        bool all = m_settings.sourceCount > 0, attached = false;
+        for (std::size_t i = 0; i < m_settings.sourceCount && i < archive::MAX_SOURCES; ++i)
+        {
+            all = all && m_tap.slotsFull(i);
+            attached = attached || 0 != archive::ArchiveMetrics::get(m_archive.sourceAttached[i]);
+        }
+        if (all && !app_seams::disabled(app_seams::Rule::ALL_SLOTS_FULL_SILENT))
+        {
+            m_slotsReadNs = -1;
+            if (m_slotsFullNs < 0)
+            {
+                m_slotsFullNs = m_nowNs;
+                log(runtime::LogLevel::ERROR, "no journal archive opens a replay: all %zu Match members have every replay slot taken, "
+                    "so nothing of the match engine reaches the core. Restart the Match member that names full replay slots",
+                    m_settings.sourceCount);
+            }
+            return;
+        }
+        if (m_slotsFullNs < 0 || !attached)
+        {
+            m_slotsReadNs = -1; // another fault in between does not end it: a replay does
+            return;
+        }
+        m_slotsReadNs = m_slotsReadNs < 0 ? m_nowNs : m_slotsReadNs;
+        if (m_nowNs - m_slotsReadNs >= REFUSED_REPLAY_QUIET_NS)
+        {
+            log(runtime::LogLevel::INFO, "a journal archive opens replays again: every replay slot of all members was taken for %lld s",
+                static_cast<long long>((m_slotsReadNs - m_slotsFullNs) / 1'000'000'000));
+            m_slotsFullNs = m_slotsReadNs = -1;
+        }
+    }
+
     void drainVerdicts()
     {
+        logArchiveWaits();
+        logRefusedReplays();
         const std::size_t n = m_domain.drainVerdictEvents(m_verdictBuffer.data(), m_verdictBuffer.size());
         for (std::size_t i = 0; i < n; ++i)
         {
@@ -1425,6 +1492,12 @@ private:
                         "that its match engine or its money database still has. No entry is offered; this bridge cannot "
                         "clear it and a restart does not help: recover the core");
                 }
+                if (domain::bridge::BridgeHalt::CORE_COMPARES_NOTHING == h.halt)
+                {
+                    log(runtime::LogLevel::ERROR, "the core has applied records up to %lld and knows none of them, so nothing "
+                        "shows that a journal is the one it applied. No entry is offered; a restart does not help. The bridge "
+                        "goes on by itself when the core names a record it can compare", static_cast<long long>(h.e - 1));
+                }
             }
             if (h.active && h.acked && !(m_loggedHaltAcked && h.correlationId == m_loggedHaltCorrelation) &&
                 h.sendsFeedHalt())
@@ -1447,13 +1520,22 @@ private:
             // The same refusal is a journal left from another release OR a bridge of another build; never
             // tell the operator to wipe a valid journal over a version skew
             log(runtime::LogLevel::WARN,
-                "foreign journal at the chain head of every source (journal schema %d, this bridge reads schema %u): no "
-                "successor walk; check the bridge build against the ME journal schema first, wipe only a journal left "
+                "foreign journal at the chain head of every source (journal schema %d, this bridge reads schema %u); "
+                "check the bridge build against the ME journal schema first, wipe only a journal left "
                 "from another release",
                 h.foreignSchema, static_cast<unsigned>(archive::JOURNAL_SCHEMA_ID));
             m_loggedForeignHead = true;
             m_loggedForeignCorrelation = h.correlationId;
         }
+        if (h.active && h.entryDiffers && !m_loggedEntryDiffers)
+        {
+            log(runtime::LogLevel::ERROR,
+                "the journal holds another record %lld than the one the core applied: the core and the match engine have two "
+                "histories. Nothing is sent. Find out which engine lost a part of its log and repair it. The bridge compares "
+                "again when the core's halt is cleared and goes on from a member that holds the core's records",
+                static_cast<long long>(h.e - 1));
+        }
+        m_loggedEntryDiffers = h.active && h.entryDiffers;
     }
 
     void trackProgress()
@@ -1479,7 +1561,6 @@ private:
     archive::ArchiveMetrics &m_archive;
     AgentSettings m_settings;
     runtime::LogRing *m_log;
-    runtime::DutyHeartbeat *m_heartbeat;
     AppCounters m_counters;
     runtime::StorageStarvation m_coreStorage;   // the core ingress publication's starvation episode
     runtime::StorageStarvation m_replayStorage;
@@ -1493,11 +1574,8 @@ private:
     domain::bridge::BridgeSettings m_domainSettings;
     domain::bridge::BridgeDomain m_domain;
     Registrar m_registrar;
-    client::ExponentialBackoff m_backoff;
     NegctlSink m_negctlSink;
-    AckMap m_ackMap;
     LatencyHistogram m_forward;
-    LatencyHistogram m_ackLatency;
     std::array<domain::bridge::VerdictEvent, VERDICT_DRAIN> m_verdictBuffer{};
 
     CoreLink m_link = CoreLink::C0_DOWN;
@@ -1506,22 +1584,24 @@ private:
     bool m_c3BeforeC4 = false;
     bool m_fencePending = false;
     bool m_stateChanged = false;
-    bool m_inInvoker = false;
-    std::uint64_t m_domainCallsInInvoker = 0;
-    std::uint64_t m_invokes = 0;
     std::int64_t m_pendingSinceNs = -1;
     bool m_loggedHaltActive = false;      // The halt lines of drainVerdicts
     std::int64_t m_loggedHaltCorrelation = 0;
     bool m_loggedHaltAcked = false;
     bool m_loggedForeignHead = false;     // The foreign-head WARN of drainVerdicts (once per halt record)
     std::int64_t m_loggedForeignCorrelation = 0;
+    bool m_loggedEntryDiffers = false;
     bool m_dupActive = false;         // A REJECTED DUPLICATE_IDENTITY episode is open (until enterC3)
-    std::int64_t m_dupHeldNs = 0;     // its CONNECTED time so far (the 60 s bound counts only this)
+    std::int64_t m_dupHeldNs = 0;     // its CONNECTED time so far, with the pauses after a refused session
     std::int64_t m_dupLastNs = -1;    // the last CONNECTED link step dupClock saw, -1 while not connected
+    std::int64_t m_dupGapFromNs = -1; // when the core closed the last refused session, -1: no such pause is running
+    std::uint64_t m_dupGapFailures = 0; // connectFailures() at that time
     std::int64_t m_dupEpoch = -1;     // the session epoch and term of the episode's last REJECTED judgement
     std::int64_t m_dupTerm = -1;
     std::int64_t m_dupNextNs = -1;    // the next RegisterSession retry
-    std::int64_t m_dupBackoffNs = 0;
+    std::int64_t m_slotsFullNs = -1;  // since then every member has refused for its replay slots
+    std::int64_t m_slotsReadNs = -1;  // and since then one is read again
+    std::int64_t m_dupWaits = 0;      // waits for the next retry in this session
     bool m_stopRequested = false;
     std::uint64_t m_coreFramesReceived = 0; // every core egress frame, in arrival order (the F11 halt names its ordinal)
     std::int64_t m_stopRequestedAtNs = -1;
@@ -1530,7 +1610,6 @@ private:
     std::int64_t m_nowNs = 0;
     TimePoint m_now{};
     TimePoint m_startedAt{};
-    std::int64_t m_lastInvokeNs = 0;
     std::int64_t m_offerEpochUs = 0;
     std::int64_t m_lastConsumed = -1;
     std::int64_t m_lastSyncCursor = 0; // a sync cursor move (confirm / lane_ahead fence) is progress for /ready

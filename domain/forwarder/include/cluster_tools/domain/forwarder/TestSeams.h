@@ -92,11 +92,15 @@ enum class Rule : unsigned
     STITCH_TRADE_VALIDATE,             // RED shape: a 26 entry with tradeId <= 0 or price <= 0 accepted
     // Ladder (BookLadder.cpp)
     STITCH_CHAIN_CHECK,                // RED shape: a delta with fromVersion != version applied anyway (4.1 rule 3)
+    LADDER_UNVERSIONED_IS_LIFE,        // RED shape: the periodic snapshot of an untouched market does not count as one
+    LADDER_OLD_FRAMES,                 // RED shape: a frame from before the ladder's version is judged like a new one
     STITCH_STRICT_LEVEL_OPS,           // RED shape: NEW of a present price updates, UPDATE / DELETE of an absent one is lenient
     STITCH_DEPTH_CHECK,                // RED shape: more than 20 levels at the frame end accepted
     STITCH_40_SLOTS,                   // RED shape: the insert bound check caps a side at 20 mid frame (DEPTH on the 21st)
-    LADDER_RESET_ON_SESSION_END,       // RED shape: an ME session end keeps every ladder and trade mark (4.1 rule 6)
+    LADDER_RESET_ON_SESSION_END,       // RED shape: an ME session end or a new term keeps every ladder (4.1 rule 6)
+    LADDER_RESET_KEEPS_MARKS,          // RED shape: a reset forgets the last trades
     // Emitter (TickEmitter.cpp)
+    TICK_SNAPSHOT_OVERDUE,             // RED shape: a book whose snapshots stopped still makes ticks
     TICK_BROKEN_HOLD,                  // RED shape: a BROKEN ladder's (discarded) state is offered (E1)
     TICK_VALIDATE,                     // RED shape: no validation before the offer (E9)
     TICK_TOP_ONLY,                     // RED shape: any version move is a change (deeper levels emit)
@@ -112,10 +116,15 @@ enum class Rule : unsigned
     TICK_PENDING_AGE_GATED,            // RED shape: the pending-age clock keeps running while BROKEN / EMPTY / gated (E11)
     TICK_EPISODE_RESET,                // RED shape: the suppressed episode flag never clears (6.0)
     // Agent integration (app/forwarder ForwarderAgent.h)
-    AGENT_ME_STALE_TERM_FILTER,        // RED shape: 22 / 25 / 26 of an ended ME term reach the ladder
+    AGENT_MARKET_DATA_LIVE_GATE,       // RED shape: ticks are offered while the market data stream is not live
+    AGENT_MARKET_DATA_LAST,            // RED shape: the market data is read to its end before the orders are offered
+    AGENT_MARKET_DATA_RENEW,           // RED shape: a silent stream ends the command session
+    AGENT_MARKET_DATA_NEVER_HALTS,     // RED shape: a market data frame that cannot be read ends the process
+    AGENT_ME_SESSION_HAS_LEADER,       // RED shape: a session that waits for a new leader counts as usable
+    AGENT_SNAPSHOT_MISSING,    // RED shape: a market without any book since the leader change reads healthy
+    AGENT_NO_MARKET_IS_UNKNOWN, // RED shape: a stream that was mute from the start reads ready
     AGENT_TICK_GATE,                   // RED shape: ticks offered without the gate (unbound, unregistered)
     AGENT_TICK_AFTER_POLL,             // RED shape: the emitter steps inside the ME poll callback, per frame
-    AGENT_KNOWN_TEMPLATES,             // RED shape: 23 / 24 / 27 counted as unknown ME templates
     AGENT_BOOK_STALE,                  // RED shape: forwarder_ticks_ready never drops (no BOOK_STALE conditions)
     AGENT_TICK_BEFORE_REQUEST,         // RED shape: step 5a runs before step 5 (ticks ahead of the 65)
     AGENT_TICK_REJECT_HANDLED,         // RED shape: a core reject naming 60 is an unknown core template

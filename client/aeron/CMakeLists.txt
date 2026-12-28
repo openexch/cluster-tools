@@ -17,7 +17,7 @@ set_target_properties(ct_client_aeron PROPERTIES EXPORT_NAME client_aeron)
 target_include_directories(ct_client_aeron PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(ct_client_aeron PUBLIC ct_client aeron_client_wrapper aeron_static Threads::Threads)
-target_link_libraries(ct_client_aeron PRIVATE ct_runtime) # JournalLine: the shape of its stderr lines
+target_link_libraries(ct_client_aeron PUBLIC ct_runtime) # FatalErrors.h holds its RepeatedErrorLog
 target_compile_options(ct_client_aeron PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)
@@ -28,6 +28,17 @@ if(BUILD_TESTING)
     target_include_directories(ct_client_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party" "${ct_client_test_dir}")
     target_compile_options(ct_client_tests PRIVATE -Wall -Wextra)
     add_test(NAME client.state_machine COMMAND ct_client_tests)
+
+    add_executable(ct_market_data_stream_tests "${ct_client_test_dir}/MarketDataStreamTest.cpp")
+    target_link_libraries(ct_market_data_stream_tests PRIVATE ct_client)
+    target_include_directories(ct_market_data_stream_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party" "${ct_client_test_dir}")
+    target_compile_definitions(ct_market_data_stream_tests PRIVATE CT_TEST_SEAMS=1)
+    target_compile_options(ct_market_data_stream_tests PRIVATE -Wall -Wextra)
+    add_test(NAME client.market_data_stream COMMAND ct_market_data_stream_tests)
+    add_test(NAME client.market_data_stream_negative_controls
+        COMMAND bash "${PROJECT_SOURCE_DIR}/archive/tests/run-negative-controls.sh"
+            "$<TARGET_FILE:ct_market_data_stream_tests>" "${ct_client_test_dir}/negative-controls-market-data.txt")
+    set_tests_properties(client.market_data_stream_negative_controls PROPERTIES TIMEOUT 300)
 
     add_executable(ct_registrar_tests "${ct_client_test_dir}/CoreSessionRegistrarTest.cpp")
     target_link_libraries(ct_registrar_tests PRIVATE ct_client)

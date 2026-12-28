@@ -21,11 +21,8 @@
 #include "com_match_infrastructure_generated/ClusterHeartbeat.h"
 #include "com_match_infrastructure_generated/JournalHead.h"
 #include "com_match_infrastructure_generated/RequestJournalHead.h"
-#include "com_match_infrastructure_generated/TradeExecutionBatch.h"
+#include "com_match_infrastructure_generated/LastTrade.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
-#include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
-#include "com_match_infrastructure_generated/OrderStatusBatch.h"
-#include "com_match_infrastructure_generated/TradesBatch.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
@@ -70,6 +67,13 @@ inline client::ClientSettings clientSettings(const std::string &endpoints, const
     s.credentials[0] = 1;
     s.maxConnectAttempts = 3;
     s.newLeaderTimeoutNs = client::RELAY_NEW_LEADER_TIMEOUT_NS; // as production (ForwarderConfig.cpp)
+    return s;
+}
+
+inline client::ClientSettings meSettings()
+{
+    client::ClientSettings s = clientSettings(ME_ENDPOINTS, "aeron:udp?endpoint=127.0.0.1:0");
+    s.marketDataStreamId = client::MARKET_DATA_STREAM_ID;
     return s;
 }
 
@@ -186,7 +190,7 @@ inline Bytes orderReject(std::int64_t correlationId, std::uint16_t refTemplateId
     return b;
 }
 
-// ---- ME frames (order-schema v14)
+// ---- ME frames (order-schema v15)
 inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = me::MessageHeader::sbeSchemaVersion())
 {
     Bytes b(64);
@@ -197,46 +201,15 @@ inline Bytes heartbeat(std::int64_t meEpoch, std::uint16_t version = me::Message
     return b;
 }
 
-// An ME frame the forwarder does not act on, at the schema's exact shape for the known-ignored 23 / 24 / 27 (root block
-// plus one empty group of the schema's entry block); any other template gets a 16-byte root and nothing else.
+// An ME frame of a template the forwarder does not read: a 16-byte root and nothing else.
 inline Bytes meOther(std::uint16_t templateId)
 {
-    std::uint16_t block = 16;
-    std::uint16_t entry = 0;
-    bool group = false;
-    switch (templateId)
-    {
-        case me::TradesBatch::sbeTemplateId():
-            block = me::TradesBatch::sbeBlockLength();
-            entry = me::TradesBatch::Trades::sbeBlockLength();
-            group = true;
-            break;
-        case me::OrderStatusBatch::sbeTemplateId():
-            block = me::OrderStatusBatch::sbeBlockLength();
-            entry = me::OrderStatusBatch::Orders::sbeBlockLength();
-            group = true;
-            break;
-        case me::OpenOrdersSnapshot::sbeTemplateId():
-            block = me::OpenOrdersSnapshot::sbeBlockLength();
-            entry = me::OpenOrdersSnapshot::Orders::sbeBlockLength();
-            group = true;
-            break;
-        default:
-            break;
-    }
-    Bytes b = header(block, templateId, 1, me::MessageHeader::sbeSchemaVersion());
-    b.resize(8 + block, 0);
-    if (group)
-    {
-        b.push_back(static_cast<std::uint8_t>(entry & 0xFF));
-        b.push_back(static_cast<std::uint8_t>(entry >> 8));
-        b.push_back(0); // numInGroup 0
-        b.push_back(0);
-    }
+    Bytes b = header(16, templateId, 1, me::MessageHeader::sbeSchemaVersion());
+    b.resize(8 + 16, 0);
     return b;
 }
 
-// ---- ME book egress (order-schema v14, the match pin's own generated encoders)
+// ---- ME market data (order-schema v15, the match pin's own generated encoders). Term and epoch 0: Rig::me_ stamps them.
 struct Level
 {
     std::int64_t price = 0;
@@ -247,10 +220,10 @@ struct Level
 inline Bytes bookSnapshot(std::int32_t market, std::int64_t version, const std::vector<Level> &bids,
     const std::vector<Level> &asks)
 {
-    Bytes b(8 + 44 + 4 + 20 * 40 + 4 + 20 * 40 + 64);
+    Bytes b(8 + 60 + 4 + 20 * 40 + 4 + 20 * 40 + 64);
     me::BookSnapshot e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-        .marketId(market).sentAtUs(1).bidVersion(version).askVersion(version).bookVersion(version).clusterTimeUs(1);
+        .leadershipTermId(0).meEpoch(0).marketId(market).sentAtUs(1).bookVersion(version).clusterTimeUs(1);
     auto &bg = e.bidsCount(static_cast<std::uint16_t>(bids.size()));
     for (const Level &l : bids)
     {
@@ -276,10 +249,10 @@ struct Change
 
 inline Bytes bookDelta(std::int32_t market, std::int64_t from, std::int64_t version, const std::vector<Change> &changes)
 {
-    Bytes b(8 + 52 + 4 + 22 * 80 + 64);
+    Bytes b(8 + 68 + 4 + 22 * 80 + 64);
     me::BookDelta e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-        .marketId(market).sentAtUs(1).bidVersion(version).askVersion(version).bookVersion(version).fromVersion(from)
+        .leadershipTermId(0).meEpoch(0).marketId(market).sentAtUs(1).bookVersion(version).fromVersion(from)
         .clusterTimeUs(1);
     auto &g = e.changesCount(static_cast<std::uint16_t>(changes.size()));
     for (const Change &c : changes)
@@ -298,13 +271,12 @@ inline Bytes moveBestBid(std::int32_t market, std::int64_t from, std::int64_t ve
         { Change{ newBid, 10, 1, true, me::BookUpdateType::NEW_LEVEL }, Change{ oldBid, 0, 0, true, me::BookUpdateType::DELETE_LEVEL } });
 }
 
-inline Bytes tradeBatch(std::int32_t market, std::int64_t tradeId, std::int64_t price)
+inline Bytes lastTrade(std::int32_t market, std::int64_t tradeId, std::int64_t price)
 {
-    Bytes b(8 + 12 + 4 + 128 + 64);
-    me::TradeExecutionBatch e;
-    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).marketId(market).sentAtUs(1);
-    e.tradesCount(1).next().tradeId(tradeId).price(price).quantity(1);
-    b.resize(8 + e.encodedLength());
+    Bytes b(8 + 44);
+    me::LastTrade e;
+    e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+        .leadershipTermId(0).meEpoch(0).marketId(market).tradeId(tradeId).price(price).clusterTimeUs(1);
     return b;
 }
 
@@ -391,14 +363,13 @@ inline Register80 decode80(const Bytes &payload)
 // ---- the start check, both engines' sides
 using Check = domain::forwarder::CheckName;
 
+// openParts and olderParts are the raw bits: 1 match, 2 money, 4 operator, above them a part of a later schema
 inline Bytes startCheckState(const std::vector<Check> &checks, std::uint8_t openParts = 1, std::uint8_t olderParts = 0,
     money::CoreBehindCause::Value behind = money::CoreBehindCause::NONE)
 {
     Bytes b(256);
     money::StartCheckState e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).atUs(1).logPosition(2);
-    e.openParts().clear().match(0 != (openParts & 1)).money(0 != (openParts & 2));
-    e.olderParts().clear().match(0 != (olderParts & 1)).money(0 != (olderParts & 2));
     e.checksDropped(money::BoolFlag::FALSE).behindCause(behind).behindSeq(0).behindOrderId(0).behindSinceUs(0);
     auto &rows = e.checksCount(static_cast<std::uint16_t>(checks.size()));
     for (const Check &c : checks)
@@ -406,6 +377,8 @@ inline Bytes startCheckState(const std::vector<Check> &checks, std::uint8_t open
         rows.next().term(c.term).checkTimeUs(c.timeUs);
     }
     b.resize(money::MessageHeader::encodedLength() + e.encodedLength());
+    b[money::MessageHeader::encodedLength() + money::StartCheckState::openPartsEncodingOffset()] = openParts;
+    b[money::MessageHeader::encodedLength() + money::StartCheckState::olderPartsEncodingOffset()] = olderParts;
     return b;
 }
 
@@ -455,13 +428,15 @@ inline Report83 decode83(const Bytes &payload)
 
 inline Bytes feedPosition(std::int64_t correlationId, std::int64_t cursor, std::int64_t meEpoch)
 {
-    Bytes b(64);
+    Bytes b(128);
     money::FeedPositionReport e;
     e.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
         .correlationId(correlationId).consumePosition(0).lastAppliedTradeId(0).journalEnabled(money::BoolFlag::TRUE)
-        .meEpoch(meEpoch).lastAppliedJournalSeq(cursor).feedHalted(money::BoolFlag::FALSE);
+        .meEpoch(meEpoch).lastAppliedJournalSeq(cursor).feedHalted(money::BoolFlag::FALSE)
+        .differingDuplicates(0).lastDifferingDuplicateSeq(0).lastDifferingDuplicateIdentity(0)
+        .lastComparableJournalSeq(0);
     b[8 + 42] = 0; // haltReason
-    b.resize(8 + 43);
+    b.resize(8 + money::FeedPositionReport::sbeBlockLength());
     return b;
 }
 
@@ -476,13 +451,14 @@ struct Rig
     FakeTransport coreT;
     FakeTransport meT;
     Client core{ coreT, clientSettings(CORE_ENDPOINTS, "aeron:udp?endpoint=127.0.0.1:0") };
-    Client me{ meT, clientSettings(ME_ENDPOINTS, "aeron:udp?endpoint=127.0.0.1:0") };
+    Client me{ meT, meSettings() };
     LogRing log;
     Agent agent;
     std::int64_t coreSession = 501;
     std::int64_t meSession = 601;
     std::int64_t coreTerm = 3;
     std::int64_t meTerm = 7;
+    std::int64_t meEpoch = EPOCH;
     std::set<std::int64_t> answered;
     bool autoAnswerCore = true;
     bool autoAnswerMe = true;
@@ -590,8 +566,23 @@ struct Rig
         coreT.pushAppMessage(coreSession, payload, CORE_IMAGE, term);
     }
     void core_(const Bytes &payload) { core_(payload, coreTerm); }
-    void me_(const Bytes &payload) { meT.pushAppMessage(meSession, payload, ME_IMAGE, meTerm); }
-    void me_(const Bytes &payload, std::int64_t term) { meT.pushAppMessage(meSession, payload, ME_IMAGE, term); }
+    // As the ME's leader sends it: the market data on its own stream, stamped with the term and the epoch, everything
+    // else on the session.
+    void me_(const Bytes &payload) { me_(payload, meTerm); }
+    void me_(const Bytes &payload, std::int64_t term) { me_(payload, term, meEpoch); }
+    void me_(Bytes payload, std::int64_t term, std::int64_t epoch)
+    {
+        std::uint16_t templateId = 0;
+        std::memcpy(&templateId, payload.data() + 2, payload.size() < 4 ? 0 : 2);
+        if (payload.size() < 24 || (22 != templateId && 25 != templateId && 30 != templateId))
+        {
+            meT.pushAppMessage(meSession, payload, ME_IMAGE, term);
+            return;
+        }
+        std::memcpy(payload.data() + 8, &term, 8);
+        std::memcpy(payload.data() + 16, &epoch, 8);
+        meT.marketData.push_back({ std::move(payload), ME_IMAGE });
+    }
 
     std::vector<Offered> coreOffers(std::uint16_t templateId) const
     {
@@ -620,8 +611,9 @@ struct Rig
     }
 
     // Both sessions open, the ME epoch bound (M3).
-    void connectBoth(std::int64_t meEpoch = EPOCH)
+    void connectBoth(std::int64_t epoch = EPOCH)
     {
+        meEpoch = epoch;
         cycles(50);
         REQUIRE(core.isConnected());
         REQUIRE(me.isConnected());

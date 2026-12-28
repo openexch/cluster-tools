@@ -45,7 +45,7 @@ void checkPublic(const jc::TradeRecord &t)
     CHECK(t.price == 12345678901234LL);
     CHECK(t.quantity == 123456789LL);
     CHECK(t.takerIsBuyRaw == 1);
-    CHECK(t.clusterTimeUs == 1700000000123000LL); // epoch microseconds (ME journal v2)
+    CHECK(t.clusterTimeUs == 1700000000123000LL); // epoch microseconds (since ME journal v2)
 }
 
 }
@@ -65,6 +65,20 @@ TEST_CASE("JournalTradeCodecTest.theJavaTradeDecodesFieldByField")
     CHECK(p.makerOrderId == 92);
     CHECK(p.makerUserId == 12);
     CHECK(p.takerOmsOrderId == 101);
+    CHECK(p.makerOmsOrderId == 102);
+}
+
+TEST_CASE("JournalTradeCodecTest.aVersionTwoRecordReadsTheSame")
+{
+    // an archive keeps the records an older engine wrote; the fixture is the newest version, so only the header differs
+    Bytes b = javaTrade();
+    REQUIRE(b[6] == jc::JOURNAL_VERSION);
+    put16(b, 6, 2);
+    jc::TradeRecord t;
+    jc::TradeParties p;
+    REQUIRE(jc::decodeTrade(b.data(), b.size(), t, &p));
+    checkPublic(t);
+    CHECK(p.egressSeq == 128);
     CHECK(p.makerOmsOrderId == 102);
 }
 
@@ -94,7 +108,7 @@ TEST_CASE("JournalTradeCodecTest.anythingButAWholeRecordOneIsRefusedAndNothingIs
         { "template 2", 2, 2 },
         { "schema 1", 4, 1 },
         { "version 1", 6, 1 },
-        { "version 3", 6, 3 },
+        { "version 4", 6, 4 },
     };
     for (const Case &c : cases)
     {

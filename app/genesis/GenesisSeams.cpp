@@ -18,6 +18,18 @@ const char *ruleName(Rule rule) noexcept
         case Rule::LIMITS_STEP: return "LIMITS_STEP";
         case Rule::BUILD_CHECK: return "BUILD_CHECK";
         case Rule::SERVICES_CHECK: return "SERVICES_CHECK";
+        case Rule::LISTING_BUILD: return "LISTING_BUILD";
+        case Rule::LISTING_JUDGEMENT: return "LISTING_JUDGEMENT";
+        case Rule::LISTING_CONFIG: return "LISTING_CONFIG";
+        case Rule::OPEN_ONE_MARKET: return "OPEN_ONE_MARKET";
+        case Rule::LISTING_PREPARED: return "LISTING_PREPARED";
+        case Rule::LISTING_ROOM: return "LISTING_ROOM";
+        case Rule::GENESIS_ROWS: return "GENESIS_ROWS";
+        case Rule::LISTING_PROOF: return "LISTING_PROOF";
+        case Rule::LISTING_PROOF_LEADER: return "LISTING_PROOF_LEADER";
+        case Rule::PAUSE_CHECK: return "PAUSE_CHECK";
+        case Rule::LEDGER_PAGE_COUNTS: return "LEDGER_PAGE_COUNTS";
+        case Rule::LEDGER_ONE_MOMENT: return "LEDGER_ONE_MOMENT";
         case Rule::COUNT: break;
     }
     return "?";

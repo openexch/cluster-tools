@@ -92,6 +92,55 @@ public:
         }
     }
 
+    // What the journal writer names a recording when it opens it: the seq its first record will have, and the epoch.
+    // Given at the first listing, kept from then on. A test that names a recording itself keeps its name.
+    bool nameRecordings = true;
+    static RecordingName named(std::int64_t start, std::int64_t genesis)
+    {
+        return RecordingName{ RecordingName::State::NAMED, start, genesis };
+    }
+
+    void nameAll()
+    {
+        std::int64_t next = 1, epoch = 0;
+        for (auto &r : recordings)
+        {
+            std::int64_t first = 0, last = 0, own = 0;
+            for (const auto &f : r.frames)
+            {
+                if (f.bytes.size() < FRAME_OFFSET_ME_EPOCH + 8)
+                {
+                    continue;
+                }
+                const std::int64_t seq = le64(f.bytes, FRAME_OFFSET_JOURNAL_SEQ), e = le64(f.bytes, FRAME_OFFSET_ME_EPOCH);
+                if (seq < 1 || e < 1)
+                {
+                    continue;
+                }
+                first = 0 == first ? seq : first;
+                own = 0 == own ? e : own;
+                last = seq;
+            }
+            if (nameRecordings && RecordingName::State::MISSING == r.rec.name.state)
+            {
+                const std::int64_t start = 0 == first ? next : first, genesis = 0 == own ? epoch : own;
+                r.rec.name = named(0 == genesis ? 1 : start, genesis);
+            }
+            next = 0 == last ? next : last + 1;
+            epoch = 0 == own ? epoch : own;
+        }
+    }
+
+    static std::int64_t le64(const Bytes &b, std::size_t at)
+    {
+        std::uint64_t v = 0;
+        for (int i = 7; i >= 0; --i)
+        {
+            v = (v << 8) | b[at + static_cast<std::size_t>(i)];
+        }
+        return static_cast<std::int64_t>(v);
+    }
+
     void stop(SimRecording &r) { r.rec.stopPosition = r.recorded(); }
 
     SimRecording *find(std::int64_t id)
@@ -110,6 +159,8 @@ public:
     bool fatal = false;
     bool reachable = true;           // connect and every control call fail (timeout) when false
     int connectPendingSteps = 0;     // async connect polls before CONNECTED
+    int unreachableSteps = 0;        // async connect polls before an unreachable archive FAILS (a dead host: 5 s of them)
+    int answerSteps = 0;             // list, startReplay and probe answer "pending" this many times first
     bool storageRefused = false;
     bool endpointNeverResolves = false;
     bool imageNeverConnects = false;
@@ -139,6 +190,11 @@ public:
         ConnectPoll p;
         if (!reachable)
         {
+            if (m_connectSteps++ < unreachableSteps)
+            {
+                return p; // a host that answers nothing: the async connect waits for its message timeout
+            }
+            m_connectSteps = 0;
             p.state = ConnectPoll::State::FAILED;
             p.error = { ArchiveErrorKind::TIMEOUT, "connect timed out" };
             return p;
@@ -156,11 +212,24 @@ public:
     void disconnect() noexcept
     {
         ++disconnects;
+        dropAnswers();
+        m_connectSteps = 0;
         m_connected = false;
         m_replay = false;
     }
 
-    ListResult list()
+    // The archive decides when the request reaches it; the caller hears of it `answerSteps` calls later.
+    ListResult list() { return later(m_listAnswer, [&] { return listNow(); }); }
+    StartResult startReplay(const ReplayRequest &request)
+    {
+        return later(m_startAnswer, [&] { return startReplayNow(request); });
+    }
+    ProbeResult probe(std::int64_t recordingId)
+    {
+        return later(m_probeAnswer, [&] { return probeNow(recordingId); });
+    }
+
+    ListResult listNow()
     {
         ++listCalls;
         ++controlCalls;
@@ -175,6 +244,7 @@ public:
             return r;
         }
         r.ok = true;
+        nameAll();
         for (const auto &rec : recordings)
         {
             r.recordings.push_back(rec.rec);
@@ -207,7 +277,7 @@ public:
         return p;
     }
 
-    StartResult startReplay(const ReplayRequest &request)
+    StartResult startReplayNow(const ReplayRequest &request)
     {
         ++startCalls;
         ++controlCalls;
@@ -355,7 +425,7 @@ public:
         return p;
     }
 
-    ProbeResult probe(std::int64_t recordingId)
+    ProbeResult probeNow(std::int64_t recordingId)
     {
         ++probeCalls;
         ++controlCalls;
@@ -400,6 +470,7 @@ public:
     void closeSubscription() noexcept
     {
         ++closeCalls;
+        dropAnswers();
         m_subscription = false;
         if (m_replay)
         {
@@ -418,6 +489,45 @@ public:
     std::int64_t replayPosition() const { return m_pos; }
 
 private:
+    template<typename Result>
+    struct Delayed
+    {
+        std::optional<Result> result;
+        int steps = 0;
+    };
+
+    static ListResult pendingOf(const ListResult &) { ListResult r; r.pending = true; return r; }
+    static StartResult pendingOf(const StartResult &) { StartResult r; r.pending = true; return r; }
+    static ProbeResult pendingOf(const ProbeResult &) { ProbeResult r; r.state = ProbeResult::State::PENDING; return r; }
+
+    template<typename Result, typename Now>
+    Result later(Delayed<Result> &slot, Now &&now)
+    {
+        if (!slot.result)
+        {
+            slot.result = now();
+            slot.steps = answerSteps;
+        }
+        if (slot.steps-- > 0)
+        {
+            return pendingOf(*slot.result);
+        }
+        Result r = std::move(*slot.result);
+        slot.result.reset();
+        return r;
+    }
+
+    void dropAnswers() noexcept
+    {
+        m_listAnswer.result.reset();
+        m_startAnswer.result.reset();
+        m_probeAnswer.result.reset();
+    }
+
+    Delayed<ListResult> m_listAnswer;
+    Delayed<StartResult> m_startAnswer;
+    Delayed<ProbeResult> m_probeAnswer;
+
     void materialiseImage()
     {
         if (m_replay && !m_imagePresent && !imageNeverConnects)
@@ -500,6 +610,7 @@ struct RecordingObserver : FollowObserver
 {
     std::vector<SourceFault> faults;
     std::vector<AttachInfo> attaches;
+    std::vector<std::pair<ArchiveWait, RecordingKey>> waits;
     int ended = 0, empty = 0, exhausted = 0, refusedSources = 0;
 
     void onFault(const SourceFault &f) noexcept override { faults.push_back(f); }
@@ -508,6 +619,7 @@ struct RecordingObserver : FollowObserver
     void onChainEmpty(std::size_t) noexcept override { ++empty; }
     void onChainExhausted(std::size_t) noexcept override { ++exhausted; }
     void onSourceRefused(std::size_t, const Recording &) noexcept override { ++refusedSources; }
+    void onArchiveWait(std::size_t, ArchiveWait w, const RecordingKey &k) noexcept override { waits.emplace_back(w, k); }
 
     bool sawFault(FaultKind kind) const
     {

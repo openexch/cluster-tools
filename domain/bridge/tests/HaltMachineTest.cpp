@@ -451,9 +451,9 @@ bool appliedOnceInOrder(const StubCore &core, std::int64_t to)
 
 }
 
-TEST_CASE("HaltMachineTest.rescanWalksTheSuccessorThatHoldsE")
+TEST_CASE("HaltMachineTest.rescanReadsTheNewerRecordingThatHoldsE")
 {
-    // R1: the halted re-scan walks past the holed recording into an in-place successor recorded 61 s later (C2)
+    // the member writes e again in a newer recording, 61 s after the halt (C2)
     Rig rig(1);
     SimRecording &old = holedAndHalted(rig, 0, 11, 20);
     rig.up();
@@ -468,35 +468,7 @@ TEST_CASE("HaltMachineTest.rescanWalksTheSuccessorThatHoldsE")
     const bool resumedToN = rig.core.cursor == 20 && rig.domain->view().halt == BridgeHalt::NONE;
     CHECK_MESSAGE(resumedToN, "still HALTED at N");
     CHECK(rig.metrics.recovered(BridgeHalt::GAP) == 1);
-    CHECK(BridgeMetrics::get(rig.metrics.haltSuccessorAttaches) == 1);
-    CHECK(rig.metrics.relists(0) >= 1);
     CHECK(appliedOnceInOrder(rig.core, 20));
-}
-
-TEST_CASE("HaltMachineTest.fillOnlyESuccessorStepsBack")
-{
-    // R2 (trigger): the FILL successor holds only e and later seqs; e + 1 lives in the earlier recording
-    Rig rig(1);
-    SimRecording &old = holedAndHalted(rig, 0, 11, 20);
-    rig.up();
-    REQUIRE(rig.runUntil([&] { return halted(rig); }));
-    rig.archive(0).stop(old);
-    SimRecording &fill = rig.archive(0).record();
-    appendJournal(rig.archive(0), fill, 11, 11);
-    REQUIRE(rig.runUntil([&] { return rig.core.cursor >= 11; }, 120'000ms, 50ms));
-    appendJournal(rig.archive(0), fill, 21, 30); // the story goes on in the active successor
-    rig.runUntil([&] { return rig.core.cursor == 30; }, 120'000ms, 50ms);
-    bool haltAtEPlus1 = false;
-    for (const auto &f : rig.core.feedHalts)
-    {
-        haltAtEPlus1 = haltAtEPlus1 || 12 == f.expected;
-    }
-    CHECK_MESSAGE(!haltAtEPlus1, "halted again at e + 1"); // without R2 the next re-scan recovers it 60 s later
-    CHECK(rig.core.cursor == 30);
-    CHECK(rig.domain->view().halt == BridgeHalt::NONE);
-    CHECK(BridgeMetrics::get(rig.metrics.haltStepbacks) == 1);
-    CHECK(rig.domain->steppedBack(0));
-    CHECK(appliedOnceInOrder(rig.core, 30)); // offered == [C + 1 .. N], every record once
 }
 
 TEST_CASE("HaltMachineTest.schemaHaltRescansAndAttachesValidCopies")
@@ -530,55 +502,40 @@ TEST_CASE("HaltMachineTest.schemaHaltRescansAndAttachesValidCopies")
     CHECK(appliedOnceInOrder(rig.core, 12));
 }
 
-TEST_CASE("HaltMachineTest.successorAboveEKeepsTheHaltWithMinSeen")
+TEST_CASE("HaltMachineTest.theOlderRecordingIsNotAskedForWhatTheNewerOneLacks")
 {
-    // a successor that starts ABOVE e is a hole at e too; seen = the min over the recordings walked (5.2 item 4)
+    // the newer recording starts at e = 11 and goes on at 21: the older one still holds 12..20, but the member that
+    // wrote the newer one may have taken them back
     Rig rig(1);
-    SimRecording &old = rig.archive(0).record();
-    appendJournal(rig.archive(0), old, 1, 10);
-    appendJournal(rig.archive(0), old, 20, 25); // hole at 11, seen 20
+    SimRecording &old = holedAndHalted(rig, 0, 11, 20);
     rig.up();
     REQUIRE(rig.runUntil([&] { return halted(rig); }));
     rig.archive(0).stop(old);
-    SimRecording &succ = rig.archive(0).record();
-    appendJournal(rig.archive(0), succ, 15, 25); // above e: seen 15
-    rig.runUntil([&] { return rig.domain->successorsTried(0); }, 180'000ms, 50ms);
-    CHECK(rig.domain->successorsTried(0));
+    SimRecording &anew = rig.archive(0).record();
+    appendJournal(rig.archive(0), anew, 11, 11);
+    REQUIRE(rig.runUntil([&] { return rig.core.cursor >= 11; }, 120'000ms, 50ms));
+    rig.runFor(70'000ms, 50ms);
+    CHECK(rig.core.cursor == 11);
+    CHECK(rig.domain->view().halt == BridgeHalt::NONE); // a quiet member, not a loss
+    appendJournal(rig.archive(0), anew, 21, 30);
+    REQUIRE(rig.runUntil([&] { return halted(rig); }, 120'000ms, 50ms));
+    rig.runFor(130'000ms, 50ms); // two re-scans
+    CHECK(rig.core.cursor == 11);
     CHECK(rig.domain->view().halt == BridgeHalt::GAP);
-    CHECK(rig.core.cursor == 10);
-    const std::int64_t seen = rig.domain->relistSeen(0);
-    CHECK_MESSAGE(seen == 15, "seen > truth");
+    CHECK(rig.domain->halt().e == 12);
 }
 
-TEST_CASE("HaltMachineTest.twoFillsInOneRun")
+TEST_CASE("HaltMachineTest.aNewerRecordingAboveEKeepsTheHalt")
 {
-    // C4: two holes, two FILLs 61 s apart: both markers are set and reset twice in one run
     Rig rig(1);
-    SimRecording &r0 = rig.archive(0).record();
-    appendJournal(rig.archive(0), r0, 1, 10);
-    appendJournal(rig.archive(0), r0, 12, 20);
-    appendJournal(rig.archive(0), r0, 22, 30); // holes at 11 and 21
+    SimRecording &old = holedAndHalted(rig, 0, 11, 20);
     rig.up();
     REQUIRE(rig.runUntil([&] { return halted(rig); }));
-    rig.archive(0).stop(r0);
-    SimRecording &f1 = rig.archive(0).record();
-    appendJournal(rig.archive(0), f1, 11, 11);
-    rig.runUntil([&] { return rig.core.cursor >= 20 && halted(rig); }, 240'000ms, 50ms); // the second halt at 21
-    const bool firstMarkers = rig.domain->steppedBack(0) || BridgeMetrics::get(rig.metrics.haltStepbacks) == 1;
-    CHECK(firstMarkers);
-    rig.runFor(61'000ms, 50ms);
-    // the second halt's re-scans started new syncs: the markers of the first fill are gone (reset path, C4)
-    CHECK_FALSE(rig.domain->steppedBack(0));
-    rig.archive(0).stop(f1);
-    SimRecording &f2 = rig.archive(0).record();
-    appendJournal(rig.archive(0), f2, 21, 21);
-    rig.runUntil([&] { return rig.core.cursor == 30; }, 240'000ms, 50ms);
-    const std::uint64_t relists = rig.metrics.relists(0);
-    const std::uint64_t stepbacks = BridgeMetrics::get(rig.metrics.haltStepbacks);
-    const bool secondWalked = 2 == stepbacks && 2 == rig.metrics.recovered(BridgeHalt::GAP) && relists >= 2;
-    CHECK_MESSAGE(secondWalked, "second fill never walked");
-    CHECK(rig.domain->steppedBack(0));
-    CHECK(appliedOnceInOrder(rig.core, 30));
+    rig.archive(0).stop(old);
+    appendJournal(rig.archive(0), rig.archive(0).record(), 15, 25);
+    rig.runFor(180'000ms, 50ms);
+    CHECK(rig.domain->view().halt == BridgeHalt::GAP);
+    CHECK(rig.core.cursor == 10);
 }
 
 TEST_CASE("HaltMachineTest.epochHaltNeverRelists")
@@ -605,8 +562,7 @@ TEST_CASE("HaltMachineTest.epochHaltNeverRelists")
         rig.archive(0).append(succ, makeFrame(TEMPLATE_TRADE, s, 9, 64 * s));
     }
     rig.runFor(200'000ms, 50ms);
-    const std::uint64_t relists = rig.metrics.relists(0);
-    const bool noListing = relists == 0 && rig.archive(0).listCalls == lists0;
+    const bool noListing = rig.archive(0).listCalls == lists0;
     CHECK_MESSAGE(noListing, "a re-list was made while EPOCH_MISMATCH");
     std::size_t feedOffers = 0;
     for (std::size_t i = offered0; i < rig.core.offered.size(); ++i)
@@ -693,14 +649,8 @@ TEST_CASE("HaltMachineTest.rescanTakesExitAAtAQuietHead")
 
 namespace {
 
-void graceOneSecond(BridgeSettings &s)
-{
-    s.holeGrace = 1'000ms;
-    s.unreachableRetry = std::chrono::hours(1); // a node that went down stays down until a sync start clears its verdict
-}
-
 // a schema 3 copy of `seq` in recording `recordingId` of `source`, as the follower reports it
-RefusalAction refuse(Direct &d, std::size_t source, std::int64_t recordingId, std::int64_t seq, bool laterRecordings)
+RefusalAction refuse(Direct &d, std::size_t source, std::int64_t recordingId, std::int64_t seq, bool memoFree)
 {
     Bytes bad = makeFrame(TEMPLATE_TRADE, seq, EPOCH, 64 * seq);
     putLe16(bad, 4, 3);
@@ -712,198 +662,42 @@ RefusalAction refuse(Direct &d, std::size_t source, std::int64_t recordingId, st
     f.endPosition = 64 * seq;
     f.bytes = d.keep.back().data();
     f.length = d.keep.back().size();
-    f.laterRecordings = laterRecordings;
-    f.readWasMemoFree = true;
+    f.readWasMemoFree = memoFree;
     return d.domain->onRefused(f);
 }
 
-// a memo-free read from the chain start passes the valid prefix 1..upTo (SKIPs at or below the cursor) before it meets a
-// refused copy: tells that read (a bad copy, walk-eligible) from one whose FIRST frame is refused (a
-// foreign journal head), so a refusal on a memo-free read is driven after its prefix, as the follower delivers it
-void skipPrefix(Direct &d, std::size_t source, std::int64_t recordingId, std::int64_t upTo)
-{
-    for (std::int64_t s = 1; s <= upTo; ++s)
-    {
-        REQUIRE(d.rec(1 == s ? TEMPLATE_CONFIG : TEMPLATE_TRADE, s, EPOCH, source, recordingId) == SinkAction::CONTINUE);
-    }
 }
 
-// a SWITCH the follower answers with a memo resume (a proof in `recordingId`)
-void attachFromMemo(Direct &d, std::size_t source, std::int64_t recordingId)
+TEST_CASE("HaltMachineTest.refusalFromAMemoReadIsVerifiedFirst")
 {
+    // a refused frame on a read that began at a remembered position is read once more from the start of the chain before
+    // the source is judged by it
+    Direct d(2);
+    d.core.bound = EPOCH;
+    d.core.cursor = 12;
+    d.start(0, 0);
+    REQUIRE(d.rec(TEMPLATE_TRADE, 14, EPOCH, 0, 0) == SinkAction::ABORT); // HOLED at 13
+    SourceCommand cmd = d.domain->takeSourceCommand();
+    REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
     AttachInfo info;
-    info.source = source;
-    info.recording = active(recordingId, 0);
+    info.source = 1;
+    info.recording = active(11, 0);
     info.from = 64 * 12;
     info.fromProof = true;
     info.memoFree = false;
     d.domain->onAttached(info);
-}
-
-bool tickUntil(Direct &d, const std::function<bool()> &pred, int ticks)
-{
-    for (int i = 0; i < ticks && !pred(); ++i)
+    REQUIRE(refuse(d, 1, 11, 13, false) == RefusalAction::CLOSE_REPLAY);
+    const bool verified = VerdictKind::UNKNOWN == d.domain->verdicts().at(1).kind &&
+        SourceCommandKind::REATTACH == d.domain->takeSourceCommand().kind;
+    CHECK(verified);
+    CHECK(BridgeMetrics::get(d.metrics.refusalVerifications) == 1);
+    d.attach(1, 11, true);
+    for (std::int64_t s = 1; s <= 12; ++s)
     {
-        d.tick(100ms);
+        REQUIRE(d.rec(1 == s ? TEMPLATE_CONFIG : TEMPLATE_TRADE, s, EPOCH, 1, 11) == SinkAction::CONTINUE);
     }
-    return pred();
-}
-
-bool epochLatched(const Direct &d)
-{
-    for (const auto &f : d.core.feedHalts)
-    {
-        if (HaltReason::EPOCH_MISMATCH == f.reason)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-// N = 2, C = 5. Source 0 is recording 0 {1..5, 7..} (a hole at 6); source 1 is recording 10 {1..5, a schema 3 copy of
-// 6, 7..12}: HOLED + BAD halts SOURCE_SCHEMA at 6. A RESTART successor (recording 11, 6..12) appears on node 1; the
-// R0 re-scan walks past recording 10 into it and recovers to 12. Source 1 is then TAINTED, and the walk's read (past
-// the bad recording 10) goes on streaming: not a linear read.
-void taintSourceOneByAWalk(Direct &d)
-{
-    d.core.bound = EPOCH;
-    d.core.cursor = 5;
-    d.start(0, 0);
-    REQUIRE(d.domain->view().state == State::STREAMING);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 7, EPOCH, 0, 0) == SinkAction::ABORT); // HOLED at 6
-    SourceCommand cmd = d.domain->takeSourceCommand();
-    REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
-    REQUIRE(cmd.index == 1);
-    d.attach(1, 10);
-    skipPrefix(d, 1, 10, 5);
-    REQUIRE(refuse(d, 1, 10, 6, false) == RefusalAction::CLOSE_REPLAY); // BAD at 6
-    d.pump();
-    d.tick();
-    REQUIRE(d.domain->view().state == State::HALTED);
-    REQUIRE(d.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
-    REQUIRE(tickUntil(d, [&] { return d.domain->feedingForTest(); }, 700)); // the R0 re-scan (60 s)
-    cmd = d.domain->takeSourceCommand();
-    REQUIRE(cmd.kind == SourceCommandKind::REATTACH);
-    REQUIRE(d.domain->current() == 1);
-    d.attach(1, 10, true); // memo-free from the chain start
-    skipPrefix(d, 1, 10, 5);
-    REQUIRE(refuse(d, 1, 10, 6, true) == RefusalAction::SKIP_AND_CONTINUE); // R0: the walk goes on into recording 11
-    REQUIRE(d.domain->tainted(1));
-    for (std::int64_t s = 6; s <= 12; ++s)
-    {
-        REQUIRE(d.rec(TEMPLATE_TRADE, s, EPOCH, 1, 11) == SinkAction::CONTINUE);
-    }
-    d.poll(0); // the empty-poll flush
-    d.tick();
-    REQUIRE(d.core.cursor == 12);
-    REQUIRE(d.domain->view().halt == BridgeHalt::NONE);
-    REQUIRE(d.domain->view().state == State::STREAMING);
-    REQUIRE(d.domain->tainted(1));
-}
-
-}
-
-TEST_CASE("HaltMachineTest.walkedBadRecordingIsVerifiedBeforeAForeignVerdict")
-{
-    // The taint rule (C9): a foreign-epoch recording after 12 on both nodes. Source 1 meets
-    // it on the walk's read, past the bad recording 10. A linear read of source 1 meets the bad copy of 6 first: BAD, so
-    // the halt is SOURCE_SCHEMA (admin class); believing the non-linear FOREIGN makes every source foreign: EPOCH_MISMATCH
-    Direct d(2, graceOneSecond);
-    taintSourceOneByAWalk(d);
-    const std::uint64_t verifications0 = BridgeMetrics::get(d.metrics.holeVerifications);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 13, 9, 1, 12) == SinkAction::ABORT);
-    SourceCommand cmd = d.domain->takeSourceCommand();
-    if (SourceCommandKind::REATTACH == cmd.kind)
-    {
-        // the taint rule: one linear memo-free read of source 1
-        d.attach(1, 10, true);
-        skipPrefix(d, 1, 10, 5);
-        CHECK(refuse(d, 1, 10, 6, true) == RefusalAction::CLOSE_REPLAY); // streaming: no walk, BAD
-        cmd = d.domain->takeSourceCommand();
-    }
-    REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
-    REQUIRE(cmd.index == 0);
-    d.attach(0, 0, true);
-    CHECK(d.rec(TEMPLATE_TRADE, 12, EPOCH, 0, 0) == SinkAction::CONTINUE); // a SKIP of the bound epoch
-    CHECK(d.rec(TEMPLATE_TRADE, 13, 9, 0, 1) == SinkAction::ABORT);        // FOREIGN on a linear read: the truth
-    d.pump();
-    tickUntil(d, [&] { return State::HALTED == d.domain->view().state; }, 20);
-    const bool adminClass = !epochLatched(d) && BridgeHalt::SOURCE_SCHEMA == d.domain->view().halt;
-    CHECK_MESSAGE(adminClass, "a walked bad recording let a non-linear read latch genesis-only");
-    CHECK(BridgeMetrics::get(d.metrics.holeVerifications) == verifications0 + 1);
-    CHECK(d.core.latch == static_cast<std::uint8_t>(HaltReason::SOURCE_SCHEMA));
-}
-
-TEST_CASE("HaltMachineTest.taintedSourceDuringGapRescanNeverLatchesEpoch")
-{
-    // The taint rule while halted (C9): node 1 goes down after the walk, so the GAP at 13 is decided without it
-    // (hole_grace, UNREACHABLE left out). Both nodes then gain a foreign-epoch recording and node 1 is back. The GAP
-    // re-scan reads source 0 memo-free (FOREIGN, the truth) and rotates to source 1 by a MEMO RESUME (a proof in
-    // recording 11, past the bad recording 10). Believed while halted, that FOREIGN makes every source foreign:
-    // a new FeedHalt EPOCH_MISMATCH (genesis-only). Verified by one linear read: the walk meets the bad copy, BAD,
-    // and the halt becomes SOURCE_SCHEMA (admin class)
-    Direct d(2, graceOneSecond);
-    taintSourceOneByAWalk(d);
-    SourceFault f;
-    f.source = 1;
-    f.kind = FaultKind::CONNECT_FAILED;
-    d.domain->onFault(f);
-    SourceCommand cmd = d.domain->takeSourceCommand();
-    REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
-    REQUIRE(cmd.index == 0);
-    d.attach(0, 0, true);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 14, EPOCH, 0, 0) == SinkAction::ABORT); // HOLED at 13, source 1 UNREACHABLE
-    REQUIRE(tickUntil(d, [&] { return State::HALTED == d.domain->view().state; }, 30));
-    REQUIRE(d.domain->view().halt == BridgeHalt::GAP);
-    REQUIRE(d.domain->halt().e == 13);
-    REQUIRE(tickUntil(d, [&] { return d.domain->feedingForTest(); }, 700)); // the GAP re-scan (60 s)
-    cmd = d.domain->takeSourceCommand();
-    REQUIRE(cmd.kind == SourceCommandKind::REATTACH);
-    REQUIRE(d.domain->current() == 0);
-    d.attach(0, 0, true);
-    CHECK(d.rec(TEMPLATE_TRADE, 12, EPOCH, 0, 0) == SinkAction::CONTINUE);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 13, 9, 0, 1) == SinkAction::ABORT); // source 0: FOREIGN
-    cmd = d.domain->takeSourceCommand();
-    REQUIRE(cmd.kind == SourceCommandKind::SWITCH);
-    REQUIRE(cmd.index == 1);
-    attachFromMemo(d, 1, 11);
-    REQUIRE(d.frame(makeFrame(TEMPLATE_TRADE, 13, 9, 64 * 13), 1, 12, false) == SinkAction::ABORT);
-    cmd = d.domain->takeSourceCommand();
-    if (SourceCommandKind::REATTACH == cmd.kind)
-    {
-        // the taint rule, also while halted: the linear read is the re-scan's walk
-        d.attach(1, 10, true);
-        skipPrefix(d, 1, 10, 5);
-        CHECK(refuse(d, 1, 10, 6, true) == RefusalAction::SKIP_AND_CONTINUE);
-        CHECK(d.rec(TEMPLATE_TRADE, 12, EPOCH, 1, 11) == SinkAction::CONTINUE);
-        CHECK(d.rec(TEMPLATE_TRADE, 13, 9, 1, 12) == SinkAction::ABORT); // the walk's verdict: BAD
-    }
-    d.pump();
-    tickUntil(d, [&] { return State::HALTED == d.domain->view().state && BridgeHalt::GAP != d.domain->view().halt; }, 20);
-    const bool adminClass = !epochLatched(d) && BridgeHalt::SOURCE_SCHEMA == d.domain->view().halt;
-    CHECK_MESSAGE(adminClass, "a tainted source's memo resume latched genesis-only during a GAP re-scan");
-    CHECK(d.core.latch == static_cast<std::uint8_t>(HaltReason::SOURCE_SCHEMA));
-}
-
-TEST_CASE("HaltMachineTest.taintClearsAfterALinearVerification")
-{
-    // The taint reset path (C4): the operator removed the bad recording 10. The next non-linear verdict of source 1
-    // is verified once; that linear read accepts a frame of recording 11 (after the bad one) with no refusal met, so the
-    // taint clears: later verdicts of source 1 cost no more full re-reads
-    Direct d(2, graceOneSecond);
-    taintSourceOneByAWalk(d);
-    const std::uint64_t verifications0 = BridgeMetrics::get(d.metrics.holeVerifications);
-    REQUIRE(d.rec(TEMPLATE_TRADE, 14, EPOCH, 1, 11) == SinkAction::ABORT); // a hole at 13 on the walk's read
-    REQUIRE(d.domain->takeSourceCommand().kind == SourceCommandKind::REATTACH); // the taint rule: one linear read
-    CHECK(BridgeMetrics::get(d.metrics.holeVerifications) == verifications0 + 1);
-    d.attach(1, 11, true); // the chain now starts at recording 11
-    CHECK(d.rec(TEMPLATE_TRADE, 12, EPOCH, 1, 11) == SinkAction::CONTINUE); // a SKIP: no refusal met
-    const bool cleared = !d.domain->tainted(1);
-    CHECK_MESSAGE(cleared, "the taint survived a linear read past the bad recording");
-    CHECK(d.rec(TEMPLATE_TRADE, 14, EPOCH, 1, 11) == SinkAction::ABORT); // the linear truth: HOLED at 13
-    CHECK(d.domain->verdicts().at(1).kind == VerdictKind::HOLED);
-    CHECK(BridgeMetrics::get(d.metrics.holeVerifications) == verifications0 + 1);
+    REQUIRE(refuse(d, 1, 11, 13, true) == RefusalAction::CLOSE_REPLAY);
+    CHECK(d.domain->verdicts().at(1).kind == VerdictKind::BAD);
 }
 
 TEST_CASE("HaltMachineTest.prematureGapClearReLatches")
@@ -1067,9 +861,8 @@ TEST_CASE("HaltMachineTest.feedHaltOnACoreBehindFeedIsAcknowledgedAndTheReportHo
 
 namespace {
 
-// The v0.5.0-beta ME journal archive left in place. Every source's chain starts with a recording of another journal
-// schema (schema 3 from its first byte); `to` > 0 adds a later recording with the ME's own valid 1..to of EPOCH.
-void foreignHeadOn(Rig &rig, std::size_t source, std::int64_t to)
+// An ME of another release writes this archive: a journal of another schema (schema 3 from its first byte).
+void foreignHeadOn(Rig &rig, std::size_t source)
 {
     SimRecording &old = rig.archive(source).record();
     for (std::int64_t s = 1; s <= 4; ++s)
@@ -1077,12 +870,6 @@ void foreignHeadOn(Rig &rig, std::size_t source, std::int64_t to)
         Bytes f = makeFrame(1 == s ? TEMPLATE_CONFIG : TEMPLATE_TRADE, s, EPOCH, 64 * s);
         putLe16(f, 4, 3); // schema 3: refused, from the first byte of the chain
         rig.archive(source).append(old, f);
-    }
-    rig.archive(source).stop(old);
-    if (to > 0)
-    {
-        SimRecording &own = rig.archive(source).record();
-        appendJournal(rig.archive(source), own, 1, to);
     }
 }
 
@@ -1105,14 +892,13 @@ std::vector<SimRecording *> badCopyAtSix(Rig &rig, std::size_t n)
 
 }
 
-TEST_CASE("HaltMachineTest.foreignHeadNeverWalksToASuccessor")
+TEST_CASE("HaltMachineTest.aForeignHeadIsNamedAndSticky")
 {
-    // (x7-v3 bridge0.log): on every source the chain head is a recording of another journal schema and a later
-    // recording holds the ME's valid 1..12. The refused head is a foreign journal, never a bad copy to walk past: the
-    // halt is SOURCE_SCHEMA {1, 1}, sticky, nothing is forwarded, the re-scans never walk (the core never binds)
+    // Every source writes another journal schema. The refused head is a foreign journal, never a
+    // bad copy: the halt is SOURCE_SCHEMA {1, 1}, sticky, nothing is forwarded (the core never binds)
     Rig rig(2);
-    foreignHeadOn(rig, 0, 12);
-    foreignHeadOn(rig, 1, 12);
+    foreignHeadOn(rig, 0);
+    foreignHeadOn(rig, 1);
     rig.up();
     REQUIRE(rig.runUntil([&] { return halted(rig); }));
     REQUIRE(rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
@@ -1128,14 +914,11 @@ TEST_CASE("HaltMachineTest.foreignHeadNeverWalksToASuccessor")
     const std::int64_t cursor = rig.core.cursor;
     const BridgeHalt halt = rig.domain->view().halt;
     const bool stuck = 0 == cursor && !left && BridgeHalt::SOURCE_SCHEMA == halt;
-    CHECK_MESSAGE(stuck, "the foreign head was walked like a bad copy: cursor " << cursor << " / halt " << std::string(bridgeHaltName(halt)));
+    CHECK_MESSAGE(stuck, "the foreign head was left: cursor " << cursor << " / halt " << std::string(bridgeHaltName(halt)));
     CHECK(rig.domain->halt().foreignHead);
     CHECK(rig.domain->view().haltDetail == HaltDetail::FOREIGN_JOURNAL_HEAD);
     CHECK(rig.core.feedOffers() == 0);      // nothing forwarded
     CHECK(rig.core.bound == 0);             // the core never binds
-    CHECK(rig.domain->view().relistsSinceHalt == 0);
-    CHECK(rig.metrics.relists(0) == 0);
-    CHECK(rig.metrics.relists(1) == 0);
     CHECK(rig.metrics.recovered(BridgeHalt::SOURCE_SCHEMA) == 0);
     REQUIRE(rig.core.feedHalts.size() == 1); // one FeedHalt: the re-scans end in the same verdict at the same e
     CHECK(rig.core.feedHalts.front().reason == HaltReason::SOURCE_SCHEMA);
@@ -1144,13 +927,31 @@ TEST_CASE("HaltMachineTest.foreignHeadNeverWalksToASuccessor")
     CHECK(rig.core.feedHalts.front().meEpochSeen == 0); // the unbound sync epoch (wire fields unchanged)
 }
 
+TEST_CASE("HaltMachineTest.aForeignHeadEndsWithTheNextRecording")
+{
+    // the archive of another release was left in place: the ME's own recording starts at 1, so nothing of the older one
+    // is read
+    Rig rig(2);
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        foreignHeadOn(rig, i);
+        rig.archive(i).stop(rig.archive(i).recordings.back());
+        appendJournal(rig.archive(i), rig.archive(i).record(), 1, 12);
+    }
+    rig.up();
+    rig.runUntil([&] { return rig.core.cursor == 12; }, 60'000ms);
+    CHECK(rig.core.cursor == 12);
+    CHECK(rig.core.feedHalts.empty());
+    CHECK(rig.metrics.badCount(BadReason::FOREIGN_JOURNAL_HEAD) == 0);
+}
+
 TEST_CASE("HaltMachineTest.foreignHeadHaltLeavesWhenASourceHeadBecomesReadable")
 {
     // Is sticky, not permanent: the operator wipes source 0's foreign journal (a clean listing of the ME's own
     // journal); the next re-scan reads a readable head, forwards 1..12 and leaves the halt (the designed recovery)
     Rig rig(2);
-    foreignHeadOn(rig, 0, 0);
-    foreignHeadOn(rig, 1, 0);
+    foreignHeadOn(rig, 0);
+    foreignHeadOn(rig, 1);
     rig.up();
     REQUIRE(rig.runUntil([&] { return halted(rig); }));
     REQUIRE(rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
@@ -1166,11 +967,11 @@ TEST_CASE("HaltMachineTest.foreignHeadHaltLeavesWhenASourceHeadBecomesReadable")
     CHECK(appliedOnceInOrder(rig.core, 12));
 }
 
-TEST_CASE("HaltMachineTest.unboundBadCopyAfterAdmittedFramesStillWalks")
+TEST_CASE("HaltMachineTest.unboundBadCopyAfterAdmittedFramesIsNotAForeignHead")
 {
     // C3b: a genesis bridge (core unbound at the start), valid 1..5 then schema 3 at 6 on every source: the
-    // refused frame is NOT the first frame of the read, so it is a bad copy at e and the re-scan walks into the valid
-    // successor recorded during the halt
+    // refused frame is NOT the first frame of the read, so it is a bad copy at e and the re-scan reads the valid copies
+    // in the recording opened during the halt
     Rig rig(2);
     REQUIRE(rig.core.bound == 0);
     std::vector<SimRecording *> olds = badCopyAtSix(rig, 2);
@@ -1190,16 +991,14 @@ TEST_CASE("HaltMachineTest.unboundBadCopyAfterAdmittedFramesStillWalks")
     const bool walked = rig.core.cursor == 12 && BridgeHalt::NONE == rig.domain->view().halt;
     CHECK_MESSAGE(walked, "a bad copy after admitted frames was taken for a foreign head");
     CHECK(rig.metrics.recovered(BridgeHalt::SOURCE_SCHEMA) == 1);
-    CHECK(BridgeMetrics::get(rig.metrics.haltSuccessorAttaches) == 1);
     CHECK(rig.metrics.badCount(BadReason::FOREIGN_JOURNAL_HEAD) == 0);
     CHECK(appliedOnceInOrder(rig.core, 12));
 }
 
-TEST_CASE("HaltMachineTest.badCopyAfterARestartWithTheMemoLostStillWalks")
+TEST_CASE("HaltMachineTest.aRestartedBridgeUnderASchemaLatchReadsTheRepairedRecord")
 {
-    // C3c: the C3b halt, then the bridge restarts with its memo lost (a fresh process: memo-free reads from the
-    // chain start) while the core keeps C = 5 and its SOURCE_SCHEMA latch. The restarted read SKIPs 1..5 before the
-    // refused 6: a bad copy at e, never a foreign head; the re-scan walks into the successor
+    // the bad copy at 6 was written anew in the next recording, but the bridge restarted while the core holds its
+    // SOURCE_SCHEMA latch: the record at the cursor is compared under it, and the good copy of 6 ends it
     Rig life1(2);
     badCopyAtSix(life1, 2);
     life1.up();
@@ -1218,57 +1017,48 @@ TEST_CASE("HaltMachineTest.badCopyAfterARestartWithTheMemoLostStillWalks")
         appendJournal(rig.archive(i), succ, 6, 12);
     }
     rig.up();
-    REQUIRE(rig.runUntil([&] { return halted(rig); }));
-    REQUIRE(rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
-    CHECK_FALSE(rig.domain->halt().foreignHead);
-    CHECK(rig.metrics.badCount(BadReason::FOREIGN_JOURNAL_HEAD) == 0);
-    rig.runUntil([&] { return rig.core.cursor == 12; }, 180'000ms, 50ms);
-    const bool walked = rig.core.cursor == 12 && BridgeHalt::NONE == rig.domain->view().halt;
-    CHECK_MESSAGE(walked, "a memo-free re-read past admitted frames was taken for a foreign head");
-    CHECK(rig.metrics.recovered(BridgeHalt::SOURCE_SCHEMA) == 1);
-    CHECK(rig.metrics.badCount(BadReason::FOREIGN_JOURNAL_HEAD) == 0);
-    CHECK(appliedOnceInOrder(rig.core, 12));
+    rig.runUntil([&] { return rig.core.cursor == 12; }, 60'000ms, 50ms);
+    CHECK(rig.core.cursor == 12);
+    CHECK(rig.core.latch == 0);
 }
 
-TEST_CASE("HaltMachineTest.foreignSchemaRecordAfterAStalePrefixIsNotAForeignHead")
+
+TEST_CASE("HaltMachineTest.aNewGenesisOfTheMemberIsAnEpochMismatch")
 {
-    // Independent verifier (predicate): "no frame of this read admitted, WITH ANY EPOCH". On
-    // every source the chain is an unwiped older-epoch recording (decodable, the stale prefix), then a recording of
-    // another journal schema, then the bound epoch's valid 1..12. The halted re-scan's memo-free read admits the stale
-    // prefix (walked, never own-epoch: m_ownEpochSeen stays false) before the SCHEMA refusal, so the refusal is NOT the
-    // first frame of the read: the walk goes on into the valid successor and the halt ends. A predicate on
-    // !m_ownEpochSeen would call it a foreign journal head and stick the bridge (this test fails with it substituted)
-    Rig rig(2);
-    rig.core.bound = EPOCH;
-    rig.core.cursor = 5;
-    for (std::size_t i = 0; i < 2; ++i)
+    // The new genesis starts at 1 and takes back every older recording: no record of the bound epoch is read any more.
+    for (bool restarted : { false, true })
     {
-        SimRecording &stale = rig.archive(i).record();
-        appendJournal(rig.archive(i), stale, 1, 8, 3); // epoch 3, an ME genesis ago
-        rig.archive(i).stop(stale);
-        SimRecording &foreign = rig.archive(i).record();
-        for (std::int64_t s = 1; s <= 4; ++s)
+        CAPTURE(restarted);
+        Rig rig(2);
+        if (restarted)
         {
-            Bytes f = makeFrame(1 == s ? TEMPLATE_CONFIG : TEMPLATE_TRADE, s, EPOCH, 64 * s);
-            putLe16(f, 4, 3); // schema 3 from the first byte of the recording
-            rig.archive(i).append(foreign, f);
+            rig.core.bound = EPOCH;
+            rig.core.cursor = 10;
         }
-        rig.archive(i).stop(foreign);
-        SimRecording &own = rig.archive(i).record();
-        appendJournal(rig.archive(i), own, 1, 12, EPOCH);
-    }
-    rig.up();
-    REQUIRE(rig.runUntil([&] { return halted(rig); }));
-    REQUIRE(rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA); // the stale prefix
-    CHECK_FALSE(rig.domain->halt().foreignHead);
-    rig.runUntil([&] { return rig.core.cursor == 12; }, 180'000ms, 50ms);
-    const bool walked = rig.core.cursor == 12 && BridgeHalt::NONE == rig.domain->view().halt;
-    CHECK_MESSAGE(walked, "a SCHEMA refusal after an admitted stale prefix was taken for a foreign head: cursor "
-                              << rig.core.cursor << " / halt " << std::string(bridgeHaltName(rig.domain->view().halt)));
-    CHECK(rig.metrics.badCount(BadReason::FOREIGN_JOURNAL_HEAD) == 0);
-    CHECK(rig.domain->view().haltDetail == HaltDetail::NONE);
-    for (std::int64_t seq : rig.core.offeredSeqs())
-    {
-        CHECK(seq > 5); // nothing at or below the core's cursor was re-offered
+        for (std::size_t i = 0; i < 2; ++i)
+        {
+            appendJournal(rig.archive(i), rig.archive(i).record(), 1, 10);
+        }
+        const auto genesis = [&] {
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                rig.archive(i).stop(rig.archive(i).recordings.front());
+                appendJournal(rig.archive(i), rig.archive(i).record(), 1, 20, EPOCH + 1);
+            }
+        };
+        if (restarted)
+        {
+            genesis();
+        }
+        rig.up();
+        if (!restarted)
+        {
+            REQUIRE(rig.runUntil([&] { return rig.core.cursor == 10; }));
+            genesis();
+        }
+        rig.runUntil([&] { return halted(rig); }, 300'000ms);
+        const BridgeHalt halt = rig.domain->view().halt;
+        CHECK(halt == BridgeHalt::EPOCH_MISMATCH);
+        CHECK(rig.core.cursor == 10);
     }
 }

@@ -28,7 +28,16 @@ std::int64_t randomBase()
     return static_cast<std::int64_t>(((hi << 32) ^ lo) & 0x3fff'ffff'ffff'0000ULL);
 }
 
-BadReason badFor(archive::Refusal r) noexcept
+constexpr std::uint32_t ROW_BITS = bit(Degraded::NO_REACHABLE_SOURCE) | bit(Degraded::HOLE_WITH_LAGGING_SOURCE);
+
+std::size_t settleLabel(std::uint8_t raw) noexcept
+{
+    return raw <= 9 ? raw : SETTLE_REASON_LABELS - 1;
+}
+
+}
+
+BadReason BridgeDomain::badFor(archive::Refusal r) noexcept
 {
     switch (r)
     {
@@ -46,22 +55,13 @@ BadReason badFor(archive::Refusal r) noexcept
 }
 
 // the schemaId of a refused frame's header (bytes 4..5 little endian; -1 when the frame is too short to carry one)
-int schemaIdOf(const archive::RefusedFrame &frame) noexcept
+int BridgeDomain::schemaIdOf(const archive::RefusedFrame &frame) noexcept
 {
     if (nullptr == frame.bytes || frame.length < 6)
     {
         return -1;
     }
     return static_cast<int>(frame.bytes[4]) | (static_cast<int>(frame.bytes[5]) << 8);
-}
-
-constexpr std::uint32_t ROW_BITS = bit(Degraded::NO_REACHABLE_SOURCE) | bit(Degraded::HOLE_WITH_LAGGING_SOURCE);
-
-std::size_t settleLabel(std::uint8_t raw) noexcept
-{
-    return raw <= 8 ? raw : SETTLE_REASON_LABELS - 1;
-}
-
 }
 
 // ------------------------------------------------------------------ construction
@@ -84,8 +84,10 @@ BridgeDomain::BridgeDomain(const BridgeSettings &settings, archive::ResumeMemo &
     {
         throw std::invalid_argument("BridgeDomain: fragmentLimit, transientStrikes and stormFences must be >= 1");
     }
+    memo.resumeAtProvenRecord();
     m_correlation = 0 != settings.correlationBase ? settings.correlationBase : randomBase();
     m_lastForwardSource = NO_SOURCE;
+    m_current = settings.startSource < settings.sourceCount ? settings.startSource : 0;
     publish();
 }
 
@@ -104,7 +106,7 @@ int BridgeDomain::fragmentLimit() const noexcept
 {
     int limit = 0;
     if (Fatal::NONE == m_fatal && !m_closed && feeding() && SourceCommandKind::NONE == m_command.kind &&
-        !m_switchInFlight && !m_ring.full() && !m_keysFull && (!m_confirming || disabled(Rule::CONFIRM_REQUERY)))
+        !m_switchInFlight && !m_ring.full() && !m_keysFull && CursorCheck::NONE == m_check && (!m_confirming || disabled(Rule::CONFIRM_REQUERY)))
     {
         // A confirming bridge pauses like one waiting for any outstanding answer, so the aborted
         // frame is not redelivered (and the decision not re-run) before the confirming report arrives
@@ -181,10 +183,12 @@ StepResult BridgeDomain::Output::emit(const std::uint8_t *frame, std::size_t len
     {
         RingEntry e;
         e.seq = records[i].seq;
+        e.startPosition = records[i].startPosition;
         e.endPosition = records[i].endPosition;
         e.sourceIndex = records[i].source;
         e.moneyTemplate = moneyTemplate;
         e.recordingKeyIndex = records[i].keyIndex;
+        e.digest = records[i].digest;
         d.m_ring.push(e);
         d.m_offeredTail = std::max(d.m_offeredTail, records[i].seq);
         if (d.m_storm.active && records[i].seq == d.m_storm.cursor + 1 && !disabled(Rule::STORM_TRIED_AT_SWITCH))
@@ -211,11 +215,11 @@ StepResult BridgeDomain::Output::emit(const std::uint8_t *frame, std::size_t len
     return StepResult::OK;
 }
 
-void BridgeDomain::logVerdict(std::size_t source, const Verdict &v) noexcept
+void BridgeDomain::logVerdict(std::size_t source, const Verdict &v, std::int64_t at) noexcept
 {
     VerdictEvent ev;
     ev.source = source;
-    ev.e = m_verdicts.e();
+    ev.e = 0 != at ? at : m_verdicts.e();
     ev.kind = v.kind;
     ev.bad = v.bad;
     ev.seq = v.seq;
@@ -250,6 +254,7 @@ void BridgeDomain::publish() noexcept
     BridgeMetrics::set(m_metrics.halted, m_halt.active ? 1 : 0); // A kept halt is a halt
     BridgeMetrics::set(m_metrics.haltReason, static_cast<std::int64_t>(m_halt.active ? m_halt.halt : BridgeHalt::NONE));
     BridgeMetrics::set(m_metrics.coreHaltReason, m_coreHaltRaw);
+    BridgeMetrics::set(m_metrics.coreDiffering, m_differing);
     BridgeMetrics::set(m_metrics.coreCursor, m_C);
     BridgeMetrics::set(m_metrics.meEpoch, m_syncEpoch);
     BridgeMetrics::set(m_metrics.inflightRingDepth, static_cast<std::int64_t>(m_ring.size()));
@@ -258,6 +263,7 @@ void BridgeDomain::publish() noexcept
     for (std::size_t i = 0; i < m_settings.sourceCount; ++i)
     {
         BridgeMetrics::set(m_metrics.sourceVerdicts[i], static_cast<std::int64_t>(m_verdicts.at(i).kind));
+        BridgeMetrics::set(m_metrics.sourceUnusable[i], 0 != m_unusableAt[i] ? 1 : 0);
     }
 }
 
@@ -281,68 +287,37 @@ BridgeView BridgeDomain::view() const noexcept
     v.lastReportAt = m_lastReportAt;
     v.consumedPosition = m_consumedPosition;
     v.syncCursor = m_syncCursor;
-    v.relistsSinceHalt = m_relistsSinceHalt;
-    v.haltDetail = m_halt.active && m_halt.foreignHead ? HaltDetail::FOREIGN_JOURNAL_HEAD : HaltDetail::NONE;
+    v.haltDetail = !m_halt.active ? HaltDetail::NONE
+        : m_halt.foreignHead     ? HaltDetail::FOREIGN_JOURNAL_HEAD
+        : m_halt.entryDiffers    ? HaltDetail::CURSOR_ENTRY_DIFFERS
+                                 : HaltDetail::NONE;
+    v.archiveWaits = m_archiveWaits;
     return v;
 }
 
 // ------------------------------------------------------------------ the frame path (7.3)
 
-void BridgeDomain::noteAccepted(const archive::JournalFrame &frame) noexcept
+void BridgeDomain::noteAccepted(const archive::JournalFrame &frame, Read &read) noexcept
 {
-    m_consumedPosition = frame.endPosition; // (bit 8: a skip walk is progress)
-    m_acceptedSinceAttach = true;
-    m_admittedAny = true;
-    m_dwellRunning = false;
+    if (&read == &m_read)
+    {
+        m_consumedPosition = frame.endPosition; // (bit 8: a skip walk is progress)
+        m_dwellRunning = false;
+        m_progressAt = m_now;
+        m_presentHolds = 0;
+    }
+    if (0 != m_unusableAt[frame.sourceIndex] && frame.peek.journalSeq >= m_unusableAt[frame.sourceIndex])
+    {
+        m_unusableAt[frame.sourceIndex] = 0; // it delivers past the record it lacked
+        m_looks[frame.sourceIndex] = 0;
+    }
+    read.acceptedSinceAttach = true;
+    read.admittedAny = true;
     m_strikes[frame.sourceIndex] = 0;
     if (0 != m_syncEpoch && frame.peek.meEpoch == m_syncEpoch)
     {
-        m_ownEpochSeen = true;
+        read.ownEpochSeen = true;
     }
-    if (m_tainted[frame.sourceIndex] && m_readMemoFree && !m_relist[frame.sourceIndex].walking &&
-        frame.key.recordingId > m_taintRecording[frame.sourceIndex] && !disabled(Rule::TAINT_NEVER_CLEARS))
-    {
-        // Taint, reset path (C4): a linear memo-free read accepted a frame of a recording after the bad / stale
-        // one, so it passed that recording without a refusal (a linear read ends at one: BAD) or no longer meets it
-        m_tainted[frame.sourceIndex] = false;
-        m_taintRecording[frame.sourceIndex] = 0;
-    }
-    // 11a.13: the first seq of a recording read from its start, against the earlier recordings' first seqs
-    if (!(frame.key == m_readKey))
-    {
-        m_readKey = frame.key;
-        m_expectFirstSeq = true; // the walk enters a later recording at its startPosition
-    }
-    if (!m_expectFirstSeq)
-    {
-        return;
-    }
-    m_expectFirstSeq = false;
-    StepBack &sb = m_stepBack[frame.sourceIndex];
-    const std::int64_t id = frame.key.recordingId;
-    for (std::size_t i = 0; i < sb.used; ++i)
-    {
-        if (sb.recordingId[i] == id)
-        {
-            return; // already known
-        }
-    }
-    bool stepBack = false;
-    for (std::size_t i = 0; i < sb.used; ++i)
-    {
-        if (sb.recordingId[i] < id && frame.peek.journalSeq < sb.firstSeq[i])
-        {
-            stepBack = true;
-        }
-    }
-    if (stepBack && !disabled(Rule::STEPBACK_COUNTER_OFF))
-    {
-        BridgeMetrics::add(m_metrics.recordingStartStepBack);
-    }
-    sb.recordingId[sb.next] = id;
-    sb.firstSeq[sb.next] = frame.peek.journalSeq;
-    sb.next = (sb.next + 1) % StepBack::SLOTS;
-    sb.used = std::min(sb.used + 1, StepBack::SLOTS);
 }
 
 void BridgeDomain::noteForward(const archive::JournalFrame &frame) noexcept
@@ -353,16 +328,11 @@ void BridgeDomain::noteForward(const archive::JournalFrame &frame) noexcept
     m_degraded &= ~(ROW_BITS | bit(Degraded::NO_SOURCE_BEYOND_E));
     m_regressions.fill(0);
     m_lastForwardSource = frame.sourceIndex;
+    m_scoutRound = 0;
     if (m_rescan && m_halt.active && frame.peek.journalSeq >= m_halt.e)
     {
         // 9.4 (b): the re-scan delivered e; the core applies the exactly-next entry while latched and reach-clears
         // its latch (4R: a GAP reach-clear with no other holder reopens the gate; SOURCE_SCHEMA keeps it)
-        Relist &r = m_relist[frame.sourceIndex];
-        if (r.walking && r.e == m_halt.e)
-        {
-            r.deliveredE = true; // R1: e came from a recording after the holed one (the R2 precondition)
-            BridgeMetrics::add(m_metrics.haltSuccessorAttaches);
-        }
         leaveHalt(true);
         m_state = State::STREAMING;
     }
@@ -383,7 +353,11 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
     {
         return defer(DeferReason::COMMAND);
     }
-    if (!m_attached || frame.sourceIndex != m_current)
+    if (scouting(frame.sourceIndex))
+    {
+        return scoutFrame(frame);
+    }
+    if (!m_read.attached || frame.sourceIndex != m_current)
     {
         return defer(DeferReason::SOURCE);
     }
@@ -403,22 +377,8 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
     const archive::Peek &p = frame.peek;
     const std::int64_t seq = p.journalSeq;
     // The follower admitted a frame of this read (decodable, whatever the domain decides on it below: a
-    // skip, a hole, a foreign epoch, a walk); a later SCHEMA refusal on this read is a bad copy, never a foreign head
-    m_admittedAny = true;
-
-    // R1: the walk skips the rest of a recording that lacks e or is bad before e: its frames are consumed, never
-    // forwarded, never decided on (the next recording of the listing is read from its start)
-    if (walkSkips(frame.sourceIndex, frame.key))
-    {
-        if (seq > m_last)
-        {
-            Relist &r = m_relist[frame.sourceIndex];
-            r.walkedMax = std::max(r.walkedMax, seq);
-        }
-        m_consumedPosition = frame.endPosition;
-        m_acceptedSinceAttach = true;
-        return SinkAction::CONSUME; // no memo proof from a recording the walk left (5.2 item 3)
-    }
+    // skip, a hole, a foreign epoch); a later SCHEMA refusal on this read is a bad copy, never a foreign head
+    m_read.admittedAny = true;
 
     // row 1: a foreign epoch makes the source unusable for this sync, even where it would be a skip
     if (0 != m_syncEpoch && p.meEpoch != m_syncEpoch && !disabled(Rule::EPOCH_CHECK_OFF))
@@ -432,49 +392,8 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
             enterHalting(BridgeHalt::EPOCH_MISMATCH, seq, p.meEpoch); // RED shape: the first foreign record halts
             return SinkAction::ABORT;
         }
-        if (taintVerify(m_current))
-        {
-            return SinkAction::ABORT; // A foreign frame on a tainted source's non-linear read is verified first
-        }
         Verdict v;
-        if (walkVerdict(frame.sourceIndex, v))
-        {
-            // R1: a foreign recording ends a re-scan walk; the verdict at e is the walk's (HOLED with the min
-            // seen, or BAD when a walked recording refused e), never the genesis-only class (C9)
-            setVerdict(m_current, v);
-            rotate();
-            return SinkAction::ABORT;
-        }
-        if (!m_ownEpochSeen && !disabled(Rule::STALE_PREFIX_FOREIGN) && !m_halt.foreignHead &&
-            relistEligible(frame.readWasMemoFree, frame.laterRecordings) && frame.laterRecordings)
-        {
-            // R1: a stale older-epoch prefix is a recording bad before e: the re-scan walks past it into the later
-            // recordings of the listing (an end without e decides BAD, the admin class)
-            Relist &r = m_relist[m_current];
-            if (r.e != e() && !disabled(Rule::MARKER_NEVER_RESET))
-            {
-                r = Relist{};
-                r.e = e();
-                r.holedKey = frame.key;
-            }
-            if (!r.badAtE)
-            {
-                r.badAtE = true;
-                r.bad = BadReason::STALE_EPOCH_PREFIX;
-            }
-            taint(m_current, frame.key);
-            if (!r.walking)
-            {
-                r.walking = true;
-                BridgeMetrics::add(m_metrics.haltRelists[m_current]);
-                ++m_relistsSinceHalt;
-            }
-            r.skipKey = frame.key;
-            m_consumedPosition = frame.endPosition;
-            m_acceptedSinceAttach = true;
-            return SinkAction::CONSUME;
-        }
-        if (!m_ownEpochSeen && !disabled(Rule::STALE_PREFIX_FOREIGN))
+        if (!m_read.ownEpochSeen && !disabled(Rule::STALE_PREFIX_FOREIGN))
         {
             // (amended 2026-10-31): a foreign frame before any frame of the bound epoch on this read is
             // a stale prefix (an unwiped older recording at the chain head), not a re-genesis: BAD, so the outcome is
@@ -510,7 +429,12 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         {
             BridgeMetrics::add(m_metrics.skipped[p.templateId - 1]);
         }
-        noteAccepted(frame);
+        notePassed(frame);
+        noteAccepted(frame, m_read);
+        if (seq == m_compareAt && !disabled(Rule::CURSOR_CHECK_LATE))
+        {
+            (void)cursorEntry(frame.sourceIndex); // another history is found in a quiet market too
+        }
         return SinkAction::CONTINUE;
     }
 
@@ -524,6 +448,7 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         Verdict v;
         v.kind = VerdictKind::BAD;
         v.bad = BadReason::HEAD_NOT_CONFIG;
+        v.provesE = true; // it is e
         v.seq = seq;
         setVerdict(m_current, v);
         rotate();
@@ -535,58 +460,34 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
         : (seq == m_last + 1 || (disabled(Rule::SKIP_OFF) && seq <= m_last));
     if (forward)
     {
-        std::uint32_t keyIndex = 0;
-        if (!m_keys.intern(frame.sourceIndex, frame.key, keyIndex))
+        const CursorEntry entry = seq == m_last + 1 ? cursorEntry(frame.sourceIndex) : CursorEntry::AGREES;
+        if (CursorEntry::OPEN == entry)
+        {
+            m_presentHolds = seq;
+            return defer(DeferReason::CURSOR_ENTRY);
+        }
+        if (CursorEntry::DIFFERS == entry)
         {
             if (!handleStep(flushStaging()))
             {
                 return SinkAction::ABORT;
             }
-            m_keysFull = true; // cleared by the report that empties the ring (6.2)
-            BridgeMetrics::add(m_metrics.ringFullPauses);
-            if (!m_query.wanted)
-            {
-                wantQueryNow();
-            }
-            return defer(DeferReason::KEYTABLE_FULL);
+            setVerdict(m_current, otherHistory());
+            rotate();
+            return SinkAction::ABORT;
         }
-        OfferedRecord meta;
-        meta.seq = seq;
-        meta.endPosition = frame.endPosition;
-        meta.source = static_cast<std::uint16_t>(frame.sourceIndex);
-        meta.keyIndex = keyIndex;
-        const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output, m_core.wire());
-        if (!handleStep(r.step))
-        {
-            return SinkAction::ABORT; // back-pressure: nothing advanced, the frame is redelivered
-        }
+        const SinkAction action = forwardFrame(frame);
         if (seq > m_last)
         {
-            m_last = seq;
+            m_presentHolds = seq; // the source has it, the offer did not go out: no scout may take over
         }
-        if (0 == m_syncEpoch && !disabled(Rule::ADOPT_OFF))
-        {
-            m_syncEpoch = p.meEpoch; // an unbound sync adopts the epoch of its seq 1
-        }
-        noteForward(frame);
-        (void)handleStep(r.flush); // a back-pressured cap flush keeps the 64; tick retries it
-        noteAccepted(frame);
-        return SinkAction::CONTINUE;
+        return action;
     }
 
     // row 5: a hole at e = last + 1, never a forward
     if (!handleStep(flushStaging()))
     {
         return SinkAction::ABORT;
-    }
-    if (!m_halt.active && stepBackDue(frame.sourceIndex, &frame.key))
-    {
-        stepBack(frame.sourceIndex); // R2: an earlier recording of this chain holds e
-        return SinkAction::ABORT;
-    }
-    if (taintVerify(frame.sourceIndex))
-    {
-        return SinkAction::ABORT; // A hole on a tainted source's non-linear read is verified first
     }
     const bool memoFree = disabled(Rule::HOLE_VERIFY_OFF) ? true : frame.readWasMemoFree;
     if (HoleDecision::VERIFY_FROM_CHAIN_START == m_memo.onHole(frame.sourceIndex, e(), memoFree))
@@ -598,40 +499,56 @@ SinkAction BridgeDomain::onFrame(const archive::JournalFrame &frame) noexcept
     Verdict v;
     v.kind = VerdictKind::HOLED;
     v.seq = seq;
-    if (relistEligible(frame.readWasMemoFree, frame.laterRecordings))
-    {
-        // R1: a halted re-scan's memo-free read walks past the hole into the later recordings of the listed
-        // chain (an in-place successor: FILL, RESTART); the verdict at e is derived only after the last one
-        Relist &r = m_relist[frame.sourceIndex];
-        if (r.e != e() && !disabled(Rule::MARKER_NEVER_RESET))
-        {
-            r = Relist{};
-            r.e = e();
-            r.holedKey = frame.key;
-        }
-        if (0 == r.seen || (seq < r.seen && !disabled(Rule::SEEN_FROM_FIRST_RECORDING_ONLY)))
-        {
-            r.seen = seq; // 5.2 item 4: the FeedHalt's seen is the min over the recordings walked
-        }
-        if (frame.laterRecordings)
-        {
-            if (!r.walking)
-            {
-                r.walking = true;
-                BridgeMetrics::add(m_metrics.haltRelists[frame.sourceIndex]);
-                ++m_relistsSinceHalt;
-            }
-            r.skipKey = frame.key; // the rest of this recording is consumed (walkSkips)
-            r.walkedMax = std::max(r.walkedMax, seq); // what the earlier recordings hold past the hole (R2)
-            m_consumedPosition = frame.endPosition;
-            m_acceptedSinceAttach = true;
-            return SinkAction::CONSUME; // consumed, never forwarded, never a memo proof (5.2 item 3)
-        }
-        (void)walkVerdict(frame.sourceIndex, v); // the last recording of the listing was walked
-    }
     setVerdict(m_current, v);
     rotate();
     return SinkAction::ABORT;
+}
+
+// The forward of row 4, for a frame of m_current that passed rows 1-3. ABORT with `last` unmoved: nothing happened.
+SinkAction BridgeDomain::forwardFrame(const archive::JournalFrame &frame) noexcept
+{
+    const archive::Peek &p = frame.peek;
+    const std::int64_t seq = p.journalSeq;
+    std::uint32_t keyIndex = 0;
+    if (!m_keys.intern(frame.sourceIndex, frame.key, keyIndex))
+    {
+        if (!handleStep(flushStaging()))
+        {
+            return SinkAction::ABORT;
+        }
+        m_keysFull = true; // cleared by the report that empties the ring (6.2)
+        BridgeMetrics::add(m_metrics.ringFullPauses);
+        if (!m_query.wanted)
+        {
+            wantQueryNow();
+        }
+        return defer(DeferReason::KEYTABLE_FULL);
+    }
+    OfferedRecord meta;
+    meta.seq = seq;
+    meta.startPosition = frame.startPosition;
+    meta.endPosition = frame.endPosition;
+    meta.source = static_cast<std::uint16_t>(frame.sourceIndex);
+    meta.keyIndex = keyIndex;
+    meta.digest = contentDigest(frame.bytes, frame.length);
+    const ForwardResult r = m_stager.forward(frame.bytes, frame.length, p.templateId, meta, m_output, m_core.wire());
+    if (!handleStep(r.step))
+    {
+        return SinkAction::ABORT; // back-pressure: nothing advanced, the frame is redelivered
+    }
+    if (seq > m_last)
+    {
+        m_last = seq;
+        noteForwarded(frame, meta.digest);
+    }
+    if (0 == m_syncEpoch && !disabled(Rule::ADOPT_OFF))
+    {
+        m_syncEpoch = p.meEpoch; // an unbound sync adopts the epoch of its seq 1
+    }
+    noteForward(frame);
+    (void)handleStep(r.flush); // a back-pressured cap flush keeps the 64; tick retries it
+    noteAccepted(frame, m_read);
+    return SinkAction::CONTINUE;
 }
 
 RefusalAction BridgeDomain::onRefused(const archive::RefusedFrame &frame) noexcept
@@ -644,17 +561,16 @@ RefusalAction BridgeDomain::onRefused(const archive::RefusedFrame &frame) noexce
     {
         return RefusalAction::SKIP_AND_CONTINUE; // RED shape: skipped like the Java T5
     }
-    (void)handleStep(flushStaging()); // retried in tick if back-pressured; the switch waits for it
-    if (frame.sourceIndex == m_current && !m_switchInFlight && walkSkips(frame.sourceIndex, frame.key))
+    if (scouting(frame.sourceIndex))
     {
-        m_consumedPosition = frame.endPosition; // R1: the rest of a recording the walk left
-        return RefusalAction::SKIP_AND_CONTINUE;
+        return scoutRefused(frame);
     }
+    (void)handleStep(flushStaging()); // retried in tick if back-pressured; the switch waits for it
     if (frame.sourceIndex == m_current && !m_switchInFlight)
     {
         // a refused frame on a read that resumed from the memo is verified like a hole (8.6): a memo-free read may
         // reach a valid e in an earlier recording without crossing the refused copy (13.10 (c)); once per (source, e)
-        if (!m_readMemoFree && m_refusalVerifiedAt[m_current] != e() && !disabled(Rule::REFUSAL_VERIFY_OFF))
+        if (!m_read.memoFree && m_refusalVerifiedAt[m_current] != e() && !disabled(Rule::REFUSAL_VERIFY_OFF))
         {
             m_refusalVerifiedAt[m_current] = e();
             m_memo.invalidate(m_current, archive::MemoReason::HOLE_VERIFY);
@@ -662,13 +578,12 @@ RefusalAction BridgeDomain::onRefused(const archive::RefusedFrame &frame) noexce
             requestReattach();
             return RefusalAction::CLOSE_REPLAY;
         }
-        if (archive::Refusal::SCHEMA == frame.reason && !m_admittedAny && m_readMemoFree && frame.readWasMemoFree &&
+        if (archive::Refusal::SCHEMA == frame.reason && !m_read.admittedAny && m_read.memoFree && frame.readWasMemoFree &&
             !disabled(Rule::FOREIGN_HEAD_WALKS))
         {
             // The first frame of a memo-free read from the chain start is refused SCHEMA: a journal
-            // of another schema left in place (a v0.5.0-beta ME archive), never a bad copy to walk past. BAD at e, no
-            // successor walk (a later recording of this listing is not this journal's continuation); FRAGMENTED, LENGTH,
-            // HEAD, BLOCK and FRAME_LENGTH can be a torn frame on one source and keep the walk below
+            // of another schema left in place (a v0.5.0-beta ME archive); FRAGMENTED, LENGTH, HEAD, BLOCK and
+            // FRAME_LENGTH can be a torn frame on one source
             m_foreignSchema = schemaIdOf(frame);
             Verdict v;
             v.kind = VerdictKind::BAD;
@@ -678,41 +593,11 @@ RefusalAction BridgeDomain::onRefused(const archive::RefusedFrame &frame) noexce
             rotate();
             return RefusalAction::CLOSE_REPLAY;
         }
-        if (relistEligible(m_readMemoFree, frame.laterRecordings))
-        {
-            // R0 / R1: a halted re-scan walks past the bad copy into the later recordings (valid copies of e
-            // in a successor); BAD is derived only after the last recording
-            Relist &r = m_relist[m_current];
-            if (r.e != e() && !disabled(Rule::MARKER_NEVER_RESET))
-            {
-                r = Relist{};
-                r.e = e();
-                r.holedKey = frame.key;
-            }
-            if (!r.badAtE)
-            {
-                r.badAtE = true;
-                r.bad = badFor(frame.reason);
-            }
-            taint(m_current, frame.key);
-            if (frame.laterRecordings)
-            {
-                if (!r.walking)
-                {
-                    r.walking = true;
-                    BridgeMetrics::add(m_metrics.haltRelists[m_current]);
-                    ++m_relistsSinceHalt;
-                }
-                r.skipKey = frame.key; // a recording bad before (or at) e delivers nothing: the rest is consumed
-                m_consumedPosition = frame.endPosition;
-                return RefusalAction::SKIP_AND_CONTINUE;
-            }
-            r.successorsTried = true;
-        }
         Verdict v;
         v.kind = VerdictKind::BAD;
         v.bad = badFor(frame.reason);
         v.seq = frame.hasPeek ? frame.peek.journalSeq : 0;
+        v.provesE = provesE(frame);
         setVerdict(m_current, v);
         rotate();
     }
@@ -748,15 +633,15 @@ SourceCommand BridgeDomain::takeSourceCommand() noexcept
         }
         m_switchInFlight = true;
         m_switchTarget = cmd.index;
-        m_attached = false;
+        m_read.attached = false;
         m_sourceSince = m_now;
     }
     else
     {
-        m_acceptedSinceAttach = false;
-        m_attached = false; // frames resume at the new onAttached
+        m_read.acceptedSinceAttach = false;
+        m_read.attached = false; // frames resume at the new onAttached
     }
-    m_resumePending = true;
+    m_read.resumePending = true;
     m_dwellRunning = false;
     return cmd;
 }
@@ -767,47 +652,86 @@ void BridgeDomain::switchDone(std::size_t source) noexcept
 {
     m_switchInFlight = false;
     m_current = source;
-    m_attached = false;
-    m_live = false;
-    m_exhausted = false;
-    m_acceptedSinceAttach = false;
-    m_resumePending = true;
+    m_read = Read{};
+    m_progressAt = m_now;
+    m_presentHolds = 0;
     m_sourceSince = m_now;
     m_dwellRunning = false;
 }
 
+void BridgeDomain::beginRead(Read &read, const archive::AttachInfo &info) noexcept
+{
+    read.attached = true;
+    read.live = true;
+    read.exhausted = false;
+    if (read.resumePending)
+    {
+        if (info.source < m_settings.sourceCount)
+        {
+            forgetPassed(info.source, 0);
+        }
+        read.acceptedSinceAttach = false; // a read from a resume point; going on in the next recording keeps the flag
+        read.admittedAny = false;         // Per read, as acceptedSinceAttach
+        read.resumePending = false;
+        read.ownEpochSeen = info.fromProof || !info.memoFree; // a memo resume (proof meEpoch == E) implies own-epoch frames
+        read.memoFree = info.memoFree;
+    }
+    else if (info.source < m_settings.sourceCount && info.recording.name.named())
+    {
+        EntryCopy &passed = m_passed[info.source];
+        if (info.recording.name.start <= passed.last.seq && !(info.recording.key == passed.last.key))
+        {
+            passed.last.seq = 0; // the read goes on in a recording that writes that record anew
+        }
+        if (info.recording.name.start <= passed.id.seq && !(info.recording.key == passed.id.key))
+        {
+            passed.id.seq = 0;
+        }
+    }
+    // A new genesis takes back every older recording, so none of the bound epoch is read: its name still says that this
+    // is the same member under another genesis, not a foreign journal.
+    if (info.source < m_settings.sourceCount && 0 != m_syncEpoch && !disabled(Rule::OLD_GENESIS_NOT_SEEN))
+    {
+        for (const archive::Recording &r : m_memo.chain(info.source))
+        {
+            read.ownEpochSeen = read.ownEpochSeen || (r.name.named() && r.name.genesis == m_syncEpoch);
+        }
+    }
+    read.attachMemoFree = info.memoFree;
+    read.key = info.recording.key;
+    if (info.source < m_settings.sourceCount && VerdictKind::REFUSED_STATIC == m_verdicts.at(info.source).kind)
+    {
+        m_verdicts.clearSource(info.source); // the source attached again: its static refusal is over
+    }
+}
+
 void BridgeDomain::onAttached(const archive::AttachInfo &info) noexcept
 {
+    if (scouting(info.source))
+    {
+        beginRead(m_scout.read, info);
+        m_scout.movedAt = m_now;
+        m_scout.heldSeq = 0;
+        return;
+    }
     if (m_switchInFlight && info.source == m_switchTarget)
     {
         switchDone(info.source);
     }
+    if (info.source != m_current && !disabled(Rule::STRAY_ATTACH_FOLLOWED))
+    {
+        return; // a scout closed in this same step: its source is still attached until the command is executed
+    }
     m_current = info.source;
     m_consumedPosition = info.from;
-    m_attached = true;
-    m_live = true;
-    m_exhausted = false;
-    if (m_resumePending)
-    {
-        if (info.source < m_settings.sourceCount)
-        {
-            m_relist[info.source].walking = false; // A walk lives on the read it began on
-            m_relist[info.source].skipKey = {};
-        }
-        m_acceptedSinceAttach = false; // a read from a resume point; a successor attach keeps the flag
-        m_admittedAny = false;         // Per read, as m_acceptedSinceAttach
-        m_resumePending = false;
-        m_ownEpochSeen = info.fromProof || !info.memoFree; // a memo resume (proof meEpoch == E) implies own-epoch frames
-        m_readMemoFree = info.memoFree;
-    }
-    m_attachMemoFree = info.memoFree;
+    beginRead(m_read, info);
+    m_presentHolds = 0; // it is read again: a record it had before counts when it delivers it again
     m_sourceSince = m_now;
     m_dwellRunning = false;
-    m_readKey = info.recording.key;
-    m_expectFirstSeq = info.from == info.recording.startPosition;
-    if (info.source < m_settings.sourceCount && VerdictKind::REFUSED_STATIC == m_verdicts.at(info.source).kind)
+    if (info.memoFree && !m_awaitSync && !m_switchInFlight && SourceCommandKind::NONE == m_command.kind &&
+        m_memo.coldStartMoved(m_current, info.recording.key) && !disabled(Rule::EARLY_ATTACH_KEPT))
     {
-        m_verdicts.clearSource(info.source); // the source attached again: its static refusal is over
+        requestReattach(); // asked for before the cursor was known: the read starts at the cursor's recording
     }
 }
 
@@ -818,19 +742,32 @@ void BridgeDomain::onRecordingEnded(std::size_t, const archive::Recording &) noe
 
 void BridgeDomain::onChainEmpty(std::size_t source) noexcept
 {
+    if (scouting(source))
+    {
+        m_scout.read.exhausted = true;
+        return;
+    }
     if (m_switchInFlight && source == m_switchTarget)
     {
         switchDone(source);
     }
     if (source == m_current)
     {
-        m_exhausted = true;
+        m_read.exhausted = true;
     }
 }
 
 void BridgeDomain::onChainExhausted(std::size_t source) noexcept
 {
     onChainEmpty(source);
+}
+
+void BridgeDomain::onArchiveWait(std::size_t source, archive::ArchiveWait wait, const archive::RecordingKey &) noexcept
+{
+    if (source < m_settings.sourceCount)
+    {
+        m_archiveWaits[source] = wait;
+    }
 }
 
 void BridgeDomain::onSourceRefused(std::size_t source, const archive::Recording &) noexcept
@@ -845,10 +782,15 @@ void BridgeDomain::onSourceRefused(std::size_t source, const archive::Recording 
     }
     Verdict v;
     v.kind = VerdictKind::REFUSED_STATIC;
+    if (scouting(source))
+    {
+        scoutVerdict(v);
+        return;
+    }
     setVerdict(source, v);
     if (source == m_current)
     {
-        m_attached = false;
+        m_read.attached = false;
         rotate();
     }
 }
@@ -860,57 +802,77 @@ void BridgeDomain::onFault(const archive::SourceFault &fault) noexcept
         return;
     }
     const std::size_t s = fault.source;
+    if (scouting(s))
+    {
+        m_scout.read.live = false;
+        m_scout.read.attached = false;
+        m_scout.read.resumePending = true;
+        m_scout.heldSeq = 0;
+        Verdict v;
+        if (feeding() && faultVerdict(fault, m_scout.read, v))
+        {
+            scoutVerdict(v);
+        }
+        return;
+    }
     if (m_switchInFlight && s == m_switchTarget)
     {
         switchDone(s);
     }
     if (s == m_current)
     {
-        m_live = false;
-        m_attached = false;
-        m_resumePending = true; // the follower backs off and resumes from the memo
+        m_read.live = false;
+        m_read.attached = false;
+        m_read.resumePending = true; // the follower backs off and resumes from the memo
+        m_presentHolds = 0;
     }
     if (!feeding() || s != m_current)
     {
         return;
     }
     Verdict v;
+    if (faultVerdict(fault, m_read, v))
+    {
+        setVerdict(s, v);
+        rotate();
+    }
+}
+
+// The verdict a fault of a running read is worth, if any (transient ones count strikes first).
+bool BridgeDomain::faultVerdict(const archive::SourceFault &fault, const Read &read, Verdict &v) noexcept
+{
+    const std::size_t s = fault.source;
     auto unreachable = [&]() {
         v.kind = VerdictKind::UNREACHABLE;
         v.fault = fault.kind;
         m_strikes[s] = 0;
-        setVerdict(s, v);
-        rotate();
+        return true;
     };
     switch (fault.kind)
     {
         case FaultKind::NONE:
         case FaultKind::FATAL:          // the conductor is exiting the process
         case FaultKind::SCHEMA_REFUSED: // the verdict came from onRefused
-            return;
+            return false;
         case FaultKind::CONNECT_FAILED:
         case FaultKind::LIST_FAILED:
         case FaultKind::ARCHIVE_GONE:
         case FaultKind::NEVER_CONNECTED:
         case FaultKind::ARCHIVE_ERROR:
-            unreachable();
-            return;
+            return unreachable();
         case FaultKind::MALFORMED_EXTENT:
             if (disabled(Rule::MALFORMED_AS_UNREACHABLE))
             {
-                unreachable();
-                return;
+                return unreachable();
             }
             v.kind = VerdictKind::BAD;
             v.bad = BadReason::MALFORMED_EXTENT;
-            setVerdict(s, v);
-            rotate();
-            return;
+            return true;
         case FaultKind::POSITION_REJECTED:
         case FaultKind::RESUME_BELT:
             if (!disabled(Rule::MEMO_FAULT_STRIKES))
             {
-                return; // Invalidated the memo and re-reads memo-free; not a strike
+                return false; // Invalidated the memo and re-reads memo-free; not a strike
             }
             [[fallthrough]];
         case FaultKind::REPLAY_STORAGE:
@@ -923,19 +885,19 @@ void BridgeDomain::onFault(const archive::SourceFault &fault) noexcept
         case FaultKind::STALL_BOUNDED_STUCK:
             if (++m_strikes[s] >= m_settings.transientStrikes && !disabled(Rule::STRIKES_OFF))
             {
-                unreachable();
+                return unreachable();
             }
-            return;
+            return false;
         case FaultKind::SEQ_REGRESSION_IN_RECORDING:
-            if (m_attachMemoFree && ++m_regressions[s] >= 2 && !disabled(Rule::S6_OFF))
+            if (read.attachMemoFree && ++m_regressions[s] >= 2 && !disabled(Rule::S6_OFF))
             {
                 v.kind = VerdictKind::BAD;
                 v.bad = BadReason::SEQ_REGRESSION;
-                setVerdict(s, v);
-                rotate();
+                return true;
             }
-            return;
+            return false;
     }
+    return false;
 }
 
 // ------------------------------------------------------------------ failover (8.1-8.4)
@@ -950,6 +912,7 @@ void BridgeDomain::setVerdict(std::size_t source, Verdict v) noexcept
             BridgeMetrics::add(m_metrics.sourceBad[static_cast<std::size_t>(v.bad)]);
         }
         logVerdict(source, m_verdicts.at(source));
+        noteUnusable(source, v);
     }
     publish();
 }
@@ -960,6 +923,7 @@ void BridgeDomain::requestSwitch(std::size_t index, bool failover) noexcept
     {
         return;
     }
+    closeScout();
     m_command.kind = SourceCommandKind::SWITCH;
     m_command.index = index;
     BridgeMetrics::add(failover ? m_metrics.sourceFailovers : m_metrics.sourceParks);
@@ -1017,6 +981,17 @@ void BridgeDomain::rotate() noexcept
     if (lanePastLast() && !disabled(Rule::ROTATE_PAST_CURSOR))
     {
         fence(FenceTrigger::LANE_AHEAD, false); // Another lane is past last: a sync from C'
+        return;
+    }
+    if (!silenceDecides() && VerdictKind::BEHIND == m_verdicts.at(m_current).kind && !disabled(Rule::SILENCE_IS_PROOF))
+    {
+        runDecision(); // a healthy source is never left to look elsewhere: the scout judges the others
+        return;
+    }
+    if (m_scout.open && m_scout.read.attached && VerdictKind::UNKNOWN == m_verdicts.at(m_scout.source).kind)
+    {
+        takeOver(); // the followed source is unusable and the scout's is attached and good: no detour, no dark time
+        BridgeMetrics::add(m_metrics.sourceFailovers);
         return;
     }
     const std::size_t n = m_settings.sourceCount;
@@ -1086,7 +1061,7 @@ void BridgeDomain::runDecision() noexcept
         case DecisionRow::HOLE_GRACE:
             m_waitRow = d.row;
             m_degraded |= bit(Degraded::HOLE_WITH_LAGGING_SOURCE);
-            if (NO_SOURCE != d.target && d.target != m_current)
+            if (NO_SOURCE != d.target && d.target != m_current && VerdictKind::BEHIND != m_verdicts.at(m_current).kind)
             {
                 requestSwitch(d.target, false);
             }
@@ -1125,8 +1100,8 @@ void BridgeDomain::behindDwell() noexcept
         return;
     }
     const bool paused = m_lastLimit <= 0 || SourceCommandKind::NONE != m_command.kind || m_switchInFlight;
-    const bool live = (m_attached && m_live) || m_exhausted;
-    const bool backlogZero = m_exhausted || m_archive.sourceBacklogBytes.load(std::memory_order_relaxed) <= 0;
+    const bool live = (m_read.attached && m_read.live) || m_read.exhausted;
+    const bool backlogZero = m_read.exhausted || m_archive.sourceBacklogBytes[m_current].load(std::memory_order_relaxed) <= 0;
     const TimePoint earliest = m_sourceSince +
         (disabled(Rule::DWELL_FROM_ATTACH) ? std::chrono::milliseconds(0) : m_settings.probeInterval);
     if (paused || !live || !backlogZero || !m_stager.empty() || m_now < earliest ||
@@ -1143,16 +1118,11 @@ void BridgeDomain::behindDwell() noexcept
     }
     if (m_now - m_dwellStart >= m_settings.behindDwell)
     {
+        if (!silenceDecides() && !(recordKnownToExist() && othersJudged()) && !disabled(Rule::SILENCE_IS_PROOF))
+        {
+            return; // a quiet source, nothing says a record is missing: it stays, and the dwell stays expired
+        }
         m_dwellRunning = false;
-        if (!m_halt.active && stepBackDue(m_current, nullptr))
-        {
-            stepBack(m_current); // R2: the successor ended at f, an earlier recording holds f + 1
-            return;
-        }
-        if (taintVerify(m_current))
-        {
-            return; // BEHIND on a tainted source's non-linear read is verified first
-        }
         Verdict v;
         v.kind = VerdictKind::BEHIND;
         setVerdict(m_current, v);
@@ -1192,11 +1162,14 @@ void BridgeDomain::enterHalting(BridgeHalt halt, std::int64_t seen, std::int64_t
     m_command = {};
     if (m_rescan && m_halt.active)
     {
-        if (halt == m_halt.halt && e() == m_halt.e)
+        const bool sameDifference = m_halt.entryDiffers && BridgeHalt::SOURCE_SCHEMA == halt &&
+            !disabled(Rule::OTHER_HISTORY_HALTS_AGAIN); // the core has moved on with another bridge, and is halted for its own reasons
+        if ((halt == m_halt.halt && e() == m_halt.e) || sameDifference)
         {
             // 9.4 (b): the re-scan ended in the same verdict at the same e: back to HALTED, no new FeedHalt
             m_rescan = false;
             m_halt.foreignHead = BridgeHalt::SOURCE_SCHEMA == halt && foreignHeadEverywhere(); // This re-scan's verdicts
+            m_halt.entryDiffers = sameDifference || otherHistorySeen();
             if (m_halt.foreignHead)
             {
                 m_halt.foreignSchema = m_foreignSchema;
@@ -1220,11 +1193,11 @@ void BridgeDomain::enterHalting(BridgeHalt halt, std::int64_t seen, std::int64_t
     h.correlationId = nextCorrelation();
     h.needOffer = true;
     // Every source refused the first frame of its read (SCHEMA): the wire fields are unchanged (9.2),
-    // the halt is sticky (no successor walk, no report exit) and /health names it
+    // the halt is sticky (no report exit) and /health names it
     h.foreignHead = BridgeHalt::SOURCE_SCHEMA == halt && foreignHeadEverywhere();
+    h.entryDiffers = BridgeHalt::SOURCE_SCHEMA == halt && otherHistorySeen();
     h.foreignSchema = h.foreignHead ? m_foreignSchema : -1;
     m_halt = h;
-    m_relistsSinceHalt = 0;
     m_haltingSince = m_now;
     m_state = State::HALTING;
     publish();
@@ -1307,16 +1280,17 @@ void BridgeDomain::enterCoreRefused(std::int64_t refusedSeq) noexcept
     publish();
 }
 
-// The core says it lost a part of its own log (FeedPositionReport haltReason CORE_BEHIND). Its cursor is not the one this bridge streamed to, so nothing may be offered: no entry, no FeedHalt, no
-// re-scan. The bridge stays up and halted and re-reads the core's state at the halted interval; only a report with
-// another state ends the hold (onReport).
-void BridgeDomain::holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexcept
+// What the core reports leaves nothing to offer: no entry, no FeedHalt, no re-scan. CORE_BEHIND: it lost a part of its own
+// log, and its cursor is not the one this bridge streamed to. CORE_COMPARES_NOTHING: see nothingToCompare. The bridge stays
+// up and halted and re-reads the core's state at the halted interval; only a report with another state ends the hold
+// (onReport).
+void BridgeDomain::hold(BridgeHalt halt, std::int64_t cursor, std::int64_t epoch) noexcept
 {
     m_rescan = false;
     m_rescanPending = false;
     m_stormRetryPending = false;
     m_refusalFenceSinceSync = false;
-    if (m_halt.active && BridgeHalt::CORE_BEHIND == m_halt.halt)
+    if (m_halt.active && halt == m_halt.halt)
     {
         acceptReport(cursor, epoch);
         m_syncCursor = cursor;
@@ -1335,7 +1309,7 @@ void BridgeDomain::holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexc
         m_storm = StormRecord{};
         m_stormProbe = false;
         m_halt.active = true;
-        m_halt.halt = BridgeHalt::CORE_BEHIND;
+        m_halt.halt = halt;
         m_halt.e = cursor + 1;
         m_halt.syncEpoch = epoch;
         m_halt.correlationId = nextCorrelation(); // never sent: it tells this halt from the one before it
@@ -1344,6 +1318,23 @@ void BridgeDomain::holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexc
     }
     m_state = State::HALTED;
     m_nextPeriodicAt = m_now + m_settings.reportIntervalHalted;
+}
+
+// The core has applied records and knows none that a copy could be compared with. An unchanged count of differing records
+// says nothing then, and no journal can be shown to be the core's: a person has to look at it.
+bool BridgeDomain::nothingToCompare(std::int64_t cursor) const noexcept
+{
+    return cursor > 0 && 0 == m_comparable && !disabled(Rule::NOTHING_TO_COMPARE_AGREES);
+}
+
+void BridgeDomain::syncOrHold(std::int64_t cursor, std::int64_t epoch) noexcept
+{
+    if (nothingToCompare(cursor))
+    {
+        hold(BridgeHalt::CORE_COMPARES_NOTHING, cursor, epoch);
+        return;
+    }
+    beginNormalSync(cursor, epoch);
 }
 
 void BridgeDomain::keepHalt() noexcept
@@ -1374,6 +1365,10 @@ void BridgeDomain::leaveHalt(bool recovered) noexcept
 
 bool BridgeDomain::rescanReason() const noexcept
 {
+    if (m_halt.entryDiffers)
+    {
+        return !coreShowsDifference() && !disabled(Rule::OTHER_HISTORY_FOR_EVER);
+    }
     switch (m_halt.halt)
     {
         case BridgeHalt::GAP: return true;
@@ -1381,144 +1376,10 @@ bool BridgeDomain::rescanReason() const noexcept
         case BridgeHalt::EPOCH_MISMATCH: return disabled(Rule::RELIST_ON_EPOCH_HALT); // never (RED shape: re-scans)
         case BridgeHalt::CORE_REFUSED: // the storm retry has its own cadence (9.6)
         case BridgeHalt::CORE_BEHIND:  // only the core's report ends it
+        case BridgeHalt::CORE_COMPARES_NOTHING:
         case BridgeHalt::NONE: return false;
     }
     return false;
-}
-
-bool BridgeDomain::relistEligible(bool memoFree, bool laterRecordings) const noexcept
-{
-    (void)laterRecordings;
-    if (disabled(Rule::SUCCESSOR_WALK_OFF) || !memoFree)
-    {
-        return false; // a memo read verifies first (8.6): the walk is memo-free
-    }
-    if (!m_halt.active)
-    {
-        return disabled(Rule::SUCCESSOR_WALK_WHILE_STREAMING) && State::STREAMING == m_state; // RED shape only
-    }
-    if (!m_rescan)
-    {
-        return false; // only a re-scan (or the resumption sync it is) re-lists: bounded by haltRescan
-    }
-    if (m_halt.foreignHead)
-    {
-        return false; // A foreign journal head is never walked past (no successor of that journal)
-    }
-    return BridgeHalt::GAP == m_halt.halt || BridgeHalt::SOURCE_SCHEMA == m_halt.halt ||
-        (BridgeHalt::EPOCH_MISMATCH == m_halt.halt && disabled(Rule::RELIST_ON_EPOCH_HALT));
-}
-
-bool BridgeDomain::walkVerdict(std::size_t source, Verdict &v) noexcept
-{
-    if (!m_halt.active || !m_rescan || source >= m_settings.sourceCount)
-    {
-        return false;
-    }
-    Relist &r = m_relist[source];
-    if (!r.walking || r.e != e())
-    {
-        return false;
-    }
-    r.successorsTried = true;
-    if (r.badAtE)
-    {
-        // a walked recording refused its copy of e or a seq before it (R0): BAD (SOURCE_SCHEMA), never a GAP: "every
-        // recording lacks e or is bad before e" (5.1 R1)
-        v = Verdict{};
-        v.kind = VerdictKind::BAD;
-        v.bad = r.bad;
-        return true;
-    }
-    v = Verdict{};
-    v.kind = VerdictKind::HOLED;
-    v.seq = r.seen; // 5.2 item 4: the min over the recordings walked
-    return true;
-}
-
-void BridgeDomain::taint(std::size_t source, const archive::RecordingKey &key) noexcept
-{
-    m_tainted[source] = true;
-    m_taintRecording[source] = std::max(m_taintRecording[source], key.recordingId);
-}
-
-bool BridgeDomain::taintVerify(std::size_t source) noexcept
-{
-    // (R1 consequence): a re-scan walk went past a bad or stale recording of this source, so reads that are not
-    // linear (a memo resume, or the walk read itself once streaming) may sit beyond it. Before a HOLED / BEHIND / FOREIGN
-    // verdict on such a read is believed, ONE linear memo-free read from the chain start verifies it, once per (source, e):
-    // the bad recording then decides the admin class BAD as for any linear read (C9: never the genesis-only class by a
-    // detour). Also while halted: a GAP re-scan reads only the current source memo-free and rotates to the
-    // others by memo resume; only the halted re-scan's memo-free read is exempt, as it IS the walk (its verdict at e is
-    // walkVerdict's: BAD when a walked recording was bad, R0 / R1). The reset path is noteAccepted (C4).
-    if (disabled(Rule::TAINT_VERIFY_OFF) || source >= m_settings.sourceCount || !m_tainted[source])
-    {
-        return false;
-    }
-    if (m_halt.active && disabled(Rule::TAINT_HALTED_EXEMPT))
-    {
-        return false; // RED shape: the earlier exemption of every read while a halt is active
-    }
-    const bool linear = m_readMemoFree && (m_halt.active || !m_relist[source].walking);
-    if (linear || m_taintVerifiedAt[source] == e())
-    {
-        return false;
-    }
-    m_taintVerifiedAt[source] = e();
-    m_memo.invalidate(source, archive::MemoReason::HOLE_VERIFY);
-    BridgeMetrics::add(m_metrics.holeVerifications);
-    clearWait();
-    requestReattach();
-    return true;
-}
-
-bool BridgeDomain::walkSkips(std::size_t source, const archive::RecordingKey &key) const noexcept
-{
-    if (!m_halt.active || !m_rescan || source >= m_settings.sourceCount)
-    {
-        return false;
-    }
-    const Relist &r = m_relist[source];
-    return r.walking && r.e == e() && key == r.skipKey;
-}
-
-bool BridgeDomain::stepBackDue(std::size_t source, const archive::RecordingKey *key) const noexcept
-{
-    if (disabled(Rule::STEP_BACK_OFF) || source >= m_settings.sourceCount)
-    {
-        return false;
-    }
-    const Relist &r = m_relist[source];
-    // R2 (trigger): the successor delivered e..f (f = last), f + 1 is missing on it (a hole, or its end), and the
-    // HOLED verdict at e recorded seen <= f + 1: an earlier recording of the chain holds a seq in (e, f + 1]. HOLED only
-    // R2: a SOURCE_SCHEMA walk records no seen, so a FILL successor holding only a valid e re-halts
-    // SOURCE_SCHEMA at e + 1 (the linear truth is BAD); the runbook's fix for SOURCE_SCHEMA is a RESTART-shaped re-journal
-    // (documented in the runbook, not handled here)
-    if (!r.deliveredE || r.steppedBack || 0 == r.seen || r.seen > e() || e() > r.walkedMax || e() <= r.e)
-    {
-        return false;
-    }
-    return nullptr == key || !(*key == r.holedKey);
-}
-
-void BridgeDomain::stepBack(std::size_t source) noexcept
-{
-    Relist &r = m_relist[source];
-    r.steppedBack = true;
-    BridgeMetrics::add(m_metrics.haltStepbacks);
-    // the 8.6 pair: invalidate the source's memo, then REATTACH: a memo-free re-read from the chain start; seq <= f
-    // SKIPs, f + 1 is FORWARDed from the earlier recording, the successor is SKIPped when it is reached again
-    m_memo.invalidate(source, archive::MemoReason::HOLE_VERIFY);
-    clearWait();
-    requestReattach();
-}
-
-void BridgeDomain::resetRelist() noexcept
-{
-    if (!disabled(Rule::MARKER_NEVER_RESET))
-    {
-        m_relist.fill(Relist{});
-    }
 }
 
 bool BridgeDomain::foreignHeadEverywhere() const noexcept
@@ -1534,6 +1395,19 @@ bool BridgeDomain::foreignHeadEverywhere() const noexcept
     return true;
 }
 
+bool BridgeDomain::otherHistorySeen() const noexcept
+{
+    for (std::size_t i = 0; i < m_settings.sourceCount; ++i)
+    {
+        const Verdict &v = m_verdicts.at(i);
+        if (VerdictKind::BAD == v.kind && BadReason::OTHER_HISTORY == v.bad)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool BridgeDomain::haltExitReached(std::int64_t cursor) const noexcept
 {
     if (m_halt.foreignHead)
@@ -1541,6 +1415,10 @@ bool BridgeDomain::haltExitReached(std::int64_t cursor) const noexcept
         // A report never ends a foreign-head halt (the re-scan's exit (a) BDM:1641, the resumption rule's
         // and the halted report's exit); only a re-scan that reads a source whose head is readable does (noteForward)
         return false;
+    }
+    if (m_halt.entryDiffers)
+    {
+        return false; // another bridge feeds the core: that says nothing about the journal this one reads
     }
     switch (m_halt.halt)
     {
@@ -1551,6 +1429,7 @@ bool BridgeDomain::haltExitReached(std::int64_t cursor) const noexcept
             return !disabled(Rule::SCHEMA_PARK_FOREVER) && cursor >= m_halt.e;
         case BridgeHalt::EPOCH_MISMATCH:
         case BridgeHalt::CORE_BEHIND: // no cursor ends it: onReport does, when the core reports another state
+        case BridgeHalt::CORE_COMPARES_NOTHING:
         case BridgeHalt::NONE:
             return false;
     }
@@ -1628,7 +1507,9 @@ void BridgeDomain::wantQueryNow() noexcept
 
 void BridgeDomain::offerQueryFrame() noexcept
 {
-    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, m_frame, sizeof(m_frame), m_core.wire());
+    const bool states = CursorCheck::ASKED == m_check || disabled(Rule::QUERY_STATES_LAST_COUNT);
+    const std::size_t n = m_encoder.encodeQuery(m_query.correlationId, states ? m_differing : m_agreedCount, m_frame,
+        sizeof(m_frame), m_core.wire());
     if (0 == n)
     {
         m_fatal = Fatal::ENCODER_OVERFLOW;
@@ -1668,13 +1549,16 @@ void BridgeDomain::popAndProve(std::int64_t cursor) noexcept
             return;
         }
         const std::size_t source = disabled(Rule::RING_PROOF_CURRENT_SOURCE) ? m_current : r.sourceIndex;
-        (void)m_memo.prove(source, m_keys.key(r.sourceIndex, r.recordingKeyIndex), r.seq, m_syncEpoch, r.endPosition);
+        (void)m_memo.prove(source, m_keys.key(r.sourceIndex, r.recordingKeyIndex), r.seq, m_syncEpoch, r.endPosition,
+            r.startPosition);
     });
 }
 
 void BridgeDomain::acceptReport(std::int64_t cursor, std::int64_t epoch) noexcept
 {
-    m_memo.onReport(epoch, cursor);
+    // A read has to pass the record to compare, so none starts behind it: to the memo the core's cursor is there.
+    m_memo.onReport(epoch, 0 != m_comparable && !disabled(Rule::CURSOR_SKIPPED_ASKED) ? m_comparable : cursor);
+    m_compareStated = m_compareStated || m_comparable == m_compareAt;
     popAndProve(cursor); // with the epoch the entries were offered under (the sync's, before a new sync sets it)
     if (m_ring.empty() && (m_stager.empty() || disabled(Rule::KEYTABLE_CLEAR_WITH_STAGING)))
     {
@@ -1709,11 +1593,18 @@ void BridgeDomain::beginNormalSync(std::int64_t cursor, std::int64_t epoch) noex
         m_keysFull = false;
     }
     m_memo.beginSync();
-    resetRelist(); // successorsTried / steppedBack reset at every sync start (C4)
+    if (epoch != m_syncEpoch)
+    {
+        m_unusableAt.fill(0); // seqs of another journal
+        m_looks.fill(0);
+        m_lookAgainAt.fill(TimePoint{});
+    }
     m_syncCursor = cursor;
     m_last = cursor;
+    cursorEntrySync(epoch != m_syncEpoch);
     m_syncEpoch = epoch;
     m_offeredTail = cursor;
+    m_covered = cursor; // the sync's query went out behind everything sent before it
     ++m_syncs;
     BridgeMetrics::add(m_metrics.epochs);
     m_verdicts.clearDynamic();
@@ -1722,13 +1613,19 @@ void BridgeDomain::beginNormalSync(std::int64_t cursor, std::int64_t epoch) noex
     m_regressions.fill(0);
     m_strikes.fill(0);
     m_refusalVerifiedAt.fill(0);
-    m_taintVerifiedAt.fill(0);
     m_state = State::STREAMING;
     m_rescan = false;
     m_nextPeriodicAt = m_now + m_settings.reportInterval;
+    closeScout(); // its read position belongs to the old cursor
+    m_scoutRound = 0;
+    m_lookedAt.fill(0);
+    m_presentHolds = 0;
+    m_progressAt = m_now;
     // rewind the current source to the memo proof for C whenever it accepted a frame since its attach: its read
-    // position may be past C + 1, and the next frame would look like a hole
-    if (m_acceptedSinceAttach && !m_switchInFlight && SourceCommandKind::NONE == m_command.kind)
+    // position may be past C + 1, and the next frame would look like a hole. A cold read that began before the cursor was
+    // known goes on at the cursor's recording.
+    if ((m_read.acceptedSinceAttach || (m_read.attachMemoFree && m_memo.coldStartMoved(m_current, m_read.key))) &&
+        !m_switchInFlight && SourceCommandKind::NONE == m_command.kind)
     {
         requestReattach();
     }
@@ -1753,20 +1650,26 @@ void BridgeDomain::syncStart(std::int64_t cursor, std::int64_t epoch) noexcept
         m_halt = kept;
         m_state = State::HALTED;
         m_rescan = true;
+        if (kept.entryDiffers && !m_switchInFlight && SourceCommandKind::NONE == m_command.kind)
+        {
+            requestReattach(); // listed again; every record it can read on from is compared before it does
+            publish();
+            return;
+        }
         if (BridgeHalt::SOURCE_SCHEMA == kept.halt)
         {
-            // R0 / R1: the re-scan of a SOURCE_SCHEMA halt reads every source memo-free from its chain start (a
-            // memo resume could land past a bad copy below e in the very recording the walk must leave)
+            // R0: the re-scan of a SOURCE_SCHEMA halt reads every source memo-free from its chain start (a memo
+            // resume could land past a bad copy below e)
             for (std::size_t i = 0; i < m_settings.sourceCount; ++i)
             {
                 m_memo.invalidate(i, archive::MemoReason::HOLE_VERIFY);
             }
         }
-        if (!m_switchInFlight && SourceCommandKind::NONE == m_command.kind && !disabled(Rule::SUCCESSOR_WALK_OFF))
+        if (!m_switchInFlight && SourceCommandKind::NONE == m_command.kind)
         {
-            // R1: every re-scan re-lists the current source's chain (a successor recorded since the last listing
-            // is seen), even when nothing was accepted since the attach, and reads it memo-free from its start (the walk
-            // is memo-free; one listing per re-scan instead of a memo read followed by the 8.6 verification)
+            // every re-scan re-lists the current source's chain (a recording that gives e anew since the last listing
+            // is seen), even when nothing was accepted since the attach, and reads it memo-free from its start (one
+            // listing per re-scan instead of a memo read followed by the 8.6 verification)
             m_memo.invalidate(m_current, archive::MemoReason::HOLE_VERIFY);
             requestReattach();
         }
@@ -1859,6 +1762,14 @@ void BridgeDomain::syncStart(std::int64_t cursor, std::int64_t epoch) noexcept
         {
             leave = false; // A foreign-head halt is kept by a reconnect or a fence (x7-v3 "halt left")
         }
+        else if (m_halt.entryDiffers)
+        {
+            leave = epoch != m_halt.syncEpoch || (m_haveReport && cursor < m_C); // another core, or a restored one
+            if (leave)
+            {
+                forgetDifferences();
+            }
+        }
         else
         {
             leave = cursor < m_halt.e - 1 || epoch != m_halt.syncEpoch || (m_haveReport && cursor < m_C);
@@ -1940,11 +1851,16 @@ void BridgeDomain::fence(FenceTrigger trigger, bool external) noexcept
             return; // The outstanding query was offered after every earlier offer, its answer covers them
         }
     }
+    if (FenceTrigger::SETTLE_REJECTED_DIFFERS == trigger && m_awaitSync && !m_rescanPending)
+    {
+        return; // as above
+    }
     if (State::DOWN == m_state)
     {
         return; // onSessionUp queries
     }
     dropStaging();
+    m_check = CursorCheck::NONE;
     m_command = {};
     clearWait();
     if (State::HALTING == m_state || State::HALTED == m_state)
@@ -1964,7 +1880,7 @@ void BridgeDomain::fence(FenceTrigger trigger, bool external) noexcept
 }
 
 void BridgeDomain::streamingReport(std::int64_t cursor, std::int64_t epoch, std::int64_t covers,
-    std::int64_t previous) noexcept
+    std::int64_t previous, std::int64_t rise) noexcept
 {
     switch (periodicRule(cursor, epoch, covers, m_syncEpoch, previous))
     {
@@ -1981,13 +1897,18 @@ void BridgeDomain::streamingReport(std::int64_t cursor, std::int64_t epoch, std:
             break;
     }
     acceptReport(cursor, epoch); // rule 4: last does NOT move
+    m_covered = std::max(m_covered, covers);
     if (m_rescan && m_halt.active && haltExitReached(cursor) && !disabled(Rule::RESCAN_EXIT_A_OFF))
     {
         // A re-scan whose report shows the exit reached (9.4 (a): GAP C' >= seen - 1,
         // SOURCE_SCHEMA C' >= e) leaves the halt now, also at a quiet journal head where no record >= e is forwarded
         leaveHalt(true);
-        beginNormalSync(cursor, epoch);
+        syncOrHold(cursor, epoch);
         return;
+    }
+    if (cursorEntryAnswered(rise))
+    {
+        return; // halted, or a new sync
     }
     if (m_confirming)
     {
@@ -2039,7 +1960,7 @@ void BridgeDomain::haltedReport(std::int64_t cursor, std::int64_t epoch, std::in
     if (haltExitReached(cursor))
     {
         leaveHalt(true); // 9.4: the core decided (another lane, an operator fill or skip)
-        beginNormalSync(cursor, epoch);
+        syncOrHold(cursor, epoch);
         return;
     }
     relatchIfCleared(cursor);
@@ -2095,6 +2016,8 @@ void BridgeDomain::onReport(const FeedPositionReport &report, TimePoint now) noe
         m_coreHaltRaw = report.haltReasonRaw; // 4R rule 6: with a GAP record and a non-GAP slot, the higher exit class
     }
     const std::int64_t previous = m_haveReport ? m_C : -1;
+    const std::int64_t rise = noteDiffering(report);
+    m_comparable = report.lastComparableSeq;
     const std::int64_t cursor = report.lastAppliedJournalSeq;
     const std::int64_t epoch = report.meEpoch;
     const bool halted = State::HALTED == m_state || State::HALTING == m_state;
@@ -2112,11 +2035,20 @@ void BridgeDomain::onReport(const FeedPositionReport &report, TimePoint now) noe
         !disabled(Rule::CORE_BEHIND_HOLD_OFF))
     {
         m_awaitSync = false;
-        holdCoreBehind(cursor, epoch);
+        hold(BridgeHalt::CORE_BEHIND, cursor, epoch);
         publish();
         return;
     }
-    if (m_halt.active && BridgeHalt::CORE_BEHIND == m_halt.halt)
+    const bool held = m_halt.active &&
+        (BridgeHalt::CORE_BEHIND == m_halt.halt || BridgeHalt::CORE_COMPARES_NOTHING == m_halt.halt);
+    if ((held || m_awaitSync) && nothingToCompare(cursor))
+    {
+        m_awaitSync = false;
+        hold(BridgeHalt::CORE_COMPARES_NOTHING, cursor, epoch);
+        publish();
+        return;
+    }
+    if (held)
     {
         // the core reports another state: a sync from its cursor, as after a start
         m_awaitSync = false;
@@ -2134,12 +2066,12 @@ void BridgeDomain::onReport(const FeedPositionReport &report, TimePoint now) noe
     switch (m_state)
     {
         case State::STREAMING:
-            streamingReport(cursor, epoch, covers, previous);
+            streamingReport(cursor, epoch, covers, previous, rise);
             break;
         case State::HALTED:
             if (m_rescan)
             {
-                streamingReport(cursor, epoch, covers, previous);
+                streamingReport(cursor, epoch, covers, previous, rise);
                 if (m_rescan && m_halt.active)
                 {
                     relatchIfCleared(cursor); // a re-scan still holds the halt (no exit, no fence)
@@ -2194,6 +2126,18 @@ void BridgeDomain::onSettleRejected(const SettleRejected &reject, TimePoint now)
             break;
         case static_cast<std::uint8_t>(RejectReason::ME_EPOCH_MISMATCH):
             fence(FenceTrigger::SETTLE_REJECTED_EPOCH, false);
+            break;
+        case static_cast<std::uint8_t>(RejectReason::LANE_DIFFERS):
+            // A record of ours is not the one the core applied, and it books nothing more from us until the record at its
+            // cursor agrees. The reject of that comparison itself is left to the report behind it.
+            if (!disabled(Rule::LANE_DIFFERS_IGNORED))
+            {
+                m_mustAgree = true;
+                if (CursorCheck::ASKED != m_check)
+                {
+                    fence(FenceTrigger::SETTLE_REJECTED_DIFFERS, false);
+                }
+            }
             break;
         default:
             break; // counted only: the core latched SETTLE_REFUSED, the next report's C' < coversSeq fences
@@ -2268,6 +2212,7 @@ void BridgeDomain::onSessionDown(TimePoint now) noexcept
 {
     m_now = now;
     dropStaging();
+    m_check = CursorCheck::NONE;
     m_query.reset();
     m_registered = false;
     m_reportThisTerm = false;
@@ -2396,6 +2341,7 @@ void BridgeDomain::tick(TimePoint now) noexcept
         }
         behindDwell();
     }
+    scoutTick();
     publish();
 }
 

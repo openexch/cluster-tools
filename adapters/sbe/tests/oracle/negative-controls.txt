@@ -6,3 +6,5 @@ RealCoreOracleTest.theRealCoreEndsInTheCleanStateAcrossRestartsElectionsAndParti
 # trade tick (its mark stays), must each show.
 RealCoreOracleTest.aHoleOnEverySourceHaltsGapAtTheCleanPrefixAndRecoversAfterTheFill|ORACLE_EQUAL_BALANCES|one balance is one unit higher than the clean run's|CORE STATE: after a trade in every market
 RealCoreOracleTest.aHoleOnEverySourceHaltsGapAtTheCleanPrefixAndRecoversAfterTheFill|ORACLE_LAST_MARKET_TICK|the mark of the last market is left uncleared|CORE STATE: after a trade in every market
+# A core that names no record to compare: taken for an agreement, the feed goes on unproven.
+RealCoreOracleTest.aCoreWithoutARecordToCompareIsNotFedUntilItNamesOneAgain|NOTHING_TO_COMPARE_AGREES|the feed goes on although nothing was compared|CHECK( nothingOffered )

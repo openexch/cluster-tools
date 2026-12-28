@@ -5,7 +5,6 @@ emptyGenesisRecordingThenData|CHAIN_EMPTY_ROW,CHAIN_DRAINED_ROW|the archive refu
 chainFollowAcrossRecordingsAndSuccessor|FOLLOW_ROW7A_IMAGE_END_PROBE|IMAGE_LOST about 1 s after STOP|a source fault was counted
 replayToEphemeralPortResolvesBeforeStartReplay|ADAPTER_RESOLVE_ENDPOINT|port-0 channel sent: no image|no frames with local host
 neverConnected15s|FOLLOW_ROW8_NEVER_CONNECTED,FOLLOW_ROW13_ARCHIVE_ERROR|the follower waits silently|a silent idle
-invokerRunsWhileArchiveCallBlocks|ADAPTER_INVOKER|keepalive gap about 5 s|the keepalive gap reached
 detachStopsReplayFreeingTheSlot|ADAPTER_STOP_REPLAY|REPLAY_OPEN{max_replays} on re-attach|a replay leaked
 rejectedRememberedPositionClearsProofs|MEMO_POSITION_REJECTED|the same position is retried forever|data lost after the rejection
 capacityRejectionKeepsProofs|MEMO_CAPACITY_CLEARS|proofs cleared: rescan from chain start|the capacity rejection cleared the proof
@@ -23,3 +22,5 @@ authenticatedReaderFollowsWithoutStopReplay|ADAPTER_READER_NO_STOP_REPLAY|the re
 authenticatedReaderFollowsWithoutStopReplay|ADAPTER_CREDENTIALS|the connect request carries no credentials: rejected at connect|the reader was not admitted
 strayImageOnReplayPortIsIgnored|ADAPTER_REPLAY_IMAGE_FILTER|every image of the replay subscription is polled: the stray frames are delivered|a frame of the stray image was delivered
 readerReconnectBackoffCoversReplayTimeout|ADAPTER_READER_BACKOFF|the reader retries the connect after the 1 s backoff|the reader retried before the 5 s backoff
+theLostTailIsNotRead|AUTHORITY_NEWEST_MUST_RUN|a stopped newest recording is read before the next start is known|a stopped newest recording is not waited for
+theLostTailIsNotRead|AUTHORITY_END_SEQ|the old recording is read to its end|the old recording was read past the new start

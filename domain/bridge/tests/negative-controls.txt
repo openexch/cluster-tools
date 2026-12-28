@@ -5,7 +5,7 @@
 # without the variable and requires it to pass.
 #
 # 13.1 CursorTableTest
-CursorTableTest.skipBelowLastNeverOffers|FORWARD_GREATER|seq > last forwards: the record after the hole is offered|CHECK( feed == 0 )
+CursorTableTest.skipBelowLastNeverOffers|FORWARD_GREATER|seq > last forwards: the record after the hole is offered|CHECK( d.rec(TEMPLATE_TRADE, 12) == SinkAction::ABORT )
 CursorTableTest.terminalBelowCursorNeverForwarded|TERMINAL_INCLUSIVE|the Java inclusive terminal boundary re-offers the 63 at the cursor|CHECK( feed == 0 )
 CursorTableTest.bridgeRestart3xSendsNothingBelowCursor|SKIP_OFF|records at or below the cursor are offered again after a restart|CHECK_FALSE( below )
 CursorTableTest.holeIsNeverForwarded|FORWARD_GREATER|the record after a hole is offered|CHECK( offered == std::vector<std::int64_t>{ 1, 2 } )
@@ -13,10 +13,12 @@ CursorTableTest.epochMismatchHalts|EPOCH_CHECK_OFF|records of the new epoch are 
 CursorTableTest.foreignEpochOnOneSourceFailsOver|EPOCH_DIRECT_HALT|one foreign node halts EPOCH_MISMATCH (genesis only) although the other has e|CHECK( halt == BridgeHalt::NONE )
 CursorTableTest.unboundSyncAdoptsTheEpochOfSeqOne|ADOPT_OFF|no epoch is adopted, a later foreign record is offered|CHECK_FALSE( sixOffered )
 CursorTableTest.unboundSeqOneMustBeEngineConfig|HEAD_RULE_OFF|the 61 at seq 1 is offered and latches the core SOURCE_UNBOUND (genesis only)|CHECK( latch == 0 )
+CursorTableTest.aMarketAddedIsNeverTheHeadOfAJournal|HEAD_RULE_OFF|the 69 at seq 1 is offered to an unbound core|CHECK( feed == 0 )
 CursorTableTest.invalidReportsAreRefused|REPORT_VALIDATION_OFF|an invalid report starts a sync|CHECK( state == State::SYNCING )
 # 13.2 StagingTest
 StagingTest.recordBytesReachTheEncoderUnchanged|STAGE_TRUNCATES|the staged copy loses its last byte|CHECK( seen == sent )
 StagingTest.outcomeIsForwardedAndFlushesStagedTrades|FLUSH_BEFORE_NON_TRADE_OFF|the outcome overtakes the staged trades|CHECK( templates == std::vector<std::uint16_t>{ 62, 64 } )
+StagingTest.aMarketAddedIsForwardedAloneAfterTheStagedTrades|FLUSH_BEFORE_NON_TRADE_OFF|the added market overtakes the staged trades|CHECK( templates == std::vector<std::uint16_t>{ 62, 69, 61 } )
 StagingTest.capSixtyFourSplits|CAP_OFF|65 trades travel in one 62|CHECK( templates == std::vector<std::uint16_t>{ 62, 61 } )
 StagingTest.emptyPollFlushes|IDLE_FLUSH_OFF|a partial batch waits for the next record|CHECK( offers == 1 )
 StagingTest.flushBeforeHaltAndBeforeSwitch|PRE_SWITCH_FLUSH_OFF|the switch is released with trades staged|CHECK( held.kind == SourceCommandKind::NONE )
@@ -36,7 +38,8 @@ ReportRuleTest.cursorAboveLastDoesNotMoveLast|LAST_FOLLOWS_REPORT|a report above
 # 13.5 RotationTest
 RotationTest.holeOnOneSourceFailsOver|ROTATION_OFF|a hole on one source halts GAP at once|CHECK( noHalt )
 RotationTest.holeOnEverySourceHaltsGap|GAP_SEEN_MAX|GAP names the largest seen, not the earliest reach point|CHECK( fh.seen == 12 )
-RotationTest.holeFromAMemoReadIsVerifiedFirst|HOLE_VERIFY_OFF|a memo-read hole is believed: a false GAP|CHECK( noFalseGap )
+RotationTest.anAttachNobodyAskedForIsNotFollowed|STRAY_ATTACH_FOLLOWED|the late attach of a scout closed in the same step is taken for the followed source: the lane reads one source and waits for another|CHECK( d.domain->current() == 0 )
+RotationTest.holeFromAMemoReadIsVerifiedFirst|HOLE_VERIFY_OFF|a hole that a resumed read met is believed at once|CHECK( verified )
 RotationTest.badFrameFailsOverFirst|ROTATION_OFF|a bad frame on one source halts at once|CHECK( halt == BridgeHalt::NONE )
 RotationTest.fragmentedFrameHalts|ROTATION_OFF|FRAGMENTED on one source halts at once|CHECK( oneSource == BridgeHalt::NONE )
 RotationTest.schema3RecordHaltsSourceSchema|REFUSAL_IGNORED|the schema 3 record is skipped like Java T5 (a GAP after it)|CHECK( fh.reason == HaltReason::SOURCE_SCHEMA )
@@ -50,10 +53,23 @@ RotationTest.malformedExtentEverywhereHaltsSchema|MALFORMED_AS_UNREACHABLE|degra
 RotationTest.positionRejectedIsNotAStrike|MEMO_FAULT_STRIKES|memo faults make a source unreachable|CHECK( cmd.kind == SourceCommandKind::NONE )
 RotationTest.rotationWithLaneAheadFencesInsteadOfRotating|ROTATE_PAST_CURSOR|a rotation past the cursor (a cold walk per failover)|CHECK_FALSE( switched )
 # 13.6 BehindTest
-BehindTest.deadNodeAtItsHeadFailsOverAfterDwell|BEHIND_OFF|zero forwards forever on a node at its head (the 08-12 zombie)|CHECK( done )
-BehindTest.quietFeedIsNotDegradedAndRotatesAtMostOncePerMinute|BEHIND_RESCAN_OFF|a rotation every dwell in a quiet market|CHECK( failovers <= 6 )
 BehindTest.holeWithLaggingSourceWaitsThenHalts|GRACE_OFF|a hole with a lagging source halts at once|CHECK( noHalt )
-BehindTest.allBehindParksOnTheLastLiveSource|BEHIND_PARK_FIRST_CONFIGURED|parked on the dead first node: the first post-quiet e waits for a rescan|CHECK( latency <= 10'000ms )
+BehindTest.deadNodeAtItsHeadFailsOverAfterDwell|SCOUT_OFF|zero forwards forever on a node at its head (the 08-12 zombie)|CHECK( done )
+SourceGapTest.quietMarketWithADeadArchiveKeepsAFollowedSource|SILENCE_IS_PROOF|a quiet market with one dead archive: a third of the time without a followed source|CHECK( g.unfollowed == 0ms )
+SourceGapTest.aTradeAfterAQuietStretchArrivesAtOnce|SILENCE_IS_PROOF|a trade waits for a dead archive's connect timeout|CHECK( took <= 50ms )
+ScoutTest.aLaggingSourceIsLeftOnlyForTheRecordItself|SCOUT_OFF|a lagging source is never left|CHECK( noticed )
+ScoutTest.aRepairedMemberIsFoundAlthoughItWasUnusable|SCOUT_UNUSABLE_FOR_GOOD|a member found unusable is never looked at again: the feed stands still without a halt|CHECK( found )
+ScoutTest.aRefusedOfferOfANonTradeMovesNothing|SCOUT_ADOPT_BLIND|the old source is released for a record that did not go out|CHECK( stillThere )
+ScoutTest.theOldSourceDeliversDuringTheGraceOrInTheSameStep|SCOUT_GRACE_OFF|a switch for every few milliseconds of difference|CHECK( early )
+ScoutTest.aRecordOfAnotherEpochIsNotTheMissingOne|SCOUT_ANY_EPOCH|a record of another epoch is forwarded as the missing one|CHECK( own )
+ScoutTest.theCoreAheadMakesTheVisitsShort|SCOUT_NEVER_HURRIES|30 s per source although a record is known to be missing|CHECK( took <= 8'000ms )
+ScoutTest.openingsAreRare|SCOUT_CLOSES_AT_ONCE|one replay opened and closed per order|CHECK( one )
+ScoutTest.holesElsewhereNeverHaltABridgeWhoseSourceDelivers|SCOUT_VERDICT_HALTS|holes on the other members halt a bridge whose source delivers|CHECK( goesOn )
+ScoutTest.holesElsewhereNeverHaltABridgeWhoseSourceDelivers|SCOUT_LOOKS_AGAIN_AT_ONCE|a member with a lasting hole is opened and read from its chain start once per record|CHECK( rarely )
+ScoutTest.holesElsewhereNeverHaltABridgeWhoseSourceDelivers|SCOUT_DURING_A_SWITCH|the switch never completes: the bridge stands still without a halt|REQUIRE( halts )
+ScoutTest.aRealLossWithALaggingSourceStillHalts|SCOUT_VERDICT_OFF|a real loss leaves the bridge waiting without a halt|CHECK( halted )
+BehindTest.beforeAnyEpochEmptySourcesAreLookedAtOncePerMinute|BEHIND_RESCAN_OFF|a rotation every dwell before the first record|CHECK( failovers <= 6 )
+BehindTest.allBehindParksOnTheLastLiveSource|BEHIND_PARK_FIRST_CONFIGURED|parked on the first source, not on the one that delivered last|CHECK( d.target == 1 )
 BehindTest.dwellStartsAfterTheFirstProbe|DWELL_FROM_ATTACH|the previous source's backlog makes the new one BEHIND|CHECK( b == VerdictKind::UNKNOWN )
 # 13.7 HaltMachineTest
 HaltMachineTest.feedHaltFieldsObeyD3a|HALT_FIELDS_ZERO|GAP with seen == expected (the core refuses it INVALID)|CHECK( valid )
@@ -72,48 +88,63 @@ FenceTest.everyTriggerStopsOffersDropsStagingRequeriesAndRewinds|FENCE_OFF|offer
 FenceTest.settleRejectedBurstIsOneFence|FENCE_PER_REJECT|one query (and one storm count) per SettleRejected|CHECK( queries == 1 )
 FenceTest.haltedFenceBelowEMinusOneRefeeds|HALT_KEEP_ALWAYS|records below e lost with the old leader are never re-sent|CHECK( state == State::STREAMING )
 FenceTest.noFeedOfferBeforeRegistration|REGISTRATION_GATE_OFF|a feed offer before the new term's registration|CHECK_FALSE( streamingBeforeRegistration )
-MetricsTest.recordingStartStepBackIsCounted|STEPBACK_COUNTER_OFF|the step-back goes uncounted|CHECK( stepbacks == 1 )
 # 13.10 BridgeDomainPropertyTest (400 seeds in this run; the expected text is the first failing run's property)
 BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|FORWARD_GREATER|(a)/(b): a hole is forwarded|was due
 BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|ROTATION_OFF|(c): a false GAP while another source has e|although a memo-free read delivers it
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|BEHIND_OFF|(d): a live process doing no work while a source has e|a clean source exists but the core stopped
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|Q2_GAP|(c): a mixed rotation halts GAP|with a bad or foreign source
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|HOLE_VERIFY_OFF|(c): a memo-read hole believed: a false GAP|although a memo-free read delivers it
+BridgeDomainPropertyTest.laggingSourceSeedsNeverHaltWhileASourceHasTheRecord|BEHIND_OFF|(d): a live process doing no work while a source has e|a clean source exists but the core stopped
+BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|Q2_GAP|(c): a mixed rotation halts GAP|GAP at
 BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|FENCE_OFF|(b): offers continue after a lost tail|above cursor + 1
 BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|STORM_GUARD_OFF|(i): an unbounded re-offer loop|the refused seq was offered
 # (j) judges the journal at the v1/v2 halt (an R1 walk can now recover a seq-1 hole filled later), so this RED
 # meets (d) first: the genesis race parks the bridge CORE_REFUSED with a clean source
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|UNBOUND_COUNTS_AS_STORM|(j)/(d): the genesis race ends in a CORE_REFUSED park|a clean source exists but the core stopped at 0
+BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|UNBOUND_COUNTS_AS_STORM|(j)/(d): the genesis race ends in a CORE_REFUSED park|a halt during the core's behaviour 1/2 phase
 # the 2026-10-31 review fixes
 LaggedEgressTest.holeOnEverySourceHaltsGapUnderEgressLag|CONFIRM_REQUERY|BLOCKER-1: with an egress lag the bridge re-queries on every redelivery and never halts|CHECK( halted )
 LaggedEgressTest.gapRescanUnderALongLagIssuesABoundedNumberOfQueries|CONFIRM_REQUERY|BLOCKER-1: a GAP re-scan floods the core log with queries|CHECK( queries < 300 )
 StormGuardTest.stormRetriesAnUntriedSourceOnceItsCopyArrives|STORM_TRIED_AT_SWITCH|A behind source counts as tried, CORE_REFUSED parks for good|CHECK( cursor == 20 )
 StormGuardTest.stormRotationNeverTargetsTheCurrentSource|STORM_TARGETS_CURRENT|A SWITCH to the current source drops the rewind|CHECK( rotations == 0 )
 CursorTableTest.staleOldEpochPrefixOnEveryNodeNeverLatchesGenesisOnly|STALE_PREFIX_FOREIGN|A stale prefix on every node latches the core genesis-only|CHECK( latch != static_cast<std::uint8_t>(HaltReason::EPOCH_MISMATCH) )
-RotationTest.refusalFromAMemoReadIsVerifiedFirst|REFUSAL_VERIFY_OFF|a refusal on a memo read is believed: a false SOURCE_SCHEMA|CHECK_FALSE( falseSchemaAtFifteen )
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|STALE_PREFIX_FOREIGN|(c): a stale prefix halts EPOCH_MISMATCH|without every source foreign
+HaltMachineTest.refusalFromAMemoReadIsVerifiedFirst|REFUSAL_VERIFY_OFF|a refusal on a memo read is believed|CHECK( verified )
 # (re-list while halted), 4.1 rule 8 (the genesis exit is counted)
-HaltMachineTest.rescanWalksTheSuccessorThatHoldsE|SUCCESSOR_WALK_OFF|R1 off: the halted re-scan never reaches the in-place successor|still HALTED at N
-HaltMachineTest.fillOnlyESuccessorStepsBack|STEP_BACK_OFF|R2 off: e + 1 in the earlier recording is never re-read|halted again at e + 1
 HaltMachineTest.schemaHaltRescansAndAttachesValidCopies|SCHEMA_RESCAN_OFF|R0 off: HALTED(SOURCE_SCHEMA) never re-scans|halted SOURCE_SCHEMA never attaches the valid copies
-HaltMachineTest.successorAboveEKeepsTheHaltWithMinSeen|SEEN_FROM_FIRST_RECORDING_ONLY|the FeedHalt seen is the first recording's, larger than the truth|seen > truth
-HaltMachineTest.twoFillsInOneRun|MARKER_NEVER_RESET|the markers of the first fill survive the sync start: the second fill is never stepped back|second fill never walked
 HaltMachineTest.epochHaltNeverRelists|RELIST_ON_EPOCH_HALT|EPOCH_MISMATCH re-scans and re-lists|a re-list was made while EPOCH_MISMATCH
 HaltMachineTest.relistCadenceIsBounded|RELIST_EVERY_TICK|a halted bridge re-lists on every tick|listings > 22
 HaltMachineTest.genesisExitIsCounted|GENESIS_EXIT_UNCOUNTED|the dual genesis exit leaves EPOCH_MISMATCH uncounted|recovered {EPOCH_MISMATCH} 0 after the genesis report
-RotationTest.streamingHoleStillRotatesFirst|SUCCESSOR_WALK_WHILE_STREAMING|a streaming hole walks the later recordings|a successor walk while STREAMING
-BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|SUCCESSOR_WALK_OFF|(d): an in-place successor is never reached|no recovery although a source carries every seq
-# STEP_BACK_OFF at the property level is a non-vacuity line (stepBacks > 0) that needs >= 1000 runs; the 400-run RED is
-# HaltMachineTest.fillOnlyESuccessorStepsBack above
 BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|SCHEMA_RESCAN_OFF|(d): SOURCE_SCHEMA never re-scans|SOURCE_SCHEMA halt never recovered with valid copies present
 HaltMachineTest.rescanTakesExitAAtAQuietHead|RESCAN_EXIT_A_OFF|A re-scan's reports never take exit (a) at a quiet head|stuck GAP halt at a quiet head
 StormGuardTest.mixedLatchReportsHigherClass|MIRROR_FIRST_HALT_REASON|4R rule 6: the mirror keeps the first halted report's class|coreMirror GAP with a SOURCE_SCHEMA slot
-BridgeDomainPropertyTest.staleBehindHaltRecoversByTheReScan|SCHEMA_RESCAN_OFF|Carry: the stale-BEHIND SOURCE_SCHEMA halt of seed 31441 is permanent without the R0 re-scan|a clean source exists but the core stopped
-# the fixes: the taint rule (5.1, C9) and its reset path (C4); 4R.1 rule 2 "a premature 76 is self-healing"
-HaltMachineTest.walkedBadRecordingIsVerifiedBeforeAForeignVerdict|TAINT_VERIFY_OFF|the taint rule off: a FOREIGN on the walk's read past a bad recording is believed|a walked bad recording let a non-linear read latch genesis-only
-HaltMachineTest.taintedSourceDuringGapRescanNeverLatchesEpoch|TAINT_HALTED_EXEMPT|the earlier halt exemption: a GAP re-scan's memo resume of a tainted source is believed|a tainted source's memo resume latched genesis-only during a GAP re-scan
-HaltMachineTest.taintClearsAfterALinearVerification|TAINT_NEVER_CLEARS|no reset path: the taint survives a linear read past the bad recording|the taint survived a linear read past the bad recording
+BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|SCOUT_OFF|(d): a live process doing no work while another source has e|a clean source exists but the core stopped
+BridgeDomainPropertyTest.everyRecordOnceInOrderOrALoudHaltAcrossRandomScenarios|SCOUT_VERDICT_HALTS|(c): a halt decided by the scout while the followed source was not judged|GAP at
+# the fixes: 4R.1 rule 2 "a premature 76 is self-healing"
 HaltMachineTest.coreBehindHoldsAStreamingBridge|CORE_BEHIND_HOLD_OFF|a report halted with CORE_BEHIND is treated like any other halt of the core|a feed halted with CORE_BEHIND did not halt the bridge
 HaltMachineTest.prematureGapClearReLatches|GAP_RELATCH_OFF|an acked GAP FeedHalt is never re-offered after a premature 76 {GAP, 0} and open|a premature 76 {GAP, 0} left the open hole unlatched
 # A SCHEMA refusal of the first frame of a read is a foreign journal head, never a bad copy to walk past
-HaltMachineTest.foreignHeadNeverWalksToASuccessor|FOREIGN_HEAD_WALKS|RED shape: the foreign head is walked like a bad copy (1..12 forwarded, then a re-halt at 13)|walked like a bad copy: cursor 12
+HaltMachineTest.aForeignHeadIsNamedAndSticky|FOREIGN_HEAD_WALKS|RED shape: the foreign head is taken for a bad copy|FOREIGN_JOURNAL_HEAD) == 2
+# The record at the core's cursor, and what proves that the next one exists
+CursorEntryTest.anotherHistoryAtTheCursorStopsTheFeed|CURSOR_CHECK_OFF|the read goes on in another history|CHECK( rig.core.cursor == 10 )
+CursorEntryTest.anotherHistoryAtTheCursorStopsTheFeed|CURSOR_DIFFERENCE_IGNORED|the core's answer is not read|CHECK( rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA )
+CursorEntryTest.twoSourcesThatHoldTheNextRecordAskOnce|CURSOR_AGREED_ONCE|two sources ask in turns for ever|CHECK( reached )
+HaltMachineTest.aNewGenesisOfTheMemberIsAnEpochMismatch|OLD_GENESIS_NOT_SEEN|a new genesis is taken for a foreign journal, which an operator may open|CHECK( halt == BridgeHalt::EPOCH_MISMATCH )
+CursorEntryTest.aDifferenceIsFoundInAQuietMarket|CURSOR_CHECK_LATE|another history is seen only when the next record comes|CHECK( differs(rig) )
+CursorEntryTest.theNextSourceIsComparedAtWhatTheCoreHas|CURSOR_ASKED_AHEAD+CURSOR_ASKED_UNCOVERED|the second look is taken as the next record: another history is booked|CHECK( rig.core.cursor == 5 )
+BridgeDomainPropertyTest.nothingOvertakesTheQuestionAboutTheCursor|CURSOR_CHECK_OVERTAKEN|the next record clears the latch that says another history|was offered before the query behind a cursor check
+BridgeDomainPropertyTest.anAttachFromBeforeTheCursorWasKnownStartsAgainAtTheCursor|EARLY_ATTACH_KEPT|a damaged record far below the cursor halts a bridge that starts|CHECK( g_stats.schemas + g_stats.mixed == 0 )
+CursorEntryTest.aNewSyncComparesAgain|CURSOR_SYNC_TRUSTED|what another lane fed meanwhile is not compared|CHECK( rig.core.cursor == 10 )
+CursorEntryTest.behindASkippedRecordTheOneBelowItIsCompared|CURSOR_SKIPPED_ASKED|the core takes any copy of a skipped record, and that is taken for an agreement|CHECK( differs(rig) )
+CursorEntryTest.aNumberNamedBeforeTheOwnRecordArrivedIsNotAskedAbout|CURSOR_ASKED_UNCOVERED|a difference of the member before is taken for this one's, and the bridge never reads on|CHECK( rig.runUntil([&] { return rig.core.cursor == 20; }, 600'000ms) )
+CursorEntryTest.aRecordSkippedUnderTheBridgeIsNoAgreement|CURSOR_ASKED_AHEAD+CURSOR_NUMBER_GONE|the record this bridge sent is compared although the core never took it|CHECK( foreignBooked(rig.core) == 0 )
+CursorEntryTest.anAnswerThatNamesALowerRecordIsNoAnswer|CURSOR_NUMBER_GONE|an unchanged count agrees about a record the core does not know|CHECK( checks(rig) == 2 )
+CursorEntryTest.anUnchangedCountCountsOnlyInsideTheCoresWindow|CURSOR_WINDOW_OFF|an unchanged count agrees about a record that the core had forgotten when the copy came|CHECK( rig.domain->view().last == (held ? 10 : 10 + ahead) )
+CursorEntryTest.aCoreThatKnowsNoRecordIsNotFed|NOTHING_TO_COMPARE_AGREES|a core that compares nothing is fed from any journal|CHECK( rig.core.cursor == 10 )
+CursorEntryTest.whatTheOtherLaneIsToldIsNotForThisOne|CURSOR_ANSWER_OF_ANY_LANE|the other bridge's difference halts this one|CHECK( rig.core.feedHalts.empty() )
+CursorEntryTest.anArchiveWithoutTheRecordEndsNoHalt|CURSOR_ABSENT_AGREES|an archive without the record at the cursor ends the halt of another history|CHECK( differs(rig) )
+CursorEntryTest.noQueryEndsTheBlockWithoutAComparison|QUERY_STATES_LAST_COUNT|the query of a new sync ends the core's block before anything is compared|CHECK( (1 != core.differing || 1 == core.blocked.size()) )
+CursorEntryTest.noQueryEndsTheBlockWithoutAComparison|LANE_DIFFERS_IGNORED|the core's refusal of a differing bridge is not noticed|CHECK( (rig.metrics.fenceCount(FenceTrigger::SETTLE_REJECTED_DIFFERS) > 0) == rejectsArrive )
+CursorEntryTest.aLowerCountIsAnotherCoreHistory|DIFFERENCES_IGNORED|the core's count is not looked at|CHECK( differs(rig) )
+CursorEntryTest.theSameRecordingIsNotAskedAboutAgain|OTHER_HISTORY_FORGOTTEN|each look closes the market again|CHECK( rig.core.latch == 0 )
+CursorEntryTest.aRepairedMemberIsReadOnWithoutARestart|OTHER_HISTORY_FOR_EVER|the halt of another history needs a restart|CHECK( rig.domain->view().halt == BridgeHalt::NONE )
+CursorEntryTest.theSameRecordingIsNotAskedAboutAgain|OTHER_HISTORY_HALTS_AGAIN|each look sends a FeedHalt|CHECK( rig.core.feedHalts.size() == 1 )
+CursorEntryTest.theLostTailIsNotBooked|AUTHORITY_NEWEST_MUST_RUN|records of a history that no longer exists are booked|CHECK( rig.core.cursor == 0 )
+CursorEntryTest.theLostTailIsNotBooked|AUTHORITY_END_SEQ|the old recording is read to its end|CHECK( old == 0 )
+CursorEntryTest.anUnreadableArchiveIsNoLossInAQuietMarket|REFUSAL_PROVES_E|one unreadable archive halts a quiet market|CHECK( rig.core.feedHalts.empty() )
+CursorEntryTest.anEmptiedArchiveHidesNoLoss|SCOUT_NEEDS_BACKLOG_ZERO|the backlog of a replaced disk hides a loss|CHECK( halted )

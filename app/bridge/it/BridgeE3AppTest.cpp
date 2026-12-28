@@ -6,7 +6,8 @@
 // uncommitted) drops the uncommitted tail and the undelivered egress and announces a NewLeaderEvent; a cold restart is
 // a new agent and a new client over the SAME serve session (the archives outlive it), its registration DUPLICATE.
 // Asserts per story: the final snapshotSha256 equals the story's clean hash, lastAppliedJournalSeq == N, the
-// latch line `L false 0`, invariantsHold, feedDuplicateCount == 0 (one session), per-sync ascending offers.
+// latch line `L false 0`, invariantsHold, feedDuplicateMismatchCount == 0, feedDuplicateCount == the checks of the record at
+// the cursor that reached the core (one session), per-sync ascending offers.
 // Non-vacuity over the run: lossy elections > 0, restarts > 0. RED: FENCE_OFF ("CORE STATE:"; REGISTRATION_GATE_OFF cannot
 // fail here, see negative-controls-e3.txt).
 // CT_BRIDGE_E3_APP_STORIES stories (ctest 100; 10^3 once on the build box).
@@ -21,7 +22,7 @@
 // round), so the core gets the same records from both sessions: duplicates across two sessions. Asserts per story: feedDuplicateMismatchCount == 0, the CanonicalDump sha equal to the clean model's (review
 // Not snapshotSha256, whose session section differs with two sessions), cursor N, the latch line `L false 0`,
 // invariantsHold. Non-vacuity: reopenings > 0 and duplicates > 0. RED: FENCE_OFF ("CORE STATE:"). The same-session
-// variant above is unchanged (feedDuplicateCount == 0, the snapshot hash).
+// variant above is unchanged (feedDuplicateCount == the checks, the snapshot hash).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
@@ -74,7 +75,8 @@ std::vector<std::int64_t> seqsOf(const std::uint8_t *f, std::size_t n)
         case T_ME_JOURNAL_TERMINAL: out.push_back(rd64le(f + 8 + 53)); break;
         case T_ME_COMMAND_OUTCOME: out.push_back(rd64le(f + 8 + 124)); break;
         case T_ME_COMMAND_RELEASE:
-        case T_ME_ENGINE_CONFIG: out.push_back(rd64le(f + 8 + 8)); break;
+        case T_ME_ENGINE_CONFIG:
+        case T_ME_MARKET_ADDED: out.push_back(rd64le(f + 8 + 8)); break;
         default: break;
     }
     return out;
@@ -86,8 +88,7 @@ struct E3Sources
     std::vector<std::unique_ptr<SimArchive>> &archives;
     std::vector<std::unique_ptr<FollowPolicy>> policies;
     std::vector<std::unique_ptr<FollowerLoop<SimArchive>>> loops;
-    std::size_t cur = 0;
-    std::optional<std::size_t> pending;
+    AttachSet<FollowerLoop<SimArchive>> attached;
     std::mt19937_64 &rng;
 
     E3Sources(std::vector<std::unique_ptr<SimArchive>> &a, ResumeMemo &memo, ArchiveMetrics &metrics, FollowObserver *observer,
@@ -96,47 +97,31 @@ struct E3Sources
     {
         FollowSettings fs;
         fs.backoff = 100ms;
+        fs.authoritative = true;
         fs.probeInterval = 1'000ms;
         for (std::size_t i = 0; i < a.size(); ++i)
         {
             policies.push_back(std::make_unique<FollowPolicy>(i, fs, memo, &metrics, observer));
             loops.push_back(std::make_unique<FollowerLoop<SimArchive>>(*a[i], *policies[i], &metrics));
+            attached.add(*loops.back());
         }
     }
-    void start(TimePoint now, std::size_t first = 0)
-    {
-        cur = first;
-        policies[first]->attach(now);
-    }
+    void start(TimePoint now, std::size_t first = 0) { attached.start(now, first); }
     int doWork(FrameSink &sink, int limit, TimePoint now)
     {
         const int l = limit > 0 ? std::min(limit, static_cast<int>(1 + rng() % 8)) : 0; // a slow follower now and then
-        const int w = loops[cur]->doWork(sink, l, now);
-        if (pending && policies[cur]->idle() && !policies[cur]->wantsDisconnect())
-        {
-            cur = *pending;
-            pending.reset();
-            policies[cur]->attach(now);
-        }
-        return w;
+        return attached.doWork(sink, l, now);
     }
-    void switchTo(std::size_t index, TimePoint now)
-    {
-        if (index == cur && !pending)
-        {
-            return;
-        }
-        pending = index;
-        policies[cur]->detach(now);
-    }
-    void reattach(TimePoint now) { policies[cur]->reattach(now); }
-    void stop(TimePoint now)
-    {
-        pending.reset();
-        policies[cur]->detach(now);
-    }
-    std::size_t current() const { return cur; }
-    bool currentIdle() const { return policies[cur]->idle(); }
+    int othersRead() const { return attached.othersRead(); }
+    void switchTo(std::size_t index, TimePoint now) { attached.switchTo(index, now); }
+    void reattach(TimePoint now) { attached.reattach(now); }
+    void scout(std::size_t index, TimePoint now) { attached.scout(index, now); }
+    void reattachScout(TimePoint now) { attached.reattachScout(now); }
+    void endScout(TimePoint now) { attached.endScout(now); }
+    void adoptScout(TimePoint now) { attached.adoptScout(now); }
+    void stop(TimePoint now) { attached.stop(now); }
+    std::size_t current() const { return attached.current(); }
+    bool idle() const { return attached.idle(); }
 };
 
 using Client = cl::ClusterClient<FakeTransport, app::LinkObserver>;
@@ -178,6 +163,11 @@ struct Process
             d.holeGrace = 6'000ms;
             d.unreachableRetry = 1'000ms;
             d.probeInterval = 1'000ms;
+            d.scoutAfter = 100ms;
+            d.scoutStay = 3'000ms;
+            d.scoutHurriedStay = 300ms;
+            d.scoutGrace = 50ms;
+            d.scoutStagger = 100ms;
         };
         agent = std::make_unique<Agent>(*client, *sources, tap, *memo, metrics, codec, s);
         observer.target = agent.get();
@@ -190,12 +180,22 @@ struct Process
     }
 };
 
+// A frame on its way. `check`: the record at the cursor, offered again for the core to compare. The bridge counts each of
+// them, and the core counts each one that reaches it as a duplicate.
+struct OnItsWay : ct_oracle::Bytes
+{
+    bool check = false;
+
+    OnItsWay(ct_oracle::Bytes b, bool c) : ct_oracle::Bytes(std::move(b)), check(c) {}
+};
+
 struct Outcome
 {
     std::string failure;
     int restarts = 0, elections = 0, lostFrames = 0, registrations = 0;
     int reopenings = 0, lateTailFrames = 0; // the second-session variant
     std::int64_t duplicates = 0;
+    std::int64_t checks = 0; // of the record at the cursor, that reached the core
 };
 
 Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = false)
@@ -251,7 +251,7 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
     std::int64_t session = ready.bridgeSession, identity = ready.identity; // the core session the agent's frames land on
     std::int64_t nextSession = ready.bridgeSession + 1000;
     auto process = std::make_unique<Process>(t, archives, identity, rng);
-    std::deque<ct_oracle::Bytes> inflight;           // offered, not committed
+    std::deque<OnItsWay> inflight;           // offered, not committed
     std::deque<ct_oracle::Bytes> oldTail;            // second-session variant: the dead session's unsequenced tail
     std::int64_t oldTailSession = 0;
     int oldTailAt = -1;
@@ -263,13 +263,15 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
     std::uint64_t offerSync = ~0ULL;
     std::int64_t nextInSync = 0;
     std::string offerFailure;
+    std::uint64_t checksOffered = 0; // by the process of now
     bool electionPending = false;
     std::size_t nextRound = 0;
     auto commit = [&](long it) {
         while (!inflight.empty())
         {
-            const ct_oracle::Bytes f = inflight.front();
+            const OnItsWay f = inflight.front();
             inflight.pop_front();
+            out.checks += f.check ? 1 : 0;
             const std::uint16_t tid = rd16(f.data() + 2);
             if (isRegisterSession(f.data(), f.size()))
             {
@@ -415,6 +417,7 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
             }
             process.reset();
             process = std::make_unique<Process>(t, archives, identity, rng);
+            checksOffered = 0;
             offerSync = ~0ULL; // a new domain counts its syncs from 0 again: the next offer opens a new sync
         }
         deliver(it, false);
@@ -432,13 +435,11 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
                 }
                 std::int64_t frameTerm;
                 std::memcpy(&frameTerm, fr.data() + 8, 8);
-                if (frameTerm != term)
-                {
-                    continue; // dropped by the consensus module
-                }
+                const bool dropped = frameTerm != term; // by the consensus module
                 ct_oracle::Bytes payload(fr.begin() + 32, fr.end());
                 const std::vector<std::int64_t> seqs = seqsOf(payload.data(), payload.size());
                 const auto &dom = process->agent->domain();
+                bool check = false;
                 if (!seqs.empty())
                 {
                     if (dom.syncs() != offerSync)
@@ -446,9 +447,12 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
                         offerSync = dom.syncs();
                         nextInSync = dom.syncCursor() + 1;
                     }
+                    check = 1 == seqs.size() && seqs.front() == nextInSync - 1; // the one offer that may go back, by one record
+                    checksOffered += check ? 1 : 0;
+                    nextInSync -= check ? 1 : 0;
                     for (std::int64_t s : seqs)
                     {
-                        if (s != nextInSync && offerFailure.empty())
+                        if (!dropped && s != nextInSync && offerFailure.empty())
                         {
                             offerFailure = "sync from " + std::to_string(dom.syncCursor()) + " offered " + std::to_string(s) +
                                 " where " + std::to_string(nextInSync) + " was due";
@@ -456,8 +460,17 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
                         nextInSync = s + 1;
                     }
                 }
-                inflight.push_back(std::move(payload));
+                if (!dropped)
+                {
+                    inflight.emplace_back(std::move(payload), check);
+                }
             }
+        }
+        const std::uint64_t counted = BridgeMetrics::get(process->agent->metrics().cursorEntryChecks);
+        if (counted != checksOffered && offerFailure.empty())
+        {
+            offerFailure = "the bridge counted " + std::to_string(counted) + " checks of the record at the cursor and offered " +
+                std::to_string(checksOffered);
         }
         if (process->agent->stopped())
         {
@@ -507,10 +520,6 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
             return coreFail("the CanonicalDump sha " + dump.liveSha.substr(0, 12) + " differs from the clean model's " +
                 dump.modelSha.substr(0, 12));
         }
-        if (ct_oracle::jsonField(result, "feedDuplicateMismatchCount") != "0")
-        {
-            return coreFail("feedDuplicateMismatchCount " + ct_oracle::jsonField(result, "feedDuplicateMismatchCount"));
-        }
     }
     else if (ct_oracle::jsonField(result, "snapshotSha256") != ready.cleanSha)
     {
@@ -524,10 +533,15 @@ Outcome story(std::uint64_t seed, const std::string &work, bool secondSession = 
     {
         return coreFail("invariantsHold false");
     }
-    out.duplicates = ct_oracle::duplicateCount(result);
-    if (!secondSession && out.duplicates != 0)
+    if (ct_oracle::jsonField(result, "feedDuplicateMismatchCount") != "0")
     {
-        return coreFail("feedDuplicateCount " + std::to_string(out.duplicates));
+        return coreFail("feedDuplicateMismatchCount " + ct_oracle::jsonField(result, "feedDuplicateMismatchCount"));
+    }
+    out.duplicates = ct_oracle::duplicateCount(result);
+    if (!secondSession && out.duplicates != out.checks)
+    {
+        return coreFail("feedDuplicateCount " + std::to_string(out.duplicates) + ", checks of the record at the cursor " +
+            std::to_string(out.checks));
     }
     if (!offerFailure.empty())
     {
@@ -546,6 +560,7 @@ TEST_CASE("BridgeE3AppTest.theRealCoreEndsInTheCleanStateThroughTheAppWiring")
     const fs::path work = fs::temp_directory_path() / "ct-bridge-e3-app";
     fs::create_directories(work);
     int failures = 0, restarts = 0, elections = 0, lost = 0, registrations = 0;
+    std::int64_t checks = 0;
     std::string first;
     for (int i = 0; i < n; ++i)
     {
@@ -554,6 +569,7 @@ TEST_CASE("BridgeE3AppTest.theRealCoreEndsInTheCleanStateThroughTheAppWiring")
         elections += o.elections;
         lost += o.lostFrames;
         registrations += o.registrations;
+        checks += o.checks;
         if (!o.failure.empty() && failures++ < 3)
         {
             MESSAGE(o.failure);
@@ -564,11 +580,12 @@ TEST_CASE("BridgeE3AppTest.theRealCoreEndsInTheCleanStateThroughTheAppWiring")
         }
     }
     MESSAGE("E3 through the app: " << n << " stories, restarts " << restarts << ", elections " << elections << " (lost frames "
-        << lost << "), RegisterSession frames through serve " << registrations << ", failures " << failures);
+        << lost << "), RegisterSession frames through serve " << registrations << ", checks at the cursor " << checks << ", failures " << failures);
     INFO(first);
     const bool clean = 0 == failures;
     CHECK(clean); // FENCE_OFF / REGISTRATION_GATE_OFF RED: "CORE STATE:"
     CHECK(lost > 0);
+    CHECK(checks > 0);
     CHECK(restarts > 0);
     CHECK(registrations > n); // the app's registrar registered through FRAME (one per session, plus re-registrations)
 }
@@ -581,7 +598,7 @@ TEST_CASE("BridgeE3AppTest.aSecondSessionAfterARestartEndsInTheCleanDump")
     const fs::path work = fs::temp_directory_path() / "ct-bridge-e3-app-2s";
     fs::create_directories(work);
     int failures = 0, restarts = 0, reopenings = 0, elections = 0, lost = 0, late = 0;
-    std::int64_t duplicates = 0;
+    std::int64_t duplicates = 0, checks = 0;
     std::string first;
     for (int i = 0; i < n; ++i)
     {
@@ -592,6 +609,7 @@ TEST_CASE("BridgeE3AppTest.aSecondSessionAfterARestartEndsInTheCleanDump")
         lost += o.lostFrames;
         late += o.lateTailFrames;
         duplicates += o.duplicates;
+        checks += o.checks;
         if (!o.failure.empty() && failures++ < 3)
         {
             MESSAGE(o.failure);
@@ -608,6 +626,6 @@ TEST_CASE("BridgeE3AppTest.aSecondSessionAfterARestartEndsInTheCleanDump")
     const bool clean = 0 == failures;
     CHECK(clean); // FENCE_OFF RED: "CORE STATE:"
     CHECK(reopenings > 0);
-    CHECK(duplicates > 0); // two sessions over one story must meet each other's records (0 = the tail never overlapped)
+    CHECK(duplicates > checks); // two sessions over one story must meet each other's records (0 = the tail never overlapped)
     CHECK(lost > 0);
 }

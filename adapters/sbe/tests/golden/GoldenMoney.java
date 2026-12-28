@@ -194,7 +194,7 @@ public final class GoldenMoney {
             final var state = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
                     .wrapAndApplyHeader(buf, 0, header)
                     .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
-            state.openParts().clear();
+            state.openParts().clear().operatorPass(checks > 0); // the last part, which only the operator passes
             state.olderParts().clear();
             state.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
                     .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.NONE)
@@ -210,7 +210,7 @@ public final class GoldenMoney {
         final var behind = new com.openexchange.core.infrastructure.generated.StartCheckStateEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
                 .atUs(1_700_000_000_999_000L).logPosition(0x0102030405060708L);
-        behind.openParts().clear().match(true).money(true);
+        behind.openParts().clear().match(true).money(true).operatorPass(true);
         behind.olderParts().clear().match(true);
         behind.checksDropped(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
                 .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.MONEY_AHEAD)
@@ -277,7 +277,11 @@ public final class GoldenMoney {
                 .meEpoch(0x3132333435363738L)
                 .lastAppliedJournalSeq(0x4142434445464748L)
                 .feedHalted(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE)
-                .haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.SOURCE_SCHEMA);
+                .haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.SOURCE_SCHEMA)
+                .differingDuplicates(0x5152535455565758L)
+                .lastDifferingDuplicateSeq(0x6162636465666768L)
+                .lastDifferingDuplicateIdentity(0x7172737475767778L)
+                .lastComparableJournalSeq(0x3132333435363730L);
         print("JAVA_FEED_POSITION_REPORT_V7", buf, header.encodedLength() + report.encodedLength());
         report.haltReason(com.openexchange.core.infrastructure.generated.FeedHaltReason.CORE_BEHIND);
         print("JAVA_FEED_POSITION_REPORT_CORE_BEHIND", buf, header.encodedLength() + report.encodedLength());
@@ -312,13 +316,22 @@ public final class GoldenMoney {
 
         final var query = new com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
-                .correlationId(0x5152535455565758L);
+                .correlationId(0x5152535455565758L)
+                .differingDuplicatesSeen(0x6162636465666768L);
         print("JAVA_QUERY_FEED_POSITION", buf, header.encodedLength() + query.encodedLength());
+        query.differingDuplicatesSeen(-1L);
+        print("JAVA_QUERY_FEED_POSITION_STATES_NOTHING", buf, header.encodedLength() + query.encodedLength());
+        rejected.wrapAndApplyHeader(buf, 0, header)
+                .tradeId(0x0102030405060708L)
+                .marketId(0x11121314)
+                .journalPosition(0x2122232425262728L)
+                .reason(com.openexchange.core.infrastructure.generated.SettleRejectReason.LANE_DIFFERS)
+                .detail(0x3132333435363738L);
+        print("JAVA_SETTLE_REJECTED_LANE_DIFFERS", buf, header.encodedLength() + rejected.encodedLength());
     }
 
     // The bridge's RegisterSession (BRIDGE, acks|settlements, resumable, identity, sourceEpoch 0),
-    // the two OrderRejects the bridge acts on (6.2 UNREGISTERED_SESSION naming 61; INVALID naming 7) and the
-    // SettlementApplied 13 the ack-latency map reads (O4).
+    // and the two OrderRejects the bridge acts on (6.2 UNREGISTERED_SESSION naming 61; INVALID naming 7).
     private static void bridgeApp() {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[1024]);
         final com.openexchange.core.infrastructure.generated.MessageHeaderEncoder header =
@@ -356,13 +369,55 @@ public final class GoldenMoney {
                 .detail(7L)
                 .rejectedAtUs(0x3132333435363738L);
         print("JAVA_ORDER_REJECT_7_INVALID", buf, header.encodedLength() + invalid.encodedLength());
+    }
 
-        final var applied = new com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder()
+    // ---- a market added to a running engine: the command, and the bridge's frame of the ME's record 6 ----
+    private static void addMarket() {
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
+        final com.openexchange.core.infrastructure.generated.MessageHeaderEncoder header =
+                new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder();
+        final var add = new com.openexchange.core.infrastructure.generated.AddMarketEncoder()
                 .wrapAndApplyHeader(buf, 0, header)
-                .tradeId(0x4142434445464748L)
-                .buyerUserId(0x5152535455565758L)
-                .sellerUserId(0x6162636465666768L);
-        print("JAVA_SETTLEMENT_APPLIED", buf, header.encodedLength() + applied.encodedLength());
+                .correlationId(0x0102030405060708L)
+                .genesisId(0x1112131415161718L)
+                .expectedConfigVersion(0x21222324L)
+                .marketId(6)
+                .symbol("SOL-EUR")
+                .baseAssetId(6)
+                .quoteAssetId(7)
+                .tickSize(1_000_001L)
+                .minPrice(2_000_002L)
+                .maxPrice(3_000_003L)
+                .lotSize(4_000_004L)
+                .minQuantity(5_000_005L)
+                .maxQuantity(6_000_006L)
+                .minNotional(7_000_007L)
+                .maxNotional(8_000_008L)
+                .priceCollarBps(901L)
+                .maxOrdersPerSec(902)
+                .maxOrdersPerMin(903)
+                .maxOpenOrders(904)
+                .maxPositionPerMarket(9_000_009L)
+                .marketBuySlippageBps(905L)
+                .examplePrice(10_000_010L)
+                .exampleQuantity(11_000_011L);
+        final var assets = add.newAssetsCount(2);
+        assets.next().assetId(6).code("SOL").scale((short) 8);
+        assets.next().assetId(7).code("EUR").scale((short) 8);
+        print("JAVA_CORE_ADD_MARKET", buf, header.encodedLength() + add.encodedLength());
+
+        final var added = new com.openexchange.core.infrastructure.generated.MeMarketAddedEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .egressSeq(0x3132333435363738L)
+                .journalSeq(0x0102030405060708L)
+                .meEpoch(0x1112131415161718L)
+                .configVersion(0x21222324L)
+                .marketId(6)
+                .symbol("SOL-EUR")
+                .minPrice(2_000_002L)
+                .maxPrice(3_000_003L)
+                .tickSize(1_000_001L);
+        print("JAVA_ME_MARKET_ADDED", buf, header.encodedLength() + added.encodedLength());
     }
 
     // ---- the MarketTick the forwarder must put on the core wire ----
@@ -382,11 +437,85 @@ public final class GoldenMoney {
         print("JAVA_MARKET_TICK_V7", buf, header.encodedLength() + tick.encodedLength());
     }
 
+    // ---- a paused and a closed core: the state it tells, its gate, and how it refuses ----
+    private static void pausedCore() {
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[1024]);
+        final com.openexchange.core.infrastructure.generated.MessageHeaderEncoder header =
+                new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder();
+
+        final String[] names = {"OPEN", "HELD", "SEALED"};
+        for (int i = 0; i < names.length; i++) {
+            buf.setMemory(0, buf.capacity(), (byte) 0);
+            final var state = new com.openexchange.core.infrastructure.generated.ExchangeHoldStateEncoder()
+                    .wrapAndApplyHeader(buf, 0, header)
+                    .correlationId(i == 1 ? 0L : 0x0102030405060708L)
+                    .state(com.openexchange.core.infrastructure.generated.ExchangeState.get((short) i))
+                    .restoreId(i == 0 ? "" : "pause-0001")
+                    .lastLiftedRestoreId(i == 0 ? "pause-0001" : "")
+                    .successorBranch(i == 2 ? "branch-0002" : "")
+                    .heldAtUs(i == 0 ? 0L : 0x1112131415161718L)
+                    .heldLogPosition(i == 0 ? 0L : 0x2122232425262728L)
+                    .heldMoneySeq(i == 0 ? 0L : 0x3132333435363738L)
+                    .sealedAtUs(i == 2 ? 0x4142434445464748L : 0L)
+                    .sealedLogPosition(i == 2 ? 0x5152535455565758L : 0L)
+                    .sealedMoneySeq(i == 2 ? 0x6162636465666768L : 0L)
+                    .moneySeq(0x6162636465666768L)
+                    .feedCursor(0x7172737475767778L)
+                    .pendingCommands(i == 1 ? 3 : 0)
+                    .pendingReleases(i == 1 ? 2 : 0);
+            state.missing().clear().commands(i == 1).releases(i == 1);
+            state.acceptedMissing().clear();
+            state.asOfLogPosition(0x0A0B0C0D0E0F1011L);
+            print("JAVA_EXCHANGE_HOLD_STATE_" + names[i], buf, header.encodedLength() + state.encodedLength());
+        }
+
+        final com.openexchange.core.infrastructure.generated.GateReason[] reasons = {
+                com.openexchange.core.infrastructure.generated.GateReason.EXCHANGE_HELD,
+                com.openexchange.core.infrastructure.generated.GateReason.EXCHANGE_SEALED,
+                com.openexchange.core.infrastructure.generated.GateReason.CANCELS_ONLY};
+        for (final var reason : reasons) {
+            final var gate = new com.openexchange.core.infrastructure.generated.AdmissionStateEncoder()
+                    .wrapAndApplyHeader(buf, 0, header)
+                    .marketId(0)
+                    .gateState(com.openexchange.core.infrastructure.generated.GateState.SUSPENDED)
+                    .gateReason(reason)
+                    .circuitBreaker(com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
+                    .atUs(0x1112131415161718L)
+                    .logPosition(0x2122232425262728L);
+            gate.gateReasons().clear()
+                    .exchangeHeld(reason == reasons[0]).exchangeSealed(reason == reasons[1]).cancelsOnly(reason == reasons[2]);
+            gate.haltedBy(com.openexchange.core.infrastructure.generated.HaltedBy.NONE);
+            print("JAVA_ADMISSION_STATE_" + reason.name(), buf, header.encodedLength() + gate.encodedLength());
+        }
+
+        final var refused = new com.openexchange.core.infrastructure.generated.OrderRejectEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x2122232425262728L)
+                .requestIdHigh(0L).requestIdLow(0L).userId(0L).orderId(0L).marketId(0)
+                .refTemplateId(74)
+                .reason(com.openexchange.core.infrastructure.generated.CoreRejectReason.EXCHANGE_HELD)
+                .meReason((short) 255)
+                .detail(0L)
+                .rejectedAtUs(0x3132333435363738L);
+        print("JAVA_ORDER_REJECT_EXCHANGE_HELD", buf, header.encodedLength() + refused.encodedLength());
+
+        final var ack = new com.openexchange.core.infrastructure.generated.AdminAckEncoder()
+                .wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0x0A0B0C0D0E0F1011L)
+                .refTemplateId(66)
+                .result(com.openexchange.core.infrastructure.generated.AdminResult.REJECTED)
+                .reason(com.openexchange.core.infrastructure.generated.CoreRejectReason.EXCHANGE_SEALED.value())
+                .configVersion(0L);
+        print("JAVA_ADMIN_ACK_66_EXCHANGE_SEALED", buf, header.encodedLength() + ack.encodedLength());
+    }
+
     public static void main(final String[] args) {
         money();
         forwarder();
         bridge();
         bridgeApp();
         marketTick();
+        addMarket();
+        pausedCore();
     }
 }

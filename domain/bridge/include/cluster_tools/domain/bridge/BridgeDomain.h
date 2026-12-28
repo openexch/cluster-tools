@@ -19,7 +19,8 @@
 //   2. client.doWork()
 //   3. n = sources.doWork(domain, domain.fragmentLimit(), now)
 //   4. domain.onPollDone(n, now)
-//   5. cmd = domain.takeSourceCommand(): SWITCH(i) -> sources.switchTo(i, now); REATTACH -> sources.reattach(now)
+//   5. scout = domain.takeScoutCommand(): adopt, close, open, reattach, in this order; then
+//      cmd = domain.takeSourceCommand(): SWITCH(i) -> sources.switchTo(i, now); REATTACH -> sources.reattach(now)
 //   6. domain.tick(now)
 //   7. heartbeat; idle; domain.fatal() != NONE -> exit 70
 
@@ -39,6 +40,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace cluster_tools { namespace domain { namespace bridge {
 
@@ -66,6 +68,7 @@ public:
     int fragmentLimit() const noexcept;
     void onPollDone(int fragments, TimePoint now) noexcept;
     SourceCommand takeSourceCommand() noexcept;
+    ScoutCommand takeScoutCommand() noexcept { return std::exchange(m_scoutCommand, ScoutCommand{}); }
     void tick(TimePoint now) noexcept;
 
     // FrameSink / FollowObserver
@@ -77,6 +80,7 @@ public:
     void onChainEmpty(std::size_t source) noexcept override;
     void onChainExhausted(std::size_t source) noexcept override;
     void onSourceRefused(std::size_t source, const archive::Recording &recording) noexcept override;
+    void onArchiveWait(std::size_t source, archive::ArchiveWait wait, const archive::RecordingKey &key) noexcept override;
 
     BridgeView view() const noexcept;
     Fatal fatal() const noexcept { return m_fatal; }
@@ -91,6 +95,7 @@ public:
     const HaltRecord &halt() const noexcept { return m_halt; }
     DecisionRow waiting() const noexcept { return m_waitRow; }
     std::size_t current() const noexcept { return m_current; }
+    std::size_t scouting() const noexcept { return m_scout.open ? m_scout.source : NO_SOURCE; }
     std::uint64_t syncs() const noexcept { return m_syncs; }
     std::int64_t syncCursor() const noexcept { return m_syncCursor; }
     std::int64_t coversSeq() const noexcept { return m_query.coversSeq; }
@@ -100,11 +105,6 @@ public:
     std::uint32_t stormTried() const noexcept { return m_storm.active ? m_storm.tried : 0; }
     bool confirming() const noexcept { return m_confirming; }
     bool feedingForTest() const noexcept { return feeding(); } // a re-scan (or streaming) is reading
-    // Markers (C3 / C4 tests)
-    bool successorsTried(std::size_t source) const noexcept { return m_relist.at(source).successorsTried; }
-    bool steppedBack(std::size_t source) const noexcept { return m_relist.at(source).steppedBack; }
-    std::int64_t relistSeen(std::size_t source) const noexcept { return m_relist.at(source).seen; }
-    bool tainted(std::size_t source) const noexcept { return m_tainted.at(source); } // the taint (C4 test)
 
 private:
     class Output final : public FrameOutput
@@ -127,38 +127,100 @@ private:
         std::uint32_t visited = 0; // sources the storm guard switched to for this cursor
     };
 
-    // The halted re-scan's successor walk per source (R1) and the step back (R2). Per (source, e): reset at
-    // every sync start and when a walk starts for another e (C4).
-    struct Relist
+    // What is known about ONE running read (the followed source's, the scout's)
+    struct Read
     {
-        std::int64_t e = 0;            // the e the walk is for (0: none)
-        std::int64_t seen = 0;         // the smallest seq past the hole over the walked recordings (0: a refusal only)
-        std::int64_t walkedMax = 0;    // the largest seq the walk consumed in the earlier recordings (R2: f + 1 <= it)
-        bool walking = false;          // the walk went past a holed / bad recording into a later one
-        bool successorsTried = false;  // the last recording of the listing WAS walked for e (C3)
-        bool deliveredE = false;       // the walk forwarded e from a later recording (the R2 precondition)
-        bool steppedBack = false;      // R2 done for e
-        bool badAtE = false;           // a walked recording refused its copy of e (the end verdict is BAD, R0)
-        BadReason bad = BadReason::REFUSAL_SCHEMA;
-        archive::RecordingKey holedKey{};
-        archive::RecordingKey skipKey{}; // the recording the walk left at a hole or a refusal (consumed to its end)
+        bool attached = false;
+        bool live = false;
+        bool exhausted = false;
+        // A frame was accepted since the read last started from a resume point (an attach after a SWITCH or REATTACH the
+        // domain issued, or after a fault, when the follower resumes from the memo). The follower going on in the next
+        // recording does NOT reset it: the read position is then past the last accepted
+        // frame, and a sync start must rewind (7.2).
+        bool acceptedSinceAttach = false;
+        bool resumePending = true;
+        // An own-epoch frame was accepted since the read last started from a resume point (or the read
+        // resumed from a proof, which implies one); a foreign frame before it is a stale prefix, not a re-genesis
+        bool ownEpochSeen = false;
+        bool memoFree = true; // the read started at chain index 0 (the resume point's AttachInfo.memoFree)
+        // A frame of this read was admitted by the follower (decodable, any epoch, forwarded or
+        // not) since the read last started from a resume point; the next recording keeps it. A SCHEMA refusal while it is
+        // false is the first frame of the read: a foreign journal head, never a bad copy
+        bool admittedAny = false;
+        bool attachMemoFree = true;
+        archive::RecordingKey key{};
     };
 
-    struct StepBack
+    // The second reader. Its read obeys the same checks as the followed one, but it stops AT the record the bridge needs:
+    // it never forwards (the hand-over does), never halts, and never clears another source's verdict.
+    struct Scout
     {
-        static constexpr std::size_t SLOTS = 64;
-        std::array<std::int64_t, SLOTS> recordingId{};
-        std::array<std::int64_t, SLOTS> firstSeq{};
-        std::size_t used = 0;
-        std::size_t next = 0;
+        bool open = false;
+        std::size_t source = 0;
+        TimePoint since{};   // the visit to this source
+        TimePoint movedAt{}; // the last accepted frame (or the attach)
+        std::int64_t heldSeq = 0; // the needed record is under the reader (0: not seen)
+        TimePoint heldAt{};
+        Read read;
+    };
+
+    // Which record it is and what it says
+    struct EntryId
+    {
+        std::int64_t seq = 0; // 0: none
+        std::size_t source = 0;
+        archive::RecordingKey key{};
+        std::uint64_t digest = 0; // of the journal bytes (contentDigest); the core compares by a digest of 64 bits too
+
+        bool sameRecord(const EntryId &o) const noexcept { return seq == o.seq && source == o.source && key == o.key; }
+        bool sameContent(const EntryId &o) const noexcept { return 0 != seq && seq == o.seq && digest == o.digest; }
+    };
+
+    // One record as a read passed it, with the bytes to offer it again
+    struct EntryCopy
+    {
+        EntryId id;   // the record at m_compareAt
+        EntryId last; // the seq and the recording of the record at `last`
+        bool agreed = false; // the core has it: forwarded in this sync, or compared
+        std::size_t length = 0;
+        std::array<std::uint8_t, OUTPUT_BUFFER> bytes{};
+    };
+
+    enum class CursorCheck : std::uint8_t
+    {
+        NONE,
+        SETTLING, // records up to `last` are on their way to the core: its cursor is asked for first
+        ASKED // offered, the report behind it is not here yet
+    };
+    enum class CursorEntry : std::uint8_t
+    {
+        AGREES, // the read may go on
+        OPEN,   // hold the frame at last + 1
+        DIFFERS // this source holds another history than the core
     };
 
     // frame path
+    archive::SinkAction forwardFrame(const archive::JournalFrame &frame) noexcept;
     archive::SinkAction defer(DeferReason why) noexcept;
-    void noteAccepted(const archive::JournalFrame &frame) noexcept;
+    void noteAccepted(const archive::JournalFrame &frame, Read &read) noexcept;
     void noteForward(const archive::JournalFrame &frame) noexcept;
     StepResult flushStaging() noexcept;
     bool handleStep(StepResult r) noexcept; // true when OK; counts back-pressure, sets CLOSED / fatal
+
+    // the record at the core's cursor (CursorEntry.cpp)
+    CursorEntry cursorEntry(std::size_t source) noexcept;
+    bool cursorEntryAnswered(std::int64_t rise) noexcept; // on a report; true: it halted, or a new sync
+    std::int64_t noteDiffering(const FeedPositionReport &report) noexcept;
+    void forgetDifferences() noexcept;
+    bool knownToDiffer(std::size_t source) const noexcept;
+    Verdict otherHistory() const noexcept;
+    bool otherHistorySeen() const noexcept;
+    bool coreShowsDifference() const noexcept;
+    void notePassed(const archive::JournalFrame &frame) noexcept;
+    void noteForwarded(const archive::JournalFrame &frame, std::uint64_t digest) noexcept;
+    void cursorEntrySync(bool otherJournal) noexcept;
+    void forgetPassed(std::size_t source, std::int64_t from) noexcept;
+    bool provesE(const archive::RefusedFrame &frame) const noexcept;
 
     // offers
     void wantQueryNow() noexcept;
@@ -173,13 +235,34 @@ private:
     void syncStart(std::int64_t cursor, std::int64_t epoch) noexcept;
     void beginNormalSync(std::int64_t cursor, std::int64_t epoch) noexcept;
     void fence(FenceTrigger trigger, bool external) noexcept;
-    void streamingReport(std::int64_t cursor, std::int64_t epoch, std::int64_t coversSeq, std::int64_t previous) noexcept;
+    void streamingReport(std::int64_t cursor, std::int64_t epoch, std::int64_t coversSeq, std::int64_t previous,
+        std::int64_t rise) noexcept;
     void haltedReport(std::int64_t cursor, std::int64_t epoch, std::int64_t previous) noexcept;
     void relatchIfCleared(std::int64_t cursor) noexcept;
     bool haltExitReached(std::int64_t cursor) const noexcept;
     void leaveHalt(bool recovered) noexcept;
 
+    // the scout (BridgeScout.cpp)
+    bool scouting(std::size_t source) const noexcept { return m_scout.open && source == m_scout.source; }
+    Read &readOf(std::size_t source) noexcept { return scouting(source) ? m_scout.read : m_read; }
+    bool silenceDecides() const noexcept;
+    bool recordKnownToExist() const noexcept;
+    bool othersJudged() const noexcept;
+    archive::SinkAction scoutFrame(const archive::JournalFrame &frame) noexcept;
+    archive::RefusalAction scoutRefused(const archive::RefusedFrame &frame) noexcept;
+    void scoutVerdict(const Verdict &v) noexcept;
+    void reattachScout() noexcept;
+    void openScout(std::size_t source) noexcept;
+    void closeScout() noexcept;
+    void moveScout() noexcept;
+    std::size_t nextScout(std::size_t from) const noexcept;
+    void takeOver() noexcept;
+    void scoutTick() noexcept;
+    void noteUnusable(std::size_t source, const Verdict &v) noexcept;
+
     // failover
+    void beginRead(Read &read, const archive::AttachInfo &info) noexcept;
+    bool faultVerdict(const archive::SourceFault &fault, const Read &read, Verdict &v) noexcept;
     bool feeding() const noexcept;
     std::int64_t e() const noexcept { return m_last + 1; }
     void setVerdict(std::size_t source, Verdict v) noexcept;
@@ -198,7 +281,9 @@ private:
     void enterHalting(BridgeHalt halt, std::int64_t seen, std::int64_t foreignEpoch) noexcept;
     void driveHalting() noexcept;
     void enterCoreRefused(std::int64_t refusedSeq) noexcept;
-    void holdCoreBehind(std::int64_t cursor, std::int64_t epoch) noexcept;
+    void hold(BridgeHalt halt, std::int64_t cursor, std::int64_t epoch) noexcept;
+    bool nothingToCompare(std::int64_t cursor) const noexcept;
+    void syncOrHold(std::int64_t cursor, std::int64_t epoch) noexcept;
     void keepHalt() noexcept;
     void startRescan() noexcept;
     void startStormRetry() noexcept;
@@ -206,21 +291,13 @@ private:
     std::size_t untriedStormSource(bool allowCurrent) const noexcept;
     std::size_t ringSourceOf(std::int64_t seq) const noexcept;
 
-    //
-    bool relistEligible(bool memoFree, bool laterRecordings) const noexcept;
-    bool stepBackDue(std::size_t source, const archive::RecordingKey *key) const noexcept;
-    bool walkSkips(std::size_t source, const archive::RecordingKey &key) const noexcept;
-    bool walkVerdict(std::size_t source, Verdict &v) noexcept;
-    bool taintVerify(std::size_t source) noexcept;
-    void taint(std::size_t source, const archive::RecordingKey &key) noexcept;
-    void stepBack(std::size_t source) noexcept;
     bool rescanReason() const noexcept;
-    void resetRelist() noexcept;
-    //
     bool foreignHeadEverywhere() const noexcept;
 
     void publish() noexcept;
-    void logVerdict(std::size_t source, const Verdict &v) noexcept;
+    void logVerdict(std::size_t source, const Verdict &v, std::int64_t at = 0) noexcept; // at: e, 0 = the current one
+    static BadReason badFor(archive::Refusal r) noexcept;
+    static int schemaIdOf(const archive::RefusedFrame &frame) noexcept;
     void dropStaging() noexcept;
 
     const BridgeSettings m_settings;
@@ -256,6 +333,28 @@ private:
     TimePoint m_nextPeriodicAt{};
     std::int64_t m_correlation = 0;
 
+    // the record at the core's cursor
+    std::array<EntryCopy, archive::MAX_SOURCES> m_passed; // per source: the record to compare, when its running read passed it
+    std::int64_t m_covered = 0;         // up to here a report answered for everything this bridge sent
+    // The record that the core is asked about: the highest one it knows at or below its cursor when a sync begins, then
+    // the last one forwarded. A number that a report named as comparable stays that, so an answer holds for it however far
+    // another bridge has moved the cursor since. 0: the core knows none.
+    std::int64_t m_comparable = 0;      // the last report's
+    std::int64_t m_compareAt = 0;
+    bool m_compareStated = false;       // a report has named m_compareAt
+    std::int64_t m_differing = 0;       // the last report's count of records that were not the ones the core applied
+    std::int64_t m_lastDiffering = 0;   // the seq of the last one,
+    bool m_lastDifferingMine = false;   // and whether this bridge sent it
+    std::int64_t m_agreedCount = -1;    // the count at the last comparison that agreed (-1: none in this core history)
+    bool m_mustAgree = false;           // a record of this bridge differed and no comparison has agreed since
+    std::array<EntryId, archive::MAX_SOURCES> m_otherHistory{}; // per source: the record that differed
+    TimePoint m_askAgainAt{};
+    CursorCheck m_check = CursorCheck::NONE;
+    std::size_t m_checkSource = 0;
+    EntryId m_asked;                                      // what the core was asked about
+    std::int64_t m_absentAt = 0;                          // counted once per cursor
+    std::array<archive::ArchiveWait, archive::MAX_SOURCES> m_archiveWaits{};
+
     // the sync
     std::uint64_t m_syncs = 0;
     std::int64_t m_syncCursor = 0;
@@ -268,31 +367,21 @@ private:
 
     // sources
     std::size_t m_current = 0;
-    bool m_attached = false;
-    bool m_live = false;
-    bool m_exhausted = false;
-    // A frame was accepted since the read last started from a resume point (an attach after a SWITCH or REATTACH the
-    // domain issued, or after a fault, when the follower resumes from the memo). The follower's successor attaches
-    // (the walk entering the next recording) do NOT reset it: the read position is then past the last accepted
-    // frame, and a sync start must rewind (7.2).
-    bool m_acceptedSinceAttach = false;
-    bool m_resumePending = true;
-    // An own-epoch frame was accepted since the read last started from a resume point (or the read
-    // resumed from a proof, which implies one); a foreign frame before it is a stale prefix, not a re-genesis
-    bool m_ownEpochSeen = false;
-    bool m_readMemoFree = true; // the read started at chain index 0 (the resume point's AttachInfo.memoFree)
-    // A frame of this read was admitted by the follower (decodable, any epoch, forwarded or
-    // not) since the read last started from a resume point; a successor attach keeps it. A SCHEMA refusal while it is
-    // false is the first frame of the read: a foreign journal head, never a bad copy
-    bool m_admittedAny = false;
+    Read m_read;                        // of m_current
+    std::int64_t m_presentHolds = 0;    // the followed source has this record, the core offer is back-pressured
+    TimePoint m_progressAt{};           // the followed source last accepted a frame (or was not read by our own choice)
+    TimePoint m_silentAt{};             // it was last seen silent for scoutAfter
+    Scout m_scout;
+    ScoutCommand m_scoutCommand;
+    std::size_t m_scoutFrom = 0;        // the source visited last
+    TimePoint m_scoutOpenedAt{};
+    int m_scoutRound = 0;               // visits without a result while the core is ahead (since the last forward)
+    std::array<std::int64_t, archive::MAX_SOURCES> m_lookedAt{};   // the e a scout found nothing for on the source
+    std::array<TimePoint, archive::MAX_SOURCES> m_lookAgainAt{}; // the scout does not come back to an unusable source before
+    std::array<int, archive::MAX_SOURCES> m_looks{};               // verdicts in a row, for the doubling
+    std::array<std::int64_t, archive::MAX_SOURCES> m_unusableAt{}; // the e the source lacked or refused (0: usable)
     int m_foreignSchema = -1; // the schemaId of the last foreign head refused (the WARN line)
     std::array<std::int64_t, archive::MAX_SOURCES> m_refusalVerifiedAt{}; // the e a memo-read refusal was verified at
-    // A re-scan walk went past a bad / stale recording of the source (taintVerify); the e it was verified at;
-    // the highest recording id the walk left as bad (cleared by a linear read that accepts a frame of a later recording)
-    std::array<bool, archive::MAX_SOURCES> m_tainted{};
-    std::array<std::int64_t, archive::MAX_SOURCES> m_taintVerifiedAt{};
-    std::array<std::int64_t, archive::MAX_SOURCES> m_taintRecording{};
-    bool m_attachMemoFree = true;
     bool m_switchInFlight = false;
     std::size_t m_switchTarget = 0;
     SourceCommand m_command;
@@ -305,9 +394,6 @@ private:
     TimePoint m_lastForwardAt{};
     TimePoint m_lastReportAt{};          // BridgeView.lastReportAt
     std::int64_t m_consumedPosition = 0; // BridgeView.consumedPosition
-    archive::RecordingKey m_readKey{};
-    bool m_expectFirstSeq = false;
-    std::array<StepBack, archive::MAX_SOURCES> m_stepBack{};
 
     // the decision wait (8.3 rows 1-3, the confirming report)
     DecisionRow m_waitRow = DecisionRow::UNDECIDED;
@@ -326,8 +412,6 @@ private:
     bool m_rescan = false;   // a GAP re-scan sync is running (9.4 b)
     TimePoint m_nextRescanAt{};
     TimePoint m_nextHaltedQueryAt{};
-    std::array<Relist, archive::MAX_SOURCES> m_relist{};
-    std::uint64_t m_relistsSinceHalt = 0;
     TimePoint m_haltingSince{}; // ct_bridge_tc_slowhalt (FEEDHALT_PROMPT off)
 
     // the verdict log

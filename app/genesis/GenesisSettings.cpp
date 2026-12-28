@@ -171,7 +171,8 @@ std::vector<std::string> unknownGenesisSettings(const std::vector<std::string> &
     return common::unknownSettingRefusals(environmentNames, { "GENESIS_" }, genesisSettingKeys(), "ct-genesis");
 }
 
-SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, const runtime::DirProbe &probe)
+SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, const runtime::DirProbe &probe,
+    bool requireRecord)
 {
     SettingsResult r;
     GenesisSettings &s = r.settings;
@@ -283,8 +284,11 @@ SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool, c
         s.coreToolSet = true;
     }
     s.meAdmin = credential(getenv, "GENESIS_ME_ADMIN_CREDENTIAL", client::SessionClass::ADMIN, e);
-    s.activationRecord = required(getenv, "GENESIS_ACTIVATION_RECORD", e,
-        "the activation record file (activate writes it; status and verify read it)");
+    if (requireRecord)
+    {
+        s.activationRecord = required(getenv, "GENESIS_ACTIVATION_RECORD", e,
+            "the activation record file (activate writes it; status and verify read it)");
+    }
     if (!s.activationRecord.empty())
     {
         const auto slash = s.activationRecord.rfind('/');
