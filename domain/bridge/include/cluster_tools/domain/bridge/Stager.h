@@ -14,13 +14,18 @@
 
 namespace cluster_tools { namespace domain { namespace bridge {
 
+// 64 bits over the bytes of a journal record.
+std::uint64_t contentDigest(const std::uint8_t *bytes, std::size_t length) noexcept;
+
 // One record carried by an offered frame (its ring entry once the offer returned OK).
 struct OfferedRecord
 {
     std::int64_t seq = 0;
+    std::int64_t startPosition = 0;
     std::int64_t endPosition = 0;
     std::uint16_t source = 0;
     std::uint32_t keyIndex = 0;
+    std::uint64_t digest = 0;
 };
 
 enum class StepResult : std::uint8_t

@@ -74,6 +74,7 @@ struct ArchiveMetrics
 
     Counters<MAX_SOURCES> sourceAttached{};          // gauge 0/1 per source
     Counters<MAX_SOURCES> chainRecordings{};         // gauge per source
+    Counters<MAX_SOURCES> archiveWait{};             // gauge per source: the ArchiveWait value (0 = it gives records)
     Counters<MAX_SOURCES> sourceRefusedMtu{};        // gauge 0/1 per source, reason "mtu"
     Counters<static_cast<std::size_t>(StallReason::COUNT)> sourceStalls{};
     Counters<static_cast<std::size_t>(OpenFailure::COUNT)> replayOpenFailures{};
@@ -88,11 +89,11 @@ struct ArchiveMetrics
     std::atomic<std::uint64_t> relistsWhileAttached{ 0 };    // timed re-lists of an attached follower
     std::atomic<std::uint64_t> memoSeedsAdopted{ 0 };
     std::atomic<std::uint64_t> memoSeedsDropped{ 0 };
-    std::atomic<std::int64_t> sourceBacklogBytes{ 0 };
-    std::atomic<std::int64_t> replayRecordingPosition{ 0 };
-    std::atomic<std::int64_t> replayConsumedPosition{ 0 };
+    // Per source: two sources can be attached at once (the followed one and a scout)
+    std::array<std::atomic<std::int64_t>, MAX_SOURCES> sourceBacklogBytes{};
+    std::array<std::atomic<std::int64_t>, MAX_SOURCES> replayRecordingPosition{};
+    std::array<std::atomic<std::int64_t>, MAX_SOURCES> replayConsumedPosition{};
     std::atomic<std::uint64_t> archiveCallMaxMs{ 0 };
-    std::atomic<std::uint64_t> invokerMaxGapMs{ 0 };
     std::atomic<std::uint64_t> dutyIterationMaxUs{ 0 };
 
     static void add(std::atomic<std::uint64_t> &counter, std::uint64_t n = 1) noexcept

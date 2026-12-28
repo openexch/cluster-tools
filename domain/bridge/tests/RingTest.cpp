@@ -73,12 +73,12 @@ TEST_CASE("RingTest.ringProofLandsOnItsOwnSourceOnly")
     list(d, 0, 1);
     list(d, 1, 1);
     bindAt(d, 10);
-    d.attach(1, 0); // a failover: B attached
+    d.failOver(1); // B attached
     for (std::int64_t s = 11; s <= 14; ++s)
     {
         REQUIRE(d.frame(makeFrame(TEMPLATE_TERMINAL, s, EPOCH, 64 * s), 1, 0) == SinkAction::CONTINUE);
     }
-    d.attach(0, 0); // a fail-back before the report pops the run read from B
+    d.failOver(0); // a fail-back before the report pops the run read from B
     periodicReport(d);
     const std::int64_t onA = proofSeq(d, 0, 0);
     CHECK(onA == 0);

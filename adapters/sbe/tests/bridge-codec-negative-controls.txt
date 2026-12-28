@@ -3,6 +3,7 @@
 TranslatorGoldenTest.everyNamedCaseOfTheHarnessIsReproducedByteForByte|CODEC_SWAP_TAKER_MAKER_ORDER|taker and maker order ids swapped|CHECK( equal )
 TranslatorE1Test.theCorpusTranslatesExactlyAsTheJavaReferenceDid|CODEC_SWAP_TAKER_MAKER_ORDER|taker and maker order ids swapped|CHECK( equal )
 TranslatorIdentityTest.memcpyIdentitiesHoldOnTheFixturesAndOnRandomRecords|CODEC_HEAD_NOT_PERMUTED|the head copied in schema 4 order|CHECK( failures == 0 )
+MarketAddedTest.theRecordOfAnAddedMarketBecomesTheFrameTheCoreReads|CODEC_HEAD_NOT_PERMUTED|the head copied in schema 4 order|CHECK( equal )
 RawEnumsAreWrittenVerbatim|CODEC_ENUM_GET|an E::get path clamps raw 2..254|CHECK( wrong == 0 )
 BridgeEgressCodecTest.decodesTheCoreEgressAndEncodesTheControlFramesLikeTheJavaEncoders|EGRESS_VERSION_FLOOR|a v6 report is accepted|CHECK( v6Kind == EgressKind::MALFORMED )
-BridgeAppCodecTest.decodeOrderReject101AndSettlementApplied13|EGRESS_VERSION_FLOOR|a v6 OrderReject 101 accepted|CHECK( v6Refused )
+BridgeAppCodecTest.decodeOrderReject101|EGRESS_VERSION_FLOOR|a v6 OrderReject 101 accepted|CHECK( v6Refused )

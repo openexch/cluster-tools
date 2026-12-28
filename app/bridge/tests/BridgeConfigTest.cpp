@@ -491,7 +491,7 @@ TEST_CASE("BridgeConfigTest.idleModeIsStrict")
         Env env = external();
         env["BRIDGE_IDLE_MODE"] = "sleep";
         const cluster_tools::runtime::IdlePolicy p = bridgeIdlePolicy(parse(env).config);
-        CHECK(p.yields == 0); // sleep: no yield (backoff yields 10 times first)
+        CHECK(p.yields == 0); // sleep: no yield (backoff spins and yields first)
         CHECK(p.parkNs == 1'000'000L);
         env["BRIDGE_IDLE_MODE"] = "busy_spin";
         CHECK(bridgeIdlePolicy(parse(env).config).busySpin);

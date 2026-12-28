@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <functional>
 #include <fstream>
 #include <thread>
 #include <vector>
@@ -111,6 +112,7 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
         o.core.marketDefs = p.markets;
         o.core.assets = p.assets;
         o.core.genesisId = p.genesisId;
+        o.core.limits = p.limits;
         o.core.gateState = gn::GATE_OPEN;
         o.core.gateReasons = 0;
         o.core.feedMeEpoch = p.genesisId;
@@ -133,10 +135,6 @@ gn::Observed after(const gn::GenesisPlan &p, gn::Phase last)
             }
         }
         o.core.riskDigest = gn::catalogRiskDigest(p);
-        o.core.limitsVersion = p.limits.configVersion;
-        o.core.requestTtlMs = p.limits.requestTtlMs;
-        o.core.requestPerUserCap = p.limits.requestPerUserCap;
-        o.core.orderEventRingCapacity = p.limits.orderEventRingCapacity;
     }
     if (at >= static_cast<int>(gn::Phase::FUND))
     {
@@ -174,6 +172,106 @@ TEST_CASE("json: integers only, duplicate keys refused, offsets named")
 
 // ------------------------------------------------------------------ the input file
 
+namespace {
+
+const std::string EXAMPLE_LIMITS = "  \"limits\": {\n"
+                                   "    \"configVersion\": 1,\n"
+                                   "    \"orderRequestTtlMs\": 60000,\n"
+                                   "    \"moneyRequestTtlMs\": 900000,\n"
+                                   "    \"orderEventRingCapacity\": 65536,\n"
+                                   "    \"maxRememberedRequests\": 200000,\n"
+                                   "    \"maxUsers\": 20000,\n"
+                                   "    \"maxOpenOrders\": 20000\n"
+                                   "  },\n";
+
+constexpr const char *LIMIT_KEYS[] = { "configVersion", "orderRequestTtlMs", "moneyRequestTtlMs", "orderEventRingCapacity",
+    "maxRememberedRequests", "maxUsers", "maxOpenOrders" };
+
+std::string limitsBlock(const char *version, const char *order, const char *money, const char *ring, const char *remembered,
+    const char *users, const char *openOrders)
+{
+    const char *values[] = { version, order, money, ring, remembered, users, openOrders };
+    std::string block = "  \"limits\": {";
+    for (std::size_t i = 0; i < 7; ++i)
+    {
+        block += std::string(0 == i ? "" : ", ") + "\"" + LIMIT_KEYS[i] + "\": " + values[i];
+    }
+    return block + "},\n";
+}
+
+std::string withLimits(const std::string &block)
+{
+    return replaced(example(), EXAMPLE_LIMITS, block);
+}
+
+// the example with one key of the limits block set to another JSON value
+std::vector<std::string> limitErrors(const std::string &key, const std::string &value)
+{
+    const auto at = EXAMPLE_LIMITS.find("\"" + key + "\": ") + key.size() + 4;
+    const auto end = EXAMPLE_LIMITS.find_first_of(",\n", at);
+    return gn::parsePlan(withLimits(EXAMPLE_LIMITS.substr(0, at) + value + EXAMPLE_LIMITS.substr(end))).errors;
+}
+
+std::string fixture(const char *name)
+{
+    std::ifstream in(std::string(CT_GENESIS_FIXTURES) + "/" + name);
+    REQUIRE(in.good());
+    return { std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+}
+
+}
+
+TEST_CASE("plan: the limits block and the status line are the shared fixtures")
+{
+    const gn::PlanResult r = gn::parsePlan(withLimits("  \"limits\": " + fixture("limits-plan.json") + ",\n"));
+    REQUIRE_MESSAGE(r.ok(), (r.errors.empty() ? "" : r.errors.front()));
+    CHECK(gn::Limits{ 1, 60'000, 900'000, 65'536, 200'000, 20'000, 20'000 } == r.plan.limits);
+    CHECK("limits: " + gn::limitsText(r.plan.limits) + "\n" == fixture("limits-status.txt"));
+}
+
+TEST_CASE("plan: limits too small for the funding table are refused before anything is sent")
+{
+    // the example funds four users with six deposits
+    CHECK(gn::parsePlan(withLimits(limitsBlock("1", "60000", "900000", "65536", "200000", "4", "1"))).ok());
+    const auto errors = limitErrors("maxUsers", "3");
+    REQUIRE(1 == errors.size());
+    CHECK("limits.maxUsers 3 is below the 4 users the funding table funds" == errors.front());
+
+    // the deposits stay remembered for minutes: orders need room beside them
+    CHECK(limitErrors("maxRememberedRequests", "1006").empty());
+    const auto room = limitErrors("maxRememberedRequests", "1005");
+    REQUIRE(1 == room.size());
+    CHECK("limits.maxRememberedRequests 1005 leaves too little room for orders beside the 6 deposits of the funding table: "
+          "at least 1006" == room.front());
+}
+
+TEST_CASE("plan: the open orders stay under four fifths of the ME's order table")
+{
+    CHECK(limitErrors("maxOpenOrders", "79999").empty());
+    const auto errors = limitErrors("maxOpenOrders", "80000");
+    REQUIRE(1 == errors.size());
+    CHECK("limits.maxOpenOrders 80000 is too high for me.commandLedgerCapacity 100000: at most 79999 "
+          "(a core that has recorded this pair cannot lower it: start a new genesis)" == errors.front());
+
+    CHECK("" == gn::openOrdersRule(3, 4));
+    CHECK("maxOpenOrders 4 is too high for me.commandLedgerCapacity 5: at most 3" == gn::openOrdersRule(4, 5));
+    CHECK("maxOpenOrders 1 is too high for me.commandLedgerCapacity 1: at most 0" == gn::openOrdersRule(1, 1));
+    CHECK("" == gn::openOrdersRule(1'717'986'917, 2'147'483'647)); // no 32-bit product
+    CHECK("" != gn::openOrdersRule(1'717'986'918, 2'147'483'647));
+}
+
+TEST_CASE("plan: a book side smaller than the open orders is named and refuses nothing")
+{
+    gn::GenesisPlan p = plan();
+    CHECK("" == gn::bookNote(p));
+    p.limits.maxOpenOrders = static_cast<std::int32_t>(p.me.bookCapacity);
+    CHECK("" == gn::bookNote(p));
+    const auto larger = gn::parsePlan(withLimits(limitsBlock("1", "60000", "900000", "65536", "200000", "20000", "65537")));
+    REQUIRE(larger.ok());
+    CHECK("note: me.bookCapacity 65536 is below limits.maxOpenOrders 65537: one side of one market can be full (BOOK_FULL) "
+          "before that many orders are open" == gn::bookNote(larger.plan));
+}
+
 TEST_CASE("plan: the example input parses with its limits record")
 {
     const gn::GenesisPlan p = plan();
@@ -183,113 +281,116 @@ TEST_CASE("plan: the example input parses with its limits record")
     CHECK(6 == p.assets.size());
     CHECK(5 == p.risk.size());
     CHECK(6 == p.funding.size());
-    CHECK(1 == p.limits.configVersion);
-    CHECK(900000 == p.limits.requestTtlMs);
-    CHECK(2048 == p.limits.requestPerUserCap);
-    CHECK(65536 == p.limits.orderEventRingCapacity);
+    CHECK(gn::Limits{ 1, 60'000, 900'000, 65'536, 200'000, 20'000, 20'000 } == p.limits);
 
     // values other than the example's are read as written, the ring's 0 (replay off) included
-    std::string text = replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 60000");
-    text = replaced(text, "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": 0");
+    // (five million open orders need a larger order table than the example's)
+    const std::string text = replaced(withLimits(limitsBlock("7", "10000", "60000", "0", "1006", "6", "5000000")),
+        "\"commandLedgerCapacity\": 100000", "\"commandLedgerCapacity\": 6250001");
     const gn::PlanResult r = gn::parsePlan(text);
     REQUIRE_MESSAGE(r.ok(), (r.errors.empty() ? "" : r.errors.front()));
-    CHECK(60000 == r.plan.limits.requestTtlMs);
-    CHECK(0 == r.plan.limits.orderEventRingCapacity);
+    CHECK(gn::Limits{ 7, 10'000, 60'000, 0, 1'006, 6, 5'000'000 } == r.plan.limits);
 }
 
 TEST_CASE("plan: the limits block and each of its keys are required, no default stands in")
 {
-    const std::string block = "  \"limits\": {\n"
-                              "    \"configVersion\": 1,\n"
-                              "    \"requestTtlMs\": 900000,\n"
-                              "    \"requestPerUserCap\": 2048,\n"
-                              "    \"orderEventRingCapacity\": 65536\n"
-                              "  },\n";
-    REQUIRE(std::string::npos != example().find(block));
+    REQUIRE(std::string::npos != example().find(EXAMPLE_LIMITS));
 
     SUBCASE("the block missing")
     {
-        const gn::PlanResult r = gn::parsePlan(replaced(example(), block, ""));
+        const gn::PlanResult r = gn::parsePlan(withLimits(""));
         CHECK_FALSE(r.ok());
         CHECK(anyContains(r.errors, "the genesis input.limits is required"));
     }
     SUBCASE("the block empty: every key is named")
     {
-        const gn::PlanResult r = gn::parsePlan(replaced(example(), block, "  \"limits\": {},\n"));
-        CHECK(4 == r.errors.size());
-        CHECK(anyContains(r.errors, "limits.configVersion is required"));
-        CHECK(anyContains(r.errors, "limits.requestTtlMs is required"));
-        CHECK(anyContains(r.errors, "limits.requestPerUserCap is required"));
-        CHECK(anyContains(r.errors, "limits.orderEventRingCapacity is required"));
+        const gn::PlanResult r = gn::parsePlan(withLimits("  \"limits\": {},\n"));
+        CHECK(std::size(LIMIT_KEYS) == r.errors.size());
+        for (const char *key : LIMIT_KEYS)
+        {
+            CHECK(anyContains(r.errors, std::string("limits.") + key + " is required"));
+        }
     }
     SUBCASE("each key missing alone")
     {
-        const char *lines[][2] = {
-            { "    \"configVersion\": 1,\n    \"requestTtlMs\"", "    \"requestTtlMs\"" },
-            { "    \"requestTtlMs\": 900000,\n", "" },
-            { "    \"requestPerUserCap\": 2048,\n", "" },
-            { ",\n    \"orderEventRingCapacity\": 65536\n", "\n" },
-        };
-        const char *keys[] = { "configVersion", "requestTtlMs", "requestPerUserCap", "orderEventRingCapacity" };
-        for (int i = 0; i < 4; ++i)
+        for (const char *key : LIMIT_KEYS)
         {
-            CAPTURE(keys[i]);
-            const gn::PlanResult r = gn::parsePlan(replaced(example(), block, replaced(block, lines[i][0], lines[i][1])));
+            CAPTURE(key);
+            const auto at = EXAMPLE_LIMITS.find("    \"" + std::string(key) + "\"");
+            std::string block = EXAMPLE_LIMITS;
+            block.erase(at, block.find('\n', at) + 1 - at);
+            if (const auto comma = block.find("20000,\n  }"); std::string::npos != comma)
+            {
+                block.erase(comma + 5, 1);
+            }
+            const gn::PlanResult r = gn::parsePlan(withLimits(block));
             REQUIRE(1 == r.errors.size());
-            CHECK(std::string("limits.") + keys[i] + " is required" == r.errors.front());
+            CHECK(std::string("limits.") + key + " is required" == r.errors.front());
         }
     }
     SUBCASE("wrong types are refused by name, never read as a default")
     {
-        CHECK(anyContains(gn::parsePlan(replaced(example(), block, "  \"limits\": null,\n")).errors,
+        CHECK(anyContains(gn::parsePlan(withLimits("  \"limits\": null,\n")).errors,
             "the genesis input.limits must be an object, got null"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), block, "  \"limits\": [],\n")).errors,
+        CHECK(anyContains(gn::parsePlan(withLimits("  \"limits\": [],\n")).errors,
             "the genesis input.limits must be an object, got an array"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": null")).errors,
-            "limits.requestTtlMs must be an integer, got null"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": \"2048\"")).errors,
-            "limits.requestPerUserCap must be an integer, got a string"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": true")).errors,
-            "limits.orderEventRingCapacity must be an integer, got a boolean"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"configVersion\": 1,\n    \"requestTtlMs\"", "\"configVersion\": {},\n    \"requestTtlMs\"")).errors,
-            "limits.configVersion must be an integer, got an object"));
-        // a fraction is not an integer: the JSON reader refuses the document
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 900000.5")).errors,
-            "not valid JSON"));
+        for (const char *key : LIMIT_KEYS)
+        {
+            CAPTURE(key);
+            const std::string name = std::string("limits.") + key;
+            CHECK(anyContains(limitErrors(key, "null"), name + " must be an integer, got null"));
+            CHECK(anyContains(limitErrors(key, "\"20000\""), name + " must be an integer, got a string"));
+            CHECK(anyContains(limitErrors(key, "true"), name + " must be an integer, got a boolean"));
+            CHECK(anyContains(limitErrors(key, "{}"), name + " must be an integer, got an object"));
+            // a fraction is not an integer: the JSON reader refuses the document
+            CHECK(anyContains(limitErrors(key, "60000.5"), "not valid JSON"));
+        }
     }
-    SUBCASE("ambiguous: a duplicate key, an unknown key, out of range")
+    SUBCASE("ambiguous: a duplicate key, an unknown key and the two keys of the record before this one")
     {
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2048, \"requestPerUserCap\": 256")).errors,
-            "duplicate key \"requestPerUserCap\""));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2048, \"cap\": 256")).errors,
-            "limits has an unknown key \"cap\""));
+        CHECK(anyContains(limitErrors("maxUsers", "20000, \"maxUsers\": 20001"), "duplicate key \"maxUsers\""));
+        for (const char *key : { "cap", "requestTtlMs", "requestPerUserCap" })
+        {
+            const auto errors = limitErrors("maxUsers", std::string("20000, \"") + key + "\": 2048");
+            REQUIRE(1 == errors.size());
+            CHECK(std::string("limits has an unknown key \"") + key + "\"" == errors.front());
+        }
     }
     SUBCASE("boundaries: each value just outside its range is refused with the range and the value")
     {
-        const std::string version = "\"configVersion\": 1,\n    \"requestTtlMs\"";
-        const auto withVersion = [&](const std::string &value) {
-            return gn::parsePlan(replaced(example(), version, "\"configVersion\": " + value + ",\n    \"requestTtlMs\""));
+        const struct
+        {
+            const char *key;
+            std::int64_t low, high;
+        } ranges[] = {
+            { "configVersion", 1, 4294967294 }, // 4294967295 is the SBE uint32 null value: refused, never sent
+            { "orderRequestTtlMs", 10'000, 900'000 },
+            { "moneyRequestTtlMs", 60'000, 86'400'000 },
+            { "orderEventRingCapacity", 0, 11'184'810 },
+            { "maxRememberedRequests", 1'000, 16'000'000 },
+            { "maxUsers", 1, 10'000'000 },
+            { "maxOpenOrders", 1, 5'000'000 },
         };
-        CHECK(anyContains(withVersion("0").errors, "limits.configVersion must be in [1, 4294967294], got 0"));
-        // 4294967295 is the SBE uint32 null value: refused, never sent
-        CHECK(anyContains(withVersion("4294967295").errors,
-            "limits.configVersion must be in [1, 4294967294], got 4294967295"));
-        CHECK(anyContains(withVersion("4294967296").errors,
-            "limits.configVersion must be in [1, 4294967294], got 4294967296"));
-        const gn::PlanResult top = withVersion("4294967294");
-        REQUIRE_MESSAGE(top.ok(), (top.errors.empty() ? "" : top.errors.front()));
-        CHECK(4294967294u == top.plan.limits.configVersion);
-
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 0")).errors,
-            "limits.requestPerUserCap must be in [1, 2147483647], got 0"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 2147483648")).errors,
-            "limits.requestPerUserCap must be in [1, 2147483647], got 2147483648"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestTtlMs\": 900000", "\"requestTtlMs\": 0")).errors,
-            "limits.requestTtlMs must be in [1, 9223372036854775807], got 0"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": 11184811")).errors,
-            "limits.orderEventRingCapacity must be in [0, 11184810], got 11184811"));
-        CHECK(anyContains(gn::parsePlan(replaced(example(), "\"orderEventRingCapacity\": 65536", "\"orderEventRingCapacity\": -1")).errors,
-            "limits.orderEventRingCapacity must be in [0,"));
+        for (const auto &r : ranges)
+        {
+            CAPTURE(r.key);
+            const std::string range =
+                std::string("limits.") + r.key + " must be in [" + std::to_string(r.low) + ", " + std::to_string(r.high) + "], got ";
+            for (const std::int64_t outside : { r.low - 1, r.high + 1 })
+            {
+                const auto errors = limitErrors(r.key, std::to_string(outside));
+                REQUIRE(1 == errors.size());
+                CHECK(range + std::to_string(outside) == errors.front());
+            }
+            // the most open orders the core takes need a larger order table than the example's
+            const auto high = limitErrors(r.key, std::to_string(r.high));
+            CHECK(high.size() == (std::string("maxOpenOrders") == r.key ? 1U : 0U));
+            CHECK_FALSE(anyContains(high, "must be in"));
+            for (const std::string &error : limitErrors(r.key, std::to_string(r.low)))
+            {
+                CHECK(std::string::npos == error.find("must be in")); // maxUsers 1 is below the funded users
+            }
+        }
     }
 }
 
@@ -454,7 +555,7 @@ TEST_CASE("plan: the catalog comes from the input alone; its version is required
     REQUIRE_MESSAGE(four.ok(), (four.errors.empty() ? "" : four.errors.front()));
     CHECK(4 == four.plan.markets.size());
     CHECK(6 == four.plan.assets.size());
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"catalogVersion\": 1,", "")).errors, "catalogVersion is required"));
+    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"catalogVersion\": 2,", "")).errors, "catalogVersion is required"));
 }
 
 TEST_CASE("plan: the ME ladder is the core's ladder (same tick, the same band)")
@@ -527,14 +628,17 @@ TEST_CASE("plan: unknown, missing and out-of-range keys are named")
     CHECK(anyContains(inCore.errors, "core has an unknown key \"extra\""));
     const gn::PlanResult inFunding = gn::parsePlan(replaced(example(), "\"funding\": [\n    {", "\"funding\": [\n    {\n      \"extra\": 1,"));
     CHECK(anyContains(inFunding.errors, "funding[0] has an unknown key \"extra\""));
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"behaviorVersion\": 2", "\"behaviorVersion\": 3")).errors,
-        "me.behaviorVersion must be in [2, 2]"));
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"maxWireVersion\": 14", "\"maxWireVersion\": 13")).errors,
-        "me.maxWireVersion must be in [14, 14]"));
+    for (const std::string key : { "\"impl\": \"array\"", "\"behaviorVersion\": 2", "\"maxWireVersion\": 15" })
+    {
+        const std::string name = key.substr(1, key.find('"', 1) - 1);
+        CAPTURE(name);
+        const auto errors = gn::parsePlan(replaced(example(), "\"bookCapacity\":", key + ", \"bookCapacity\":")).errors;
+        REQUIRE(1 == errors.size());
+        CHECK("me." + name + " is not read: ct-genesis sets it (remove it)" == errors.front());
+    }
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"genesisId\": 7301000000000001", "\"genesisId\": 0")).errors,
         "genesisId must be in [1,"));
-    CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestPerUserCap\": 2048", "\"requestPerUserCap\": 0")).errors,
-        "limits.requestPerUserCap must be in [1,"));
+    CHECK(anyContains(limitErrors("maxOpenOrders", "0"), "limits.maxOpenOrders must be in [1,"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"requestIdLow\": 2", "\"requestIdLow\": 1")).errors,
         "appears twice"));
     CHECK(anyContains(gn::parsePlan(replaced(example(), "\"assetId\": 1,\n      \"amount\"", "\"assetId\": 9,\n      \"amount\"")).errors,
@@ -565,7 +669,7 @@ std::map<std::string, std::string> baseEnv()
         { "GENESIS_ACTIVATION_RECORD", "/var/lib/genesis/activation.json" } };
 }
 
-gn::SettingsResult parse(const std::map<std::string, std::string> &env, bool tool = false)
+gn::SettingsResult parse(const std::map<std::string, std::string> &env, bool tool = false, bool record = true)
 {
     cluster_tools::runtime::DirProbe probe;
     probe.isDirectory = [](const std::string &p) { return p != "/missing"; };
@@ -575,7 +679,7 @@ gn::SettingsResult parse(const std::map<std::string, std::string> &env, bool too
             const auto it = env.find(key);
             return env.end() == it ? nullptr : it->second.c_str();
         },
-        tool, probe);
+        tool, probe, record);
 }
 
 }
@@ -645,6 +749,11 @@ TEST_CASE("settings: a bad value names its key; the TOOL key is required by fund
     env = baseEnv();
     env["GENESIS_ACTIVATION_RECORD"] = "/missing/activation.json";
     CHECK(anyContains(parse(env).errors, "the directory /missing does not exist"));
+    // add-market writes and reads no activation record
+    CHECK(parse(env, false, false).ok());
+    env.erase("GENESIS_ACTIVATION_RECORD");
+    CHECK(parse(env, false, false).ok());
+    CHECK(anyContains(parse(env).errors, "GENESIS_ACTIVATION_RECORD is required"));
 }
 
 TEST_CASE("settings: the node endpoints are required and name exactly the members of their ingress list")
@@ -744,6 +853,70 @@ TEST_CASE("builds: /health is read over HTTP from every member; no answer and no
 
 // ------------------------------------------------------------------ the judgement
 
+TEST_CASE("state: a limits record that is not the planned one stops the genesis, and both values are named")
+{
+    for (const gn::GateMode mode : { gn::GateMode::OPEN_AT_GENESIS, gn::GateMode::HELD_FOR_GO_LIVE })
+    {
+        gn::GenesisPlan p = plan();
+        p.gate = mode;
+        gn::Observed o = after(p, gn::Phase::CORE_GENESIS);
+        if (gn::GateMode::HELD_FOR_GO_LIVE == mode)
+        {
+            o.core.gateState = gn::GATE_SUSPENDED;
+            o.core.gateReasons = gn::GATE_REASON_GENESIS_BIT;
+        }
+        CHECK(gn::PhaseStatus::DONE == gn::assess(p, o).lines[2].status);
+
+        gn::Observed none = o;
+        none.core.limits = { 0, 60'000, 900'000, 65'536, 0, 0, 0 };
+        CHECK(gn::PhaseStatus::PARTIAL == gn::assess(p, none).lines[2].status);
+        CHECK(anyContains({ gn::assess(p, none).lines[2].detail }, ", no limits record"));
+        CHECK(gn::Overall::NOT_A_PREFIX == gn::assess(p, none).overall);
+
+        gn::Observed other = o;
+        other.core.limits.maxUsers = 30'000;
+        const gn::Assessment a = gn::assess(p, other);
+        CHECK(gn::Overall::NOT_A_PREFIX == a.overall);
+        CHECK("core_genesis is FOREIGN: the core's limits record is not the planned one: maxUsers 30000 (plan 20000)" == a.detail);
+
+        // before the opening the core takes only a raise, with a later version: the genesis goes on over it
+        gn::Observed raised = after(p, gn::Phase::VERIFY_FUNDED);
+        raised.core.gateState = o.core.gateState;
+        raised.core.gateReasons = o.core.gateReasons;
+        raised.core.limits = p.limits;
+        raised.core.limits.configVersion++;
+        raised.core.limits.maxUsers++;
+        CHECK("" == gn::fundedCheck(p, raised));
+        CHECK(gn::PhaseStatus::DONE == gn::assess(p, raised).lines[2].status);
+        raised.core.limits.maxOpenOrders = 79'999;
+        CHECK("" == gn::fundedCheck(p, raised));
+        gn::Observed tooHigh = raised;
+        tooHigh.core.limits.maxOpenOrders = 80'000;
+        CHECK("the core's limits record: maxOpenOrders 80000 is too high for me.commandLedgerCapacity 100000: at most 79999; it cannot be "
+              "lowered, start a new genesis" == gn::fundedCheck(p, tooHigh));
+        CHECK(gn::PhaseStatus::FOREIGN == gn::assess(p, tooHigh).lines[2].status);
+        raised.core.limits.maxOpenOrders = p.limits.maxOpenOrders;
+        for (const auto &change : std::vector<std::function<void(gn::Limits &)>>{
+                 [](gn::Limits &l) { l.orderRequestTtlMs++; }, [](gn::Limits &l) { l.moneyRequestTtlMs--; },
+                 [](gn::Limits &l) { l.orderEventRingCapacity++; }, [](gn::Limits &l) { l.maxRememberedRequests--; },
+                 [](gn::Limits &l) { l.maxUsers -= 2; }, [](gn::Limits &l) { l.maxOpenOrders--; },
+                 [](gn::Limits &l) { l.configVersion--; } })
+        {
+            gn::Observed no = raised;
+            change(no.core.limits);
+            CHECK(0 == gn::fundedCheck(p, no).rfind("the core's limits record is not the planned one: ", 0));
+            CHECK(gn::PhaseStatus::FOREIGN == gn::assess(p, no).lines[2].status);
+        }
+
+        // after the opening an operator may set others with a later version; the same version is never another record
+        gn::Observed live = after(p, gn::Phase::ACTIVATE);
+        live.core.limits = { 2, 60'000, 900'000, 65'536, 400'000, 40'000, 40'000 };
+        CHECK(gn::Overall::COMPLETE == gn::assess(p, live).overall);
+        live.core.limits.configVersion = 1;
+        CHECK(gn::Overall::NOT_A_PREFIX == gn::assess(p, live).overall);
+    }
+}
+
 TEST_CASE("state: emptiness is judged on replicated facts, each one alone makes the cluster not empty")
 {
     const gn::GenesisPlan p = plan();
@@ -761,7 +934,7 @@ TEST_CASE("state: emptiness is judged on replicated facts, each one alone makes 
         { "config", [](gn::Observed &o) { o.core.configVersion = 1; } },
         { "gate open", [](gn::Observed &o) { o.core.gateState = gn::GATE_OPEN; o.core.gateReasons = 0; } },
         { "gate admin", [](gn::Observed &o) { o.core.gateReasons = 1; } },
-        { "limits", [](gn::Observed &o) { o.core.limitsVersion = 1; } },
+        { "limits", [](gn::Observed &o) { o.core.limits.configVersion = 1; } },
         { "balance", [](gn::Observed &o) { o.core.balances[{ 1, 0 }] = { 5, 0 }; } },
         { "hold", [](gn::Observed &o) { o.core.holds = 1; } },
         { "order", [](gn::Observed &o) { o.core.orders = 1; } },
@@ -1080,9 +1253,9 @@ TEST_CASE("catalog: a plan requires dense IDs, named pairs, identical ladders an
         CAPTURE(why);
         CHECK(anyContains(gn::parsePlan(replaced(input, from, to)).errors, why));
     };
-    refused("\"catalogVersion\": 1,", "", "catalogVersion is required");
-    refused("\"catalogVersion\": 1", "\"catalogVersion\": 2", "catalogVersion must be in [1, 1]");
-    refused("\"catalogVersion\": 1", "\"catalogVersion\": \"1\"", "catalogVersion must be an integer");
+    refused("\"catalogVersion\": 2,", "", "catalogVersion is required");
+    refused("\"catalogVersion\": 2", "\"catalogVersion\": 1", "catalogVersion must be in [2, 2]");
+    refused("\"catalogVersion\": 2", "\"catalogVersion\": \"2\"", "catalogVersion must be an integer");
     refused("\"assetId\": 2", "\"assetId\": 5", "expected consecutive assetId");
     refused("\"assetId\": 2", "\"assetId\": 64", "assetId must be in [0, 63]");
     refused("\"assetId\": 2", "\"assetId\": 0", "assetId 0 appears twice");
@@ -1188,4 +1361,72 @@ TEST_CASE("services: the gate rules with NO_MATCHING")
     c.gateReasons = 0x2004; // a bridge halt beside it does not lift by itself
     CHECK_FALSE(gn::heldGate(c));
     CHECK_FALSE(gn::openedGate(c));
+}
+
+// ------------------------------------------------------------------ the versions a genesis records
+
+namespace {
+
+std::string withVersions(const std::string &block)
+{
+    return replaced(example(), "\"catalogVersion\": 2,", "\"catalogVersion\": 2, \"versions\": " + block + ",");
+}
+
+}
+
+TEST_CASE("versions: an input without them has this build's, and its own line reads back as named")
+{
+    const gn::PlanResult bare = gn::parsePlan(example());
+    REQUIRE(bare.ok());
+    CHECK_FALSE(bare.plan.versionsNamed);
+    CHECK(gn::otherVersions(bare.plan).empty());
+    const std::string line = gn::versionsJson(bare.plan.versions);
+    CHECK("{\"meImpl\":\"array\",\"meBehavior\":2,\"meMaxWire\":15,\"coreBehavior\":5,\"coreMaxWire\":15}" == line);
+    const gn::PlanResult full = gn::parsePlan(withVersions(line));
+    REQUIRE(full.ok());
+    CHECK(full.plan.versionsNamed);
+    CHECK(full.plan.versions == bare.plan.versions);
+    CHECK(gn::otherVersions(full.plan).empty());
+}
+
+TEST_CASE("versions: another build's are read, named, and not sent")
+{
+    const gn::PlanResult r = gn::parsePlan(
+        withVersions("{\"meImpl\":\"array\",\"meBehavior\":2,\"meMaxWire\":14,\"coreBehavior\":5,\"coreMaxWire\":14}"));
+    REQUIRE(r.ok());
+    CHECK("versions.meMaxWire is 14, this ct-genesis writes 15: start a new genesis" == gn::otherVersions(r.plan));
+    CHECK(15 == r.plan.me.maxWireVersion);
+    gn::GenesisPlan direct = plan();
+    direct.versions.meImpl = "direct";
+    CHECK("versions.meImpl is direct, this ct-genesis writes array: start a new genesis" == gn::otherVersions(direct));
+    CHECK(anyContains(gn::parsePlan(withVersions("{\"meBehavior\":2,\"meMaxWire\":0,\"coreBehavior\":\"5\",\"coreMaxWire\":65535,\"x\":1}")).errors,
+        "versions.meImpl is required"));
+    const auto errors = gn::parsePlan(withVersions("{\"meImpl\":\"\",\"meBehavior\":2,\"meMaxWire\":0,\"coreBehavior\":\"5\",\"coreMaxWire\":65535,\"x\":1}")).errors;
+    CHECK(5 == errors.size());
+}
+
+TEST_CASE("versions: an exchange is judged by the ones it recorded, not by this build's")
+{
+    gn::GenesisPlan p = plan();
+    p.versions.coreMaxWire = 14;
+    p.versions.meMaxWire = 14;
+    p.versionsNamed = true;
+    gn::Observed o = after(p, gn::Phase::ACTIVATE);
+    o.core.maxWireVersion = 14;
+    CHECK(gn::catalogMismatch(p, o.core).empty());
+    CHECK(gn::coreGrowthIssue(p, o.core).empty());
+    CHECK(gn::changedAfterGenesis(p, o.core).empty());
+    CHECK(gn::activatedGenesis(p, o));
+    o.core.maxWireVersion = 15; // raised by a later update
+    CHECK(gn::coreGrowthIssue(p, o.core).empty());
+    CHECK_FALSE(gn::changedAfterGenesis(p, o.core).empty());
+    o.core.maxWireVersion = 13;
+    CHECK(std::string::npos != gn::coreGrowthIssue(p, o.core).find("13 is below the genesis one, 14"));
+    // the members must write what was recorded; a build that stopped at it is enough, one that dropped it is not
+    const std::string hash = gn::engineConfigHash(p.me);
+    std::vector<gn::MemberBuild> members{ { "core", 0, "h:1", "c0", "", "wire=14-14 behaviors=5 layouts=12 riskSha256=none" },
+        { "ME", 0, "h:2", "m0", "", "wire=14-16 behaviors=2", hash } };
+    CHECK("" == gn::catalogMemberRefusal(p, members, false));
+    members[1].health = "wire=15-16 behaviors=2";
+    CHECK(std::string::npos != gn::catalogMemberRefusal(p, members, false).find("wire 14"));
 }

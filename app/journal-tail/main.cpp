@@ -369,19 +369,9 @@ int run(int argc, char **argv)
     ArchiveMetrics metrics;
     TailObserver observer;
     TailSink sink(options);
-    // The invoker: the only park on the archive wait path (3.3). The tail has no core session, so
-    // there is no client.doWork() to run; it parks 1 ms and records the gap.
-    auto lastInvoke = std::chrono::steady_clock::now();
-    Invoker invoker = [&]() {
-        const auto now = std::chrono::steady_clock::now();
-        ArchiveMetrics::raiseMax(metrics.invokerMaxGapMs,
-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - lastInvoke).count()));
-        lastInvoke = now;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    };
     FollowSettings follow;
     follow.profile = options.profile;
-    SourceSet sources(*settings, aeron, monitor, invoker, metrics, &observer, {}, follow);
+    SourceSet sources(*settings, aeron, monitor, metrics, &observer, {}, follow);
     if (options.cursor)
     {
         sources.onReport(*options.epoch, *options.cursor); // proofs from skips at or below C (5.2 rule 1)
@@ -392,7 +382,6 @@ int run(int argc, char **argv)
     while (!g_stop && !sink.done())
     {
         const auto now = std::chrono::steady_clock::now();
-        lastInvoke = now;
         const int work = sources.doWork(sink, 32, now);
         if (options.timeoutMs && now - started > std::chrono::milliseconds(*options.timeoutMs))
         {
@@ -424,9 +413,8 @@ int run(int argc, char **argv)
     }
     sources.doWork(sink, 0, std::chrono::steady_clock::now());
     monitor->beginDeliberateClose();
-    std::fprintf(stderr, "ct-journal-tail: done (archive call max %llu ms, invoker max gap %llu ms)\n",
-        static_cast<unsigned long long>(ArchiveMetrics::takeMax(metrics.archiveCallMaxMs)),
-        static_cast<unsigned long long>(ArchiveMetrics::takeMax(metrics.invokerMaxGapMs)));
+    std::fprintf(stderr, "ct-journal-tail: done (longest wait for an archive answer %llu ms)\n",
+        static_cast<unsigned long long>(ArchiveMetrics::takeMax(metrics.archiveCallMaxMs)));
     return 0;
 }
 

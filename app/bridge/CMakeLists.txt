@@ -3,7 +3,7 @@
 # Every configuration (the WITH_AERON=OFF fast job included):
 #   ct_bridge_pure / _seamed   BridgeConfig (strict env), BridgeMetricsRender (/health /ready /metrics, readiness), the
 #                              app seams; links ct_app_common, the domain and the archive core
-#   ct_bridge_config_tests     BridgeConfigTest + MetricsRenderTest + AckMapTest (12.1)
+#   ct_bridge_config_tests     BridgeConfigTest + MetricsRenderTest + ForwardLatencyTest (12.1)
 #   ct_bridge_main_tests       the watchdog, STALLED, the 7 s join bound, SIGHUP counted, against duty stubs (12.2 main)
 # WITH_AERON AND WITH_BRIDGE (the archive adapter and the embedded driver link the verified tree):
 #   ct-bridge                  the published binary (publish.yml FILES + manifest)
@@ -13,7 +13,7 @@
 #   ct_bridge_e3_app_tests     12.6 E3 through the agent with serve as the core (needs the harness jar)
 # CT_BRIDGE_TEST_BUILDS (never published; publish.yml refuses them):
 #   ct_bridge_nc_nofence / _nc_norotation / ct_bridge_negctl / ct_bridge_nc_legacy / ct_bridge_nc_noepoch, ct_bridge_tc_driverstall / _tc_conductorstall;
-#   ct_bridge_nc_noconfirm / _nc_rotatepast / _nc_haltedparks / _nc_haltkeep / _nc_nosuccessor / _nc_noschemarescan,
+#   ct_bridge_nc_noconfirm / _nc_rotatepast / _nc_haltedparks / _nc_haltkeep / _nc_noschemarescan,
 #   ct_bridge_tc_slowhalt
 #   (ct_bridge_nc_mtu1408, the wire RED, is retired)
 #
@@ -38,7 +38,7 @@ if(BUILD_TESTING)
         tests/PureTestMain.cpp
         tests/BridgeConfigTest.cpp
         tests/MetricsRenderTest.cpp
-        tests/AckMapTest.cpp)
+        tests/ForwardLatencyTest.cpp)
     target_link_libraries(ct_bridge_config_tests PRIVATE ct_bridge_pure_seamed)
     target_include_directories(ct_bridge_config_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
     target_compile_definitions(ct_bridge_config_tests PRIVATE
@@ -142,16 +142,16 @@ if(WITH_AERON AND WITH_BRIDGE)
             add_dependencies(ct_bridge_main_aeron_tests ct_bridge_tc_conductorstall)
         endif()
         target_compile_options(ct_bridge_main_aeron_tests PRIVATE -Wall -Wextra)
-        # MainAeronTest.conductorStallExits70 spawns ct_bridge_tc_conductorstall, a CT_BRIDGE_TEST_BUILDS binary. A build
-        # without it (publish.yml: test builds never enter the publish tree) excludes that one case and its RED row, by
-        # name (a configure STATUS line, a SKIP line of the runner); invoked without the binary, the case still FAILs.
+        # MainAeronTest.conductorStall* spawn ct_bridge_tc_conductorstall, a CT_BRIDGE_TEST_BUILDS binary. A build without
+        # it (publish.yml: test builds never enter the publish tree) excludes those two cases and their RED rows, by name
+        # (a configure STATUS line, a SKIP line of the runner); invoked without the binary, the cases still FAIL.
         if(CT_BRIDGE_TEST_BUILDS)
             set(CT_BRIDGE_MAIN_AERON_ARGS "")
             set(CT_BRIDGE_MAIN_AERON_NC_EXCLUDE "")
         else()
-            message(STATUS "bridge.main_aeron: MainAeronTest.conductorStallExits70 excluded (CT_BRIDGE_TEST_BUILDS=OFF)")
-            set(CT_BRIDGE_MAIN_AERON_ARGS "--test-case-exclude=MainAeronTest.conductorStallExits70")
-            set(CT_BRIDGE_MAIN_AERON_NC_EXCLUDE "^MainAeronTest[.]conductorStallExits70[|]")
+            message(STATUS "bridge.main_aeron: MainAeronTest.conductorStall* excluded (CT_BRIDGE_TEST_BUILDS=OFF)")
+            set(CT_BRIDGE_MAIN_AERON_ARGS "--test-case-exclude=MainAeronTest.conductorStall*")
+            set(CT_BRIDGE_MAIN_AERON_NC_EXCLUDE "^MainAeronTest[.]conductorStall[A-Za-z0-9]*[|]")
         endif()
         add_test(NAME bridge.main_aeron COMMAND ct_bridge_main_aeron_tests ${CT_BRIDGE_MAIN_AERON_ARGS})
         set_tests_properties(bridge.main_aeron PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
@@ -223,7 +223,7 @@ if(WITH_AERON AND WITH_BRIDGE)
         target_compile_definitions(ct_bridge_tc_conductorstall PRIVATE CT_BRIDGE_TC_CONDUCTORSTALL=1)
         # The N = 2 / halt controls and the stale-FeedHalt timing device
         foreach(nc IN ITEMS "noconfirm:HALT_CONFIRM_OFF" "rotatepast:ROTATE_PAST_CURSOR"
-                "haltedparks:HALTED_IGNORES_REPORT_RULES" "haltkeep:HALT_KEEP_ALWAYS" "nosuccessor:SUCCESSOR_WALK_OFF"
+                "haltedparks:HALTED_IGNORES_REPORT_RULES" "haltkeep:HALT_KEEP_ALWAYS"
                 "noschemarescan:SCHEMA_RESCAN_OFF" "tc_slowhalt:FEEDHALT_PROMPT")
             string(REPLACE ":" ";" pair "${nc}")
             list(GET pair 0 suffix)

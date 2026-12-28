@@ -1,7 +1,7 @@
 #ifndef CLUSTER_TOOLS_ADAPTERS_SBE_JOURNAL_TRADE_CODEC_H
 #define CLUSTER_TOOLS_ADAPTERS_SBE_JOURNAL_TRADE_CODEC_H
 
-// The decode of ME journal record 1 (Trade, schema id 4, header version exactly 2, block 109, frame 117), the one
+// The decode of ME journal record 1 (Trade, schema id 4, header version 2 or 3, block 109, frame 117), the one
 // copy of it: the settlement bridge reads its rows through readTrade, and a reader of the public tape (market data)
 // through decodeTrade. The generated journal codec is used inside the translation unit only; this header pulls in
 // no generated code.
@@ -19,7 +19,8 @@
 namespace cluster_tools { namespace sbe_adapter { namespace journal_codec {
 
 inline constexpr std::uint16_t JOURNAL_SCHEMA_ID = 4;
-inline constexpr std::uint16_t JOURNAL_VERSION = 2;
+inline constexpr std::uint16_t JOURNAL_VERSION_MIN = 2; // record 1 is the same in both versions, and one archive holds both
+inline constexpr std::uint16_t JOURNAL_VERSION = 3;
 inline constexpr std::uint16_t TEMPLATE_TRADE = 1;
 inline constexpr std::size_t MESSAGE_HEADER_LENGTH = 8;
 inline constexpr std::uint16_t TRADE_BLOCK_LENGTH = 109;
@@ -48,7 +49,7 @@ struct TradeParties
     std::int64_t makerOmsOrderId = 0;
 };
 
-// True when `record` is a whole record 1 of this schema: the header names schema 4, version 2, template 1 and
+// True when `record` is a whole record 1 of this schema: the header names schema 4, version 2 or 3, template 1 and
 // block 109, and the length is exactly 117.
 bool isTradeRecord(const std::uint8_t *record, std::size_t length) noexcept;
 

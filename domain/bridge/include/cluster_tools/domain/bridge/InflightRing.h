@@ -14,17 +14,19 @@
 
 namespace cluster_tools { namespace domain { namespace bridge {
 
-// 24 bytes (6.2). `moneyTemplate` is the contract's reserved u16: the frame kind the record travelled in
-// (61..68), kept for the proof seam and diagnostics.
+// 40 bytes. `moneyTemplate` is the contract's reserved u16: the frame kind the record travelled in
+// (61..69), kept for the proof seam and diagnostics.
 struct RingEntry
 {
     std::int64_t seq = 0;
+    std::int64_t startPosition = 0;
     std::int64_t endPosition = 0;
     std::uint16_t sourceIndex = 0;
     std::uint16_t moneyTemplate = 0;
     std::uint32_t recordingKeyIndex = 0;
+    std::uint64_t digest = 0;
 };
-static_assert(sizeof(RingEntry) == 24);
+static_assert(sizeof(RingEntry) == 40);
 
 // The largest single push (a 62 at the cap): "full" means fewer free slots than this.
 inline constexpr std::size_t RING_PUSH_MAX = 64;

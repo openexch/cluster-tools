@@ -4,7 +4,7 @@
 //   verbs, in order: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate
 //   read verbs:      status (the phase table, the last complete phase, the next one, the gate's reasons and the
 //                    input's gate mode) and verify (exit 0 only when the genesis is complete: every phase, the selected behaviour,
-//                    the request cap, the gate OPEN (or held, with "gate": "HELD_FOR_GO_LIVE"), the record)
+//                    the limits, the gate OPEN (or held, with "gate": "HELD_FOR_GO_LIVE"), the record)
 //   open_gate:       the one ADMIN OPEN of the global gate a HELD_FOR_GO_LIVE genesis left SUSPENDED (a go-live);
 //                    it reads the gate first: nothing is sent when it is OPEN, or when a reason other than GENESIS is
 //                    set (exit 3); after the OPEN it reads the gate back and prints both readings
@@ -14,7 +14,20 @@
 // the forwarders, activate, then the gateway set. Settings: GenesisSettings.h. Phases and the prefix rule:
 // GenesisState.h.
 //
-// Exit: 0 done; 1 the phase ran and did not complete, a read failed, or verify found it not done; 3 refused before
+//   ct-genesis add-market prepare <file> --core-build B --match-build B
+//   ct-genesis add-market core <file> --core-build B --match-build B
+//   ct-genesis add-market match --market-id N --core-build B --match-build B
+//   ct-genesis add-market open --market-id N --core-build B --match-build B
+//   ct-genesis add-market status --market-id N
+//   add-market:      one market for a running core and ME, one step per call, each safe to repeat (AddMarketRunner.h).
+//                    The last line of output is one JSON object; its exit codes are its own:
+//                    0 ACCEPTED (status: read), 10 DUPLICATE, 11 STALE, 12 REJECTED by the engine, 13 NO_ANSWER: sent,
+//                    it may have been applied. 3 refused, 1 failed, 64 and 78: nothing was sent; `match` can end 3 or 1
+//                    after a PrepareMarket, never after an AddMarket. 11 and 12 from `match` are inferred from counters:
+//                    run the step or status again, never read them as "not recorded". Any other end (70, a signal) is
+//                    to be read as 13.
+//
+// Exit of every other verb: 0 done; 1 the phase ran and did not complete, a read failed, or verify found it not done; 3 refused before
 // anything was sent (the cluster is not empty, the state is not the exact prefix of the verb, or the members of a
 // cluster do not all report one build on their node endpoint); 64 usage; 78 a
 // configuration or input problem (all listed in one pass; a GENESIS_* variable it does not read is one); 70 a fatal Aeron error or a dead media driver.
@@ -34,6 +47,8 @@
 #include "cluster_tools/client/aeron/FatalErrors.h"
 #include "cluster_tools/runtime/ConductorWatch.h"
 #include "cluster_tools/runtime/EmbeddedDriver.h"
+#include "genesis/AddMarket.h"
+#include "genesis/AddMarketRunner.h"
 #include "genesis/ClusterLink.h"
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisRunner.h"
@@ -75,7 +90,12 @@ int usage()
         "  phases: me_genesis arm_money_journal core_genesis configure_risk fund verify_funded activate\n"
         "  offline: validate\n"
         "  reads:  status verify\n"
-        "  go-live: open_gate\n");
+        "  go-live: open_gate\n"
+        "usage: ct-genesis add-market prepare <add-market.json> --core-build B --match-build B\n"
+        "       ct-genesis add-market core <add-market.json> --core-build B --match-build B\n"
+        "       ct-genesis add-market match --market-id N --core-build B --match-build B\n"
+        "       ct-genesis add-market open --market-id N --core-build B --match-build B\n"
+        "       ct-genesis add-market status --market-id N\n");
     return EXIT_USAGE;
 }
 
@@ -118,13 +138,24 @@ private:
 int main(int argc, char **argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
-    if (2 != args.size())
+    const bool addMarket = !args.empty() && "add-market" == args[0];
+    if (!addMarket && 2 != args.size())
     {
         return usage();
     }
+    gn::AddMarketCommandResult add;
+    if (addMarket)
+    {
+        add = gn::parseAddMarket({ args.begin() + 1, args.end() });
+        if (!add.error.empty())
+        {
+            std::fprintf(stderr, "ct-genesis: %s\n", add.error.c_str());
+            return usage();
+        }
+    }
     const std::string verb = args[0];
     const auto phase = gn::phaseByName(verb);
-    if (!phase && "validate" != verb && "status" != verb && "verify" != verb && "open_gate" != verb)
+    if (!addMarket && !phase && "validate" != verb && "status" != verb && "verify" != verb && "open_gate" != verb)
     {
         std::fprintf(stderr, "ct-genesis: unknown verb '%s'\n", verb.c_str());
         return usage();
@@ -132,20 +163,35 @@ int main(int argc, char **argv)
 
     std::vector<std::string> problems;
     gn::PlanResult plan;
+    gn::ListingResult listing;
+    const std::string file = addMarket ? add.command.file : args[1];
+    if (!addMarket || !file.empty())
     {
-        std::ifstream in(args[1], std::ios::binary);
+        std::ifstream in(file, std::ios::binary);
+        std::stringstream text;
         if (!in)
         {
-            problems.push_back("the genesis input " + args[1] + " cannot be read");
+            problems.push_back("the input " + file + " cannot be read");
+        }
+        else if (text << in.rdbuf(); addMarket)
+        {
+            listing = gn::parseListing(text.str());
+            problems.insert(problems.end(), listing.errors.begin(), listing.errors.end());
         }
         else
         {
-            std::stringstream text;
-            text << in.rdbuf();
             plan = gn::parsePlan(text.str());
             for (const std::string &e : plan.errors)
             {
                 problems.push_back(e);
+            }
+            if (problems.empty() && "validate" != verb && !plan.plan.versionsNamed)
+            {
+                problems.push_back("versions is missing: run validate and send the document with its answer");
+            }
+            if (const std::string other = gn::otherVersions(plan.plan); problems.empty() && "validate" == verb && !other.empty())
+            {
+                problems.push_back(other);
             }
         }
     }
@@ -159,11 +205,19 @@ int main(int argc, char **argv)
         if (!problems.empty()) return EXIT_CONFIG;
         std::cout << "valid genesis plan: core behaviour " << gn::CORE_BEHAVIOR << ", "
                   << plan.plan.markets.size() << " markets, " << plan.plan.assets.size() << " assets\n";
+        if (const std::string note = gn::bookNote(plan.plan); !note.empty())
+        {
+            std::cout << note << "\n";
+        }
+        if (!plan.plan.versionsNamed)
+        {
+            std::cout << "versions: " << gn::versionsJson(plan.plan.versions) << "\n";
+        }
         return gn::EXIT_OK;
     }
     const bool requireTool = phase && gn::Phase::FUND == *phase && !plan.plan.funding.empty();
     const gn::SettingsResult settings = gn::parseGenesisSettings(
-        [](const char *key) { return std::getenv(key); }, requireTool);
+        [](const char *key) { return std::getenv(key); }, requireTool, runtime::systemDirProbe(), !addMarket);
     problems.insert(problems.end(), settings.errors.begin(), settings.errors.end());
     const std::vector<std::string> unknownSettings =
         gn::unknownGenesisSettings(cluster_tools::app::common::environmentNames(environ));
@@ -201,8 +255,9 @@ int main(int argc, char **argv)
         }
         aeronDir = dir;
     }
-    std::printf("ct-genesis %s: genesis %lld, driver %s at %s, source %s\n", verb.c_str(),
-        static_cast<long long>(plan.plan.genesisId), gn::driverModeName(s.driverMode), aeronDir.c_str(),
+    const std::string subject = addMarket ? std::string(gn::stepName(add.command.step)) :
+        "genesis " + std::to_string(plan.plan.genesisId);
+    std::printf("ct-genesis %s: %s, driver %s at %s, source %s\n", verb.c_str(), subject.c_str(), gn::driverModeName(s.driverMode), aeronDir.c_str(),
         CT_BUILD_SOURCE_SHA);
     std::fflush(stdout);
 
@@ -232,6 +287,25 @@ int main(int argc, char **argv)
             }
         };
         AeronLinks links(aeron, s, stale);
+        const auto coreMembers = [&s] {
+            return gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
+        };
+        const auto meMembers = [&s] {
+            return gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, true);
+        };
+        std::function<void()> afterSend;
+        if (const std::int64_t n = gn::seams::exitAfterSends(); n > 0)
+        {
+            auto sent = std::make_shared<std::int64_t>(0);
+            afterSend = [sent, n] {
+                if (++*sent >= n)
+                {
+                    std::printf("ct-genesis: test build: exit after %lld command(s)\n", static_cast<long long>(n));
+                    std::fflush(stdout);
+                    std::_Exit(137);
+                }
+            };
+        }
         gn::FileActivationStore store(s.activationRecord);
         gn::RunnerOptions options;
         options.timeouts = s.timeouts;
@@ -242,26 +316,24 @@ int main(int argc, char **argv)
         options.buildCheck = !gn::seams::disabled(gn::seams::Rule::BUILD_CHECK);
         options.servicesCheck = !gn::seams::disabled(gn::seams::Rule::SERVICES_CHECK);
         options.services = [&s] { return gn::readServices(s.coreNodeEndpoints, s.nodeEndpointTimeoutMs); };
-        options.memberBuilds = [&s] {
-            std::vector<gn::MemberBuild> all = gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
-            std::vector<gn::MemberBuild> me = gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, true);
+        options.memberBuilds = [&coreMembers, &meMembers] {
+            std::vector<gn::MemberBuild> all = coreMembers();
+            const std::vector<gn::MemberBuild> me = meMembers();
             all.insert(all.end(), me.begin(), me.end());
             return all;
         };
-        if (const std::int64_t n = gn::seams::exitAfterSends(); n > 0)
-        {
-            auto sent = std::make_shared<std::int64_t>(0);
-            options.afterSend = [sent, n] {
-                if (++*sent >= n)
-                {
-                    std::printf("ct-genesis: test build: exit after %lld command(s)\n", static_cast<long long>(n));
-                    std::fflush(stdout);
-                    std::_Exit(137);
-                }
-            };
-        }
+        options.afterSend = afterSend;
         gn::GenesisRunner runner(plan.plan, links, store, std::move(options), std::cout);
-        if (phase)
+        if (addMarket)
+        {
+            gn::AddMarketOptions addOptions;
+            addOptions.timeouts = s.timeouts;
+            addOptions.coreMembers = coreMembers;
+            addOptions.meMembers = meMembers;
+            addOptions.afterSend = afterSend;
+            rc = gn::AddMarketRunner(links, std::move(addOptions), std::cout).run(add.command, listing.listing);
+        }
+        else if (phase)
         {
             rc = runner.runPhase(*phase);
         }

@@ -2,9 +2,9 @@
 # generated code is committed. One output directory per schema, each regenerated whole:
 #   cluster  - the Aeron cluster session protocol (schema 111, from the Aeron tree configure
 #              extracted from the verified tarball; WITH_AERON only)
-#   money    - the core money-schema (schema 2, MONEY_SCHEMA; v14)
-#   match    - the ME order-schema (schema 1, MATCH_SCHEMA; v14)
-#   journal  - the ME settlement journal (schema 4, ME_JOURNAL_SCHEMA; v2)
+#   money    - the core money-schema (schema 2, MONEY_SCHEMA; v15)
+#   match    - the ME order-schema (schema 1, MATCH_SCHEMA; v15)
+#   journal  - the ME settlement journal (schema 4, ME_JOURNAL_SCHEMA; v3)
 # ct_sbe_codecs exposes the include paths plus build_info.h (pins + schema hashes).
 
 set(CT_SBE_GEN_DIR "${CMAKE_BINARY_DIR}/generated/sbe")
@@ -77,7 +77,7 @@ target_compile_options(ct_adapter_sbe PRIVATE -Wall -Wextra)
 # want (production or seamed), so the codec never pulls a second copy in.
 # The installed package exports it as cluster_tools::forwarder_codec (cmake/Package.cmake); there its interface links
 # the production cluster_tools::forwarder_domain, the one flavour a package carries.
-add_library(ct_forwarder_codec STATIC src/ForwarderCodec.cpp src/FeedPositionCodec.cpp)
+add_library(ct_forwarder_codec STATIC src/ForwarderCodec.cpp src/FeedPositionCodec.cpp src/CoreReasons.cpp)
 add_library(cluster_tools::forwarder_codec ALIAS ct_forwarder_codec)
 set_target_properties(ct_forwarder_codec PROPERTIES EXPORT_NAME forwarder_codec)
 add_dependencies(ct_forwarder_codec ct_sbe_generate)
@@ -102,10 +102,10 @@ target_compile_features(ct_journal_codec PUBLIC cxx_std_20)
 target_link_libraries(ct_journal_codec PRIVATE ct_sbe_codecs)
 target_compile_options(ct_journal_codec PRIVATE -Wall -Wextra)
 
-# The bridge's wire (schema 4 records -> money v14 feed 61-64, 67, 68; FeedHalt 66, Query 7; the
+# The bridge's wire (schema 4 records -> money v15 feed 61-64, 67-69; FeedHalt 66, Query 7; the
 # egress 17 v7, 110, 114). The domain's value types and ports come from domain/bridge (headers), the frame shapes
 # from archive (FramePeek, header-only constants); consumers link the domain flavour they want.
-add_library(ct_bridge_codec STATIC src/BridgeCodec.cpp)
+add_library(ct_bridge_codec STATIC src/BridgeCodec.cpp src/CoreReasons.cpp)
 add_library(cluster_tools::bridge_codec ALIAS ct_bridge_codec)
 add_dependencies(ct_bridge_codec ct_sbe_generate)
 target_include_directories(ct_bridge_codec PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -115,7 +115,7 @@ target_compile_options(ct_bridge_codec PRIVATE -Wall -Wextra)
 
 if(BUILD_TESTING)
     # the codec's negative-control seams (CODEC_*), resolved by ct_bridge_domain_seamed's TestSeams
-    add_library(ct_bridge_codec_seamed STATIC src/BridgeCodec.cpp)
+    add_library(ct_bridge_codec_seamed STATIC src/BridgeCodec.cpp src/CoreReasons.cpp)
     add_dependencies(ct_bridge_codec_seamed ct_sbe_generate)
     target_include_directories(ct_bridge_codec_seamed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_definitions(ct_bridge_codec_seamed PUBLIC CT_TEST_SEAMS=1)
@@ -212,9 +212,9 @@ if(BUILD_TESTING)
 
     # Codec layout pins: the generated money/match codecs must have the block lengths and
     # template ids the Java engines encode (golden bytes in the test).
-    add_executable(ct_codec_tests tests/CodecLayoutTest.cpp)
+    add_executable(ct_codec_tests tests/CodecLayoutTest.cpp src/CoreReasons.cpp)
     target_link_libraries(ct_codec_tests PRIVATE ct_sbe_codecs ct_domain)
-    target_include_directories(ct_codec_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    target_include_directories(ct_codec_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party" "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_options(ct_codec_tests PRIVATE -Wall -Wextra)
     add_test(NAME adapters.sbe_codec_layout COMMAND ct_codec_tests)
 

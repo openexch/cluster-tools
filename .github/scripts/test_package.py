@@ -63,12 +63,20 @@ def exact(name, values):
     return [values[0], values[0]]
 
 
+def spanning(name, lowest, newest):
+    """Decoders of several versions: every lowest agrees, every newest agrees, and the range is [lowest, newest]."""
+    if len(set(lowest)) != 1 or len(set(newest)) != 1 or lowest[0] > newest[0]:
+        raise AssertionError(f"{name}: the code disagrees with itself: {lowest} to {newest}")
+    return [lowest[0], newest[0]]
+
+
 def code_requires():
     """The requires range of each interface as the decoders and writers in code (and the lock floors) define it."""
     pins = lock()
     fwd = "adapters/sbe/include/cluster_tools/adapters/sbe/ForwarderCodec.h"
     bridge = "adapters/sbe/include/cluster_tools/adapters/sbe/BridgeCodec.h"
     peek = "archive/include/cluster_tools/archive/FramePeek.h"
+    trade = "adapters/sbe/include/cluster_tools/adapters/sbe/JournalTradeCodec.h"
     plan = "app/genesis/GenesisPlan.h"
     engine = "domain/src/EngineConfig.cpp"
     client = "client/include/cluster_tools/client/ClusterClient.h"
@@ -89,11 +97,16 @@ def code_requires():
             one(plan, r"ME_MAX_WIRE_VERSION = ([0-9]+);"),
             one(engine, r"WIRE_VERSION = ([0-9]+);"),
         ]),
-        "me-journal": exact("me-journal", [
+        # one archive holds both versions; the lock pins the schema of the newest
+        "me-journal": spanning("me-journal", [
+            one(bridge, r"JOURNAL_VERSION_MIN = ([0-9]+);"),
+            one(peek, r"\bJOURNAL_SCHEMA_VERSION_MIN = ([0-9]+);"),
+            one(trade, r"JOURNAL_VERSION_MIN = ([0-9]+);"),
+        ], [
             pins["me_journal_schema_min_version"],
             one(bridge, r"JOURNAL_VERSION = ([0-9]+);"),
             one(peek, r"\bJOURNAL_SCHEMA_VERSION = ([0-9]+);"),
-            one("adapters/sbe/include/cluster_tools/adapters/sbe/JournalTradeCodec.h", r"JOURNAL_VERSION = ([0-9]+);"),
+            one(trade, r"JOURNAL_VERSION = ([0-9]+);"),
         ]),
         "order-journal": exact("order-journal", [one(peek, r"CORE_ORDER_JOURNAL_SCHEMA_VERSION = ([0-9]+);")]),
         # OE-AUTH2 with hello byte 2 (cluster sessions), OE-ARCH2 with credential byte 2 (archive connects)
@@ -129,7 +142,7 @@ class PackageTest(unittest.TestCase):
         else:
             self.assertEqual(0, run.returncode, run.stderr)
 
-    def manifest(self, error=None, money=("14", MONEY_SHA256)):
+    def manifest(self, error=None, money=("15", MONEY_SHA256)):
         money_args = ["--money-version", money[0], "--money-sha256", money[1]] if money else []
         self.package("manifest", "--pkg", "pkg", "--source", str(self.source), "--repo", "cluster-tools",
                      "--sha", SHA, "--short-sha", SHA[:8], "--ref", "refs/heads/main", "--channel", "edge",
@@ -318,13 +331,13 @@ class PackageTest(unittest.TestCase):
 
     def test_money_schema_pin_is_checked_against_money_wire(self):
         self.staged()
-        self.manifest(money=("13", MONEY_SHA256), error="money schema version 13, outside money-wire 14..14")
-        self.manifest(money=("15", MONEY_SHA256), error="money schema version 15, outside money-wire 14..14")
-        self.manifest(money=("14", "f" * 63), error="--money-sha256 must be 64 hex")
+        self.manifest(money=("14", MONEY_SHA256), error="money schema version 14, outside money-wire 15..15")
+        self.manifest(money=("16", MONEY_SHA256), error="money schema version 16, outside money-wire 15..15")
+        self.manifest(money=("15", "f" * 63), error="--money-sha256 must be 64 hex")
         self.manifest(money=None, error="--money-sha256 must be 64 hex")
 
     def test_a_money_pin_without_money_wire_is_refused(self):
-        self.requires_file({"order-wire": [14, 14]})
+        self.requires_file({"order-wire": [15, 15]})
         self.staged()
         self.manifest(error="neither provides nor requires money-wire")
 

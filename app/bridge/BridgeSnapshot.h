@@ -15,7 +15,7 @@
 // BridgeSnapshot - everything /health, /ready and /metrics show that is not already a relaxed atomic of the domain
 // (BridgeMetrics) or of the archive (ArchiveMetrics). Written by the duty thread every
 // 100 ms through the StatusBoard (plain data, trivially copyable: a publish allocates nothing), read by bridge-http.
-// Also here: the O3 / O4 latency histograms and the bounded ack map the agent owns (single writer B).
+// Also here: the O3 latency histogram the agent owns (single writer B).
 
 namespace cluster_tools { namespace app { namespace bridge {
 
@@ -30,6 +30,7 @@ enum class CoreLink : std::uint8_t
     C4_AWAITING     // the client is AWAIT_NEW_LEADER or AWAIT_NEW_LEADER_CONNECTION
 };
 const char *coreLinkName(CoreLink link) noexcept;
+const char *archiveWaitText(archive::ArchiveWait wait) noexcept; // plain words, for the log and /health
 
 namespace not_ready {
 inline constexpr std::uint32_t CORE_NOT_CONNECTED = 1u << 0;
@@ -70,7 +71,7 @@ struct ReadyInputs
 inline constexpr std::chrono::milliseconds BACKLOG_PROGRESS_BOUND{ 30'000 };
 std::uint32_t notReadyBits(const ReadyInputs &in) noexcept;
 
-// ------------------------------------------------------------------ 5.4 O3 / O4
+// ------------------------------------------------------------------ 5.4 O3
 
 // Fixed buckets 1 ms .. 60 s (+Inf). Single writer (B); copied into the snapshot at publish.
 struct LatencyHistogram
@@ -113,77 +114,6 @@ inline bool recordForwardLatency(LatencyHistogram &h, std::uint64_t &anomalies, 
     return true;
 }
 
-// O4: tradeId -> the monotonic time its offer returned OK. Bounded at 2^20 entries, direct-mapped by tradeId (dense
-// ids: a live window of up to 1M trades never collides); a slot still holding another in-flight trade is overwritten
-// and counted (bridge_ack_map_skips_total). Cleared at every onSessionDown (the Java P4 rule). Observability only.
-class AckMap
-{
-public:
-    static constexpr std::size_t CAPACITY = std::size_t(1) << 20;
-
-    AckMap() : m_slots(new Slot[CAPACITY]) { clear(); }
-
-    void onOffered(std::int64_t tradeId, std::int64_t atNs) noexcept
-    {
-        Slot &s = m_slots[static_cast<std::size_t>(tradeId) & (CAPACITY - 1)];
-        if (s.used && s.tradeId != tradeId)
-        {
-            if (app_seams::disabled(app_seams::Rule::ACKMAP_UNBOUNDED))
-            {
-                m_unboundedExtra++; // RED shape: the map keeps growing instead
-                return;
-            }
-            m_skips++;
-        }
-        else if (!s.used)
-        {
-            m_size++;
-        }
-        s.tradeId = tradeId;
-        s.atNs = atNs;
-        s.used = true;
-    }
-
-    // SettlementApplied 13: true (with the latency) when the trade was in flight here.
-    bool onApplied(std::int64_t tradeId, std::int64_t nowNs, std::int64_t &latencyMs) noexcept
-    {
-        Slot &s = m_slots[static_cast<std::size_t>(tradeId) & (CAPACITY - 1)];
-        if (!s.used || s.tradeId != tradeId)
-        {
-            m_unknown++;
-            return false;
-        }
-        latencyMs = (nowNs - s.atNs) / 1'000'000;
-        s.used = false;
-        m_size--;
-        return true;
-    }
-
-    void clear() noexcept
-    {
-        std::memset(static_cast<void *>(m_slots.get()), 0, sizeof(Slot) * CAPACITY);
-        m_size = 0;
-        m_unboundedExtra = 0;
-    }
-
-    std::size_t size() const noexcept { return m_size + m_unboundedExtra; }
-    std::uint64_t skips() const noexcept { return m_skips; }
-    std::uint64_t unknown() const noexcept { return m_unknown; }
-
-private:
-    struct Slot
-    {
-        std::int64_t tradeId;
-        std::int64_t atNs;
-        bool used;
-    };
-    std::unique_ptr<Slot[]> m_slots;
-    std::size_t m_size = 0;
-    std::size_t m_unboundedExtra = 0;
-    std::uint64_t m_skips = 0;
-    std::uint64_t m_unknown = 0;
-};
-
 // ------------------------------------------------------------------ the app's own counters (single writer B)
 
 inline constexpr std::size_t CLOSE_REASONS = 7;            // client::CloseReason NONE..TRANSPORT_ERROR
@@ -206,8 +136,6 @@ struct AppCounters
     std::array<std::uint64_t, OFFER_STATUSES> offerRetry{};   // bridge_offer_retry_total{status}
     std::array<std::uint64_t, FAULT_KINDS> sourceFaults{};    // bridge_source_faults_total{kind} (ObserverTap)
     std::uint64_t clockAnomalies = 0;                         // bridge_clock_anomalies_total
-    std::uint64_t ackMapSkips = 0;                            // bridge_ack_map_skips_total
-    std::uint64_t ackUnknown = 0;                             // an ack for a trade not in flight here
     std::uint64_t registrationLost = 0;                       // 6.2 OrderReject UNREGISTERED_SESSION handled
     std::uint64_t duplicateIdentityRetries = 0;               // RegisterSession re-sent after REJECTED DUPLICATE_IDENTITY
     std::uint64_t sessionUps = 0;                             // onSessionUp calls (= C3 entries)
@@ -263,8 +191,9 @@ struct BridgeSnapshot
     ClientStats client;
     RegistrationStats registrar;
     AppCounters app;
+    std::array<bool, archive::MAX_SOURCES> replaySlotsFull{}; // the member's archive refused the last replay: no free slot
+    std::int64_t allReplaySlotsFullMs = -1; // so long every member has refused for that; -1 = not all
     LatencyHistogram forwardLatency; // bridge_forward_latency_ms
-    LatencyHistogram ackLatency;     // bridge_ack_latency_ms
     std::uint64_t dutyHeartbeat = 0;
     std::uint64_t dutyMaxCycleUs = 0;
     std::uint64_t logDropped = 0;

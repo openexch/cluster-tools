@@ -70,7 +70,7 @@ TEST_CASE("ResumeMemoTest.retainedAcrossAReportAdvance") // retainsProvenPrefixW
     CHECK(p.index == 2);
     CHECK(p.position == 256);
     CHECK(p.fromProof);
-    CHECK(p.proofSeq == 9);
+    CHECK(p.nextSeq == 10);
 }
 
 TEST_CASE("ResumeMemoTest.proofOnlyFromSeqAtOrBelowCursor") // keepsThePrefixProvenBeforeAForward..., forwardSeals...

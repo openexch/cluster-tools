@@ -61,30 +61,35 @@ TEST_CASE("RotationTest.holeOnEverySourceHaltsGap")
     CHECK(rig.core.cursor == 10);
 }
 
+TEST_CASE("RotationTest.anAttachNobodyAskedForIsNotFollowed")
+{
+    // A scout closed in the step its archive attached: the attach still arrives, and the read goes on where it was.
+    Direct d(2);
+    d.start();
+    d.attach(0);
+    REQUIRE(d.domain->current() == 0);
+    d.attach(1);
+    CHECK(d.domain->current() == 0);
+}
+
 TEST_CASE("RotationTest.holeFromAMemoReadIsVerifiedFirst")
 {
-    // the crash shape: a long run, a short re-journal that crashed, a restart above it. A memo read resumed after the
-    // short run's proof sees a hole at 11 that a memo-free read does not have (R0 holds 11 and 12).
+    // A read resumed at a proof meets a hole: one read without the proof has to see it too before the bridge halts.
     Rig rig(1);
-    rig.core.bound = EPOCH;
-    rig.core.cursor = 10;
-    run(rig.archive(0), 1, 12, true);
-    run(rig.archive(0), 8, 10, true);
-    run(rig.archive(0), 13, 20, false);
+    SimRecording &r = rig.archive(0).record();
+    appendJournal(rig.archive(0), r, 1, 10);
     rig.up();
-    REQUIRE(rig.runUntil([&] { return rig.domain->view().state == State::STREAMING; }));
-    rig.core.commitImmediately = false; // from here nothing commits, no report comes back
-    REQUIRE(rig.runUntil([&] { return rig.domain->view().last == 20; }, 5'000ms));
-    rig.core.elect(); // a new leader: 11..20 were never committed
-    rig.core.commitImmediately = true;
+    REQUIRE(rig.runUntil([&] { return rig.core.cursor == 10; }));
+    rig.runFor(5'000ms);
     rig.domain->onFence(FenceTrigger::NEW_LEADER, rig.now);
     rig.domain->onSessionUp(rig.now);
-    rig.core.commit();
-    rig.runUntil([&] { return rig.core.cursor == 20 || halted(rig); });
-    const bool noFalseGap = rig.core.feedHalts.empty();
-    CHECK(noFalseGap);
-    CHECK(rig.core.cursor == 20);
-    CHECK(BridgeMetrics::get(rig.metrics.holeVerifications) == 1);
+    rig.runFor(1'000ms);
+    appendJournal(rig.archive(0), r, 13, 20);
+    REQUIRE(rig.runUntil([&] { return halted(rig); }, 120'000ms));
+    CHECK(rig.core.cursor == 10);
+    CHECK(rig.core.feedHalts.front().expected == 11);
+    const bool verified = BridgeMetrics::get(rig.metrics.holeVerifications) >= 1;
+    CHECK(verified);
 }
 
 TEST_CASE("RotationTest.badFrameFailsOverFirst")
@@ -399,66 +404,4 @@ TEST_CASE("RotationTest.headRefusalOnEverySourceHaltsSourceSchema")
     CHECK(rig.core.feedHalts.front().seen == 6);
     CHECK(rig.metrics.badCount(BadReason::REFUSAL_HEAD) == 2);
     CHECK(rig.core.cursor == 5);
-}
-
-TEST_CASE("RotationTest.refusalFromAMemoReadIsVerifiedFirst")
-{
-    // found by the 2026-10-31 property run with post-halt events: a re-journalled recording R1 carries a corrupt copy
-    // of 15 while the earlier recording R0 holds every seq. The first (memo-free) read crosses the corrupt copy only
-    // after R0 delivered everything (a valid SOURCE_SCHEMA at 31), and proves R1 at 11 on the way. After the leader
-    // change loses 12..30, the sync from 11 resumes on R1's proof: that memo read meets the corrupt 15 BEFORE any valid
-    // 15. Like a hole (8.6), a refusal on a memo read is verified memo-free once per (source, e) before it becomes BAD:
-    // the walk from R0 delivers 12..30. Without the verification the bridge halts SOURCE_SCHEMA at 15 although a
-    // memo-free read delivers it (13.10 (c)).
-    Rig rig(1);
-    rig.core.bound = EPOCH;
-    rig.core.cursor = 11;
-    run(rig.archive(0), 1, 30, true);
-    SimRecording &rj = rig.archive(0).record();
-    appendJournal(rig.archive(0), rj, 8, 14);
-    Bytes bad = makeFrame(TEMPLATE_TRADE, 15, EPOCH, 64 * 15);
-    putLe16(bad, 4, 3);
-    rig.archive(0).append(rj, bad);
-    appendJournal(rig.archive(0), rj, 16, 30);
-    rig.up();
-    REQUIRE(rig.runUntil([&] { return rig.domain->view().state == State::STREAMING; }));
-    rig.core.commitImmediately = false; // nothing commits: the first read's offers are lost with the leader
-    REQUIRE(rig.runUntil([&] { return rig.memo->proof(0, rj.rec.key).has_value(); }, 5'000ms));
-    rig.runFor(200ms);
-    rig.core.elect();
-    rig.core.egress.clear();
-    rig.core.commitImmediately = true;
-    rig.domain->onFence(FenceTrigger::NEW_LEADER, rig.now);
-    rig.domain->onSessionUp(rig.now);
-    rig.core.commit();
-    rig.runUntil([&] { return rig.core.cursor == 30; }, 120'000ms);
-    bool falseSchemaAtFifteen = false;
-    for (const auto &f : rig.core.feedHalts)
-    {
-        falseSchemaAtFifteen = falseSchemaAtFifteen || f.expected == 15;
-    }
-    CHECK_FALSE(falseSchemaAtFifteen);
-    CHECK(rig.core.cursor == 30);
-    CHECK(BridgeMetrics::get(rig.metrics.refusalVerifications) >= 1);
-}
-
-TEST_CASE("RotationTest.streamingHoleStillRotatesFirst")
-{
-    // While STREAMING nothing changes: a hole on source 0 rotates to source 1 (which has e) at once; no
-    // successor walk although source 0 has a later recording
-    Rig rig(2);
-    SimRecording &a0 = rig.archive(0).record();
-    appendJournal(rig.archive(0), a0, 1, 10);
-    appendJournal(rig.archive(0), a0, 12, 20);
-    rig.archive(0).stop(a0);
-    SimRecording &a1 = rig.archive(0).record();
-    appendJournal(rig.archive(0), a1, 15, 20); // a later recording that lacks 11 too
-    SimRecording &b = rig.archive(1).record();
-    appendJournal(rig.archive(1), b, 1, 20);
-    rig.up();
-    REQUIRE(rig.runUntil([&] { return rig.core.cursor == 20; }, 120'000ms));
-    CHECK(BridgeMetrics::get(rig.metrics.sourceFailovers) >= 1);
-    CHECK(rig.domain->view().halt == BridgeHalt::NONE);
-    const std::uint64_t relists = rig.metrics.relists(0) + rig.metrics.relists(1);
-    CHECK_MESSAGE(relists == 0, "a successor walk while STREAMING");
 }

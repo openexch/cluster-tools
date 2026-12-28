@@ -10,13 +10,14 @@
 #
 # The bridge and fwdA start before the core genesis: the core closes its gate (NO_MATCHING) 5 s after its CoreConfig
 # while one of the two is not registered, and refuses the OPEN until both are. The oracle: nothing is pending at the core
-# (the tap's RequestPendingDispatch scan), every order rests at the ME exactly once (ME RequestOpenOrdersSnapshot), the
+# (the tap's RequestPendingDispatch scan), every order rests at the ME exactly once (the ME journal, open_orders), the
 # ME's refusal counters stay 0 (O-F1) and the bridge fed every record. The load is non-crossing LIMIT GTC buys, so every
 # applied CREATE rests.
 #
 # Usage: app/forwarder/it/run-forwarder-it.sh <cmake-build-dir> <core-cluster.jar> <match-cluster.jar> [scenario ...]
 # Scenarios (default all, in this order): clean keepalive restart sigterm core-leader me-leader rolling nc-noresync
 #   fatal-aeron epoch-fence
+# By name only: core-leader-nc, the red half of the member restart (scripts/engine-member.sh)
 # Env: IT_WORK (work dir, default mktemp), IT_KEEP=1 keep it, IT_RATE (commands/s, default 200), IT_SECONDS (default 10).
 #
 # The bridge is ct-bridge of the build (IT_BRIDGE names another binary), in external mode on the runner's driver, its
@@ -61,6 +62,10 @@
 #                   CREATE is pending because no forwarder runs, are quarantined and their exits accepted. While no
 #                   forwarder runs both stay in the core's book, one cancel is pending and the other exit waits; once fwdA
 #                   is back both leave it CANCELLED, neither rests at the ME, and the oracle holds
+#   amend           (IT_HARNESS) one order amended twice through the core: the ME journals no terminal record for a replaced
+#                   order, the last replacement alone rests, and the core's best bid follows each amend
+#   member-stop     under load one follower of each engine is stopped (SIGTERM) and started again: the market data
+#                   subscription and both sessions of fwdA stay, ticks stay ready, and the oracles hold
 #   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 to 22 s: a
 #                   MARKET, an IOC and a FOK never execute late, a fired stop order and a LIMIT GTC do
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
@@ -79,6 +84,8 @@ SCENARIOS=("$@")
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-member.sh
+. "$HERE/../../../scripts/engine-member.sh"
 FWD=$(find "$BUILD" -name ct-forwarder -type f -perm -u+x | head -1)
 NC_NORESYNC=$(find "$BUILD" -name ct_forwarder_nc_noresync -type f | head -1)
 AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
@@ -125,7 +132,7 @@ ME_JOURNAL_READER_KEY_ID=${ME_JOURNAL_READER%%:*}
 export ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" # ct-journal-tail reads it from the environment
 export T1_ADMIN_KEY="1:ADMIN:$(hex 11)" T1_TOOL_KEY="2:TOOL:$(hex 22)" T1_BRIDGE_KEY="3:BRIDGE:$(hex 33)"
 export T1_GATEWAY_KEY="5:GATEWAY:$(hex 55)" T1_TAP_KEY="8:FORWARDER:$(hex 88)" T1_ME_ADMIN_KEY="4:ADMIN:$(hex 44)"
-# ItMeDriver resend opens an ME FORWARDER session on key 8, which no forwarder uses
+# ItMeDriver resend, book and listen open an ME FORWARDER session on key 8, which no forwarder uses
 export T1_ME_FORWARDER_KEY="8:FORWARDER:$(hex 8a)"
 FWDA_CORE="6:FORWARDER:$(hex 66)"; FWDA_ME="6:FORWARDER:$(hex 6a)"
 FWDB_CORE="7:FORWARDER:$(hex 77)"; FWDB_ME="7:FORWARDER:$(hex 7a)"
@@ -167,7 +174,7 @@ start_ae() { # node
 start_me() { # node
     local i=$1
     mkdir -p "$W/me$i"
-    # The ME journals its settlement records (schema 4) into its journal archive, the bridge's source
+    # The ME journals its settlement records (schema 4) into its journal archive: the bridge and open_orders read them
     local journalEnv=(SETTLEMENT_JOURNAL_ENABLED=true
         SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
         SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID"
@@ -197,7 +204,7 @@ start_fwd() { # name binary aeKey meKey httpPort [aeronDir: forces external on t
         CORE_AUTH_CREDENTIAL="$ae" FWD_ME_INGRESS="$ME_INGRESS" FWD_ME_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" \
         ME_AUTH_CREDENTIAL="$me" FWD_INGRESS_CHANNEL="aeron:udp?term-length=4m|mtu=8192" "${driverEnv[@]}" \
         FWD_DRIVER_TIMEOUT_MS=5000 FWD_INSTANCE_ID="$(fwd_instance_id "$name")" "${capEnv[@]}" \
-        FWD_HTTP_BIND="127.0.0.1:$port" taskset -c 0-11 "$bin" >> "$W/$name.log" 2>&1 &
+        FWD_HTTP_BIND="127.0.0.1:$port" "$bin" >> "$W/$name.log" 2>&1 &
     PID[$name]=$!
     FWD_T0[$name]=$(date +%s.%N)
 }
@@ -297,6 +304,38 @@ load_bg() { # seconds -> starts the load in the background (LOAD_PID)
     LOAD_PID=$!
 }
 
+# The orders resting at the ME, one line "orderId omsOrderId" each, from its journal: every order an APPLIED create or
+# amend made (record 3), without those that have a terminal record (2) and those an amend replaced: the ME writes no
+# terminal for a replaced order, only the amend's record 3 names it (oldOrderId, oldCancelled 1).
+open_orders() { # outFile
+    rm -f "$1"
+    gate_journal "$1.journal" 9150 1 || return 1
+    [ -n "$GATE_JNEXT" ] || return 1
+    python3 -I - "$1.journal" $((GATE_JNEXT - 1)) > "$1.new" <<'PY' && mv "$1.new" "$1"
+import sys
+le = lambda b, o, w: int.from_bytes(b[o:o + w], "little", signed=True)
+made, ended, seqs = {}, set(), set()
+for line in open(sys.argv[1]):
+    if line.startswith("REFUSED "):
+        sys.exit("a refused journal frame: " + line.strip())
+    if not line.startswith("FRAME "):
+        continue
+    kv = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
+    b = bytes.fromhex(kv["hex"])
+    seqs.add(int(kv["seq"]))
+    if kv["template"] == "3" and b[100] in (0, 2) and le(b, 136, 4) == 0:
+        made[le(b, 119, 8)] = le(b, 56, 8)
+        if b[100] == 2 and b[135] == 1:
+            ended.add(le(b, 64, 8))
+    elif kv["template"] == "2":
+        ended.add(le(b, 32, 8))
+if len(seqs) != int(sys.argv[2]):
+    sys.exit("%d records read, %s expected" % (len(seqs), sys.argv[2]))
+for order, oms in sorted(made.items()):
+    if order not in ended:
+        print(order, oms)
+PY
+}
 # The barrier and the delivery oracle. Prints the verdict line; returns 0 when nothing is pending and every order rests once:
 # the resting legs at the ME are exactly the orders the core accepted from the loads, plus OTHER_LEGS. A scenario states
 # there how many orders it places itself (+) or ends without a leg (-). An order the ME refuses is answered at the core, so
@@ -336,9 +375,9 @@ oracle() { # label port...
         sleep 1
     done
     local legs1 legs2
-    me_driver open-orders "$DRIVER_DIR" "$ME_INGRESS" "$W/open-$label.1" > "$W/open-$label.1.log" 2>&1
+    open_orders "$W/open-$label.1"
     sleep 2
-    me_driver open-orders "$DRIVER_DIR" "$ME_INGRESS" "$W/open-$label.txt" > "$W/open-$label.log" 2>&1
+    open_orders "$W/open-$label.txt"
     legs1=$(wc -l < "$W/open-$label.1" 2>/dev/null || echo -1)
     legs2=$(wc -l < "$W/open-$label.txt" 2>/dev/null || echo -2)
     core_driver pending "$DRIVER_DIR" "$CORE_INGRESS" "$W/pending-$label.txt" "$GENESIS" > "$W/pending-$label.log" 2>&1
@@ -397,7 +436,7 @@ start_bridge() { # [binary]
         BRIDGE_CORE_CLUSTER_ADDRESSES=localhost,localhost,localhost BRIDGE_CORE_PORT_BASE=$CORE_BASE \
         CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE \
         BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 CORE_AUTH_CREDENTIAL="$T1_BRIDGE_KEY" ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" BRIDGE_INSTANCE_ID=1 \
-        BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" taskset -c 0-11 "$bin" >> "$W/bridge.log" 2>&1 &
+        BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" "$bin" >> "$W/bridge.log" 2>&1 &
     PID[bridge]=$!
 }
 # The bridge rows (appended to ORACLE_DETAIL; 1 when one fails).
@@ -442,7 +481,7 @@ rc=$?; log "ct-journal-tail localhost:$((ME_BASE + 10)) stream 4010: exit $rc, $
 [ $rc -eq 0 ] || { tail -5 "$W/note6-journal-tail.err"; echo "FATAL: the ME journal archive is not where T1-FB expects it"; exit 1; }
 start_bridge
 start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
-core_driver genesis "$DRIVER_DIR" "$CORE_INGRESS" "$GENESIS" "$USERS" > "$W/core-genesis.log" 2>&1 || { cat "$W/core-genesis.log"; tail -n 20 "$W/bridge.log" "$W/fwdA.log"; echo "FATAL: core genesis through the bridge"; exit 1; }
+core_driver genesis "$DRIVER_DIR" "$CORE_INGRESS" "$GENESIS" "$USERS" "$ME_LEDGER" > "$W/core-genesis.log" 2>&1 || { cat "$W/core-genesis.log"; tail -n 20 "$W/bridge.log" "$W/fwdA.log"; echo "FATAL: core genesis through the bridge"; exit 1; }
 cat "$W/me-genesis.log" "$W/core-genesis.log" | grep -E "EPOCH|OPEN|DEPOSITED|CoreConfig"
 wait_ready 24001 60 || { tail -50 "$W/fwdA.log"; echo "FATAL: fwdA never ready"; exit 1; }
 log "fwdA ready: $(curl -s http://127.0.0.1:24001/health)"
@@ -503,29 +542,40 @@ run_scenario() {
         if [ "$rc" = 0 ] && python3 -I -c "import sys; sys.exit(0 if float(sys.argv[1]) <= 1.0 else 1)" "$took" && oracle sigterm 24001; then
             result sigterm ok "exit 0 in ${took} s; $ORACLE_DETAIL";
         else result sigterm fail "exit $rc in ${took} s; $ORACLE_DETAIL"; fi ;;
-    core-leader) # T1-B: SIGKILL the core leader at 5 s; restart it after the new leader serves
-        local t1a l; t1a=$(fwd_metric 24001 'forwarder_resync_total{reason="T1"}')
+    core-leader|core-leader-nc) # T1-B: SIGKILL the core leader at 5 s; restart it when its old driver counts as dead
+        # core-leader-nc: the negative control of the restart: started 2 s after the kill, the member refuses its own old
+        # driver directory and exits, and the check that it is back must see that. Then it is brought back properly
+        local t1a l nc="" back=1; t1a=$(fwd_metric 24001 'forwarder_resync_total{reason="T1"}')
         load_bg "$SECONDS_LOAD"; sleep 5
-        l=$(leader_of ae); log "SIGKILL core leader $l"; kill -9 "${PID[ae$l]}"; unset "PID[ae$l]"
+        l=$(leader_of ae); log "SIGKILL core leader $l"; kill_member "ae$l"
+        if [ "$s" = core-leader-nc ]; then
+            if MEMBER_DOWN_S=2 restart_member ae "$l" 3; then nc="the member came back: $MEMBER_BACK"
+            elif ! tail -n 40 "$W/ae$l.log" | grep -q "has a live media driver"; then nc="another cause: $MEMBER_BACK"
+            else nc="RED as required: $MEMBER_BACK"; fi
+        fi
         for _ in $(seq 1 60); do nl=$(leader_of ae) && [ "$nl" != "$l" ] && break; sleep 0.5; done
-        log "new core leader ${nl:-none}"; sleep 2; start_ae "$l"
+        log "new core leader ${nl:-none}"
+        [[ "$nc" == "the member came back"* ]] || restart_member ae "$l" 3 || back=0
         wait "$LOAD_PID"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
-        if ORACLE_ANSWERS_LOST=1 oracle core-leader 24001; then
+        if [ $back = 1 ] && ORACLE_ANSWERS_LOST=1 oracle "$s" 24001 && cluster_whole ae 3; then
             local t1b; t1b=$(fwd_metric 24001 'forwarder_resync_total{reason="T1"}')
-            [ "$t1b" -gt "$t1a" ] && result core-leader ok "T1 $t1a -> $t1b; $ORACLE_DETAIL" || result core-leader fail "no T1 ($t1a -> $t1b)"
-        else result core-leader fail "$ORACLE_DETAIL"; fi ;;
+            if [ "$t1b" -le "$t1a" ]; then result "$s" fail "no T1 ($t1a -> $t1b)"
+            elif [ -n "$nc" ] && [[ "$nc" != RED* ]]; then result "$s" fail "not RED: $nc"
+            else result "$s" ok "${nc:+$nc; }T1 $t1a -> $t1b; $MEMBER_BACK; $ORACLE_DETAIL"; fi
+        else result "$s" fail "$MEMBER_BACK; $ORACLE_DETAIL"; fi ;;
     me-leader) # T1-C: SIGSTOP the ME leader 3 s under load, then SIGKILL; restart it later
         local t2a l; t2a=$(fwd_metric 24001 'forwarder_resync_total{reason="T2"}')
         load_bg "$SECONDS_LOAD"; sleep 3
         l=$(leader_of me); log "SIGSTOP ME leader $l"; kill -STOP "${PID[me$l]}"; sleep 3
-        log "SIGKILL ME leader $l"; kill -9 "${PID[me$l]}"; unset "PID[me$l]"
+        log "SIGKILL ME leader $l"; kill_member "me$l"
         for _ in $(seq 1 60); do nl=$(leader_of me) && [ "$nl" != "$l" ] && break; sleep 0.5; done
         log "new ME leader ${nl:-none}"
-        wait "$LOAD_PID"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"; start_me "$l"
-        if oracle me-leader 24001; then
+        wait "$LOAD_PID"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
+        if ! restart_member me "$l" 3; then result me-leader fail "$MEMBER_BACK"
+        elif oracle me-leader 24001 && cluster_whole me 3; then
             local t2b; t2b=$(fwd_metric 24001 'forwarder_resync_total{reason="T2"}')
-            [ "$t2b" -gt "$t2a" ] && result me-leader ok "T2 $t2a -> $t2b; $ORACLE_DETAIL" || result me-leader fail "no T2 ($t2a -> $t2b)"
-        else result me-leader fail "$ORACLE_DETAIL"; fi ;;
+            [ "$t2b" -gt "$t2a" ] && result me-leader ok "T2 $t2a -> $t2b; $MEMBER_BACK; $ORACLE_DETAIL" || result me-leader fail "no T2 ($t2a -> $t2b)"
+        else result me-leader fail "$MEMBER_BACK; $ORACLE_DETAIL"; fi ;;
     rolling) # T1-E: N = 2; SIGKILL fwdA at 3 s, restart; SIGTERM fwdB at 7 s, restart
         start_fwd fwdB "$FWD" "$FWDB_CORE" "$FWDB_ME" 24002; wait_ready 24002 60 || log "fwdB not ready"
         local d0; d0=$(me_counter match_durable_duplicates_suppressed_total)
@@ -579,11 +629,13 @@ run_scenario() {
         for _ in $(seq 1 120); do leader_of me > /dev/null && break; sleep 1; done
         local g2; g2=$(python3 -I -c 'import secrets; print(hex(secrets.randbits(62) | 1))')
         me_driver genesis "$DRIVER_DIR" "$ME_INGRESS" "$g2" 100000 > "$W/me-genesis-2.log" 2>&1
+        local whole=1; cluster_whole me 3 || whole=0; log "$MEMBER_BACK"
         local rc1 rc2; wait_exit fwdA 30; rc1=$WAIT_RC
         start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
         wait_exit fwdA 60; rc2=$WAIT_RC
         grep -h "STOP\|stopped" "$W/fwdA.log" | tail -3
-        if [ "$rc1" = 78 ] && [ "$rc2" = 78 ] && grep -q "F7_REJECTED" "$W/fwdA.log" && grep -q "F8_EPOCH" "$W/fwdA.log"; then
+        if [ $whole = 0 ]; then result epoch-fence fail "$MEMBER_BACK"
+        elif [ "$rc1" = 78 ] && [ "$rc2" = 78 ] && grep -q "F7_REJECTED" "$W/fwdA.log" && grep -q "F8_EPOCH" "$W/fwdA.log"; then
             result epoch-fence ok "re-genesis -> exit 78 (F8); restart with the new epoch -> core REJECTED -> exit 78 (F7)"
         else result epoch-fence fail "first exit $rc1, second exit $rc2"; fi ;;
     t1g) # T1-G: fwdA = ct_forwarder_tc_corrupt (N = 1): every corrupted command is journalled INVALID by the ME and
@@ -711,11 +763,11 @@ PY
             "$JTAIL" --aeron-dir "$DRIVER_DIR" --archive "localhost:$((ME_BASE + 100 * i + 10))" --control-stream 4010 \
                 --journal-stream 4001 --channel aeron:ipc --replay-stream $((9110 + i)) --local-host localhost --journal-mtu 1408 \
                 --from-seq 1 --to-seq $((next - 1)) --hex --timeout-ms 120000 > "$W/of2-me$i.txt" 2> "$W/of2-me$i.err"
-            local rc=$?
+            local rc=$? vrc
             local v; v=$(python3 -I - "$W/of2-me$i.txt" <<'PY'
 import sys, collections
 ids = collections.Counter()
-n = 0
+n = late = 0
 for line in open(sys.argv[1]):
     if not line.startswith("FRAME "):
         continue
@@ -724,13 +776,16 @@ for line in open(sys.argv[1]):
     if kv.get("template") != "3" or "hex" not in kv:
         continue
     b = bytes.fromhex(kv["hex"])
+    if int.from_bytes(b[136:140], "little") == 7:
+        late += 1         # RELEASED: a copy that came after its id was released; it changed nothing
+        continue
     ids[b[32:48]] += 1    # commandId (high, low) after the header and journalSeq, meEpoch, egressSeq
 dups = sum(1 for c in ids.values() if c > 1)
-print("records %d outcomes %d duplicated-ids %d" % (n, len(ids), dups))
-sys.exit(1 if dups else 0)
+print("records %d outcomes %d duplicated-ids %d after-release %d" % (n, len(ids), dups, late))
+sys.exit(1 if dups or not ids else 0)
 PY
-)
-            [ $rc -eq 0 ] && [ $? -eq 0 ] || all_ok=1
+); vrc=$?
+            [ $rc -eq 0 ] && [ $vrc -eq 0 ] || all_ok=1
             detail="$detail me$i($rc): $v;"
         done
         [ $all_ok -eq 0 ] && result of2 ok "$detail suppressed $(me_counter match_durable_duplicates_suppressed_total)" || result of2 fail "$detail" ;;
@@ -1075,7 +1130,7 @@ PY
     local relLine="late release $crel.bin (exit $rc, $(grep -h '^HELLO\|^REPLY\|^HELLO REFUSED' "$W/t1f-resend-release.log" | tr '\n' ' ')): match_release_noop_frames_total $n0 -> $n1 (+1), match_engine_next_journal_seq $s0 -> $s1 (unchanged), sha256 $([ -n "$sha" ] && [ "$sha" = "$want" ] && echo pinned || echo "MISMATCH $sha != $want")"
     [ "$rc" = 0 ] && [ -n "$sha" ] && [ "$sha" = "$want" ] && [ -n "$n0" ] && [ "$n1" = $((n0 + 1)) ] && [ -n "$s0" ] && [ "$s1" = "$s0" ] || ok=1
     # the late CREATE of a released order: B2 RELEASED, one record 3 with result 7, no leg
-    me_driver open-orders "$DRIVER_DIR" "$ME_INGRESS" "$W/t1f-open-before.txt" > /dev/null 2>&1
+    open_orders "$W/t1f-open-before.txt"
     local b0 b1 f0 f1 pend backlog=""
     b0=$(bridge_metric 'bridge_forwarded_records_total{kind="64"}'); f0=$(ae_counter core_order_faults_total)
     s0=$(me_counter match_engine_next_journal_seq)
@@ -1104,7 +1159,7 @@ sys.exit(0 if mine == [7] else 1)
 PY
 )
     local lrc=$?
-    me_driver open-orders "$DRIVER_DIR" "$ME_INGRESS" "$W/t1f-open-after.txt" > /dev/null 2>&1
+    open_orders "$W/t1f-open-after.txt"
     local legs="O-F3 legs unchanged"
     if ! [ -s "$W/t1f-open-before.txt" ] || ! cmp -s <(sort "$W/t1f-open-before.txt") <(sort "$W/t1f-open-after.txt"); then legs="O-F3 legs CHANGED"; ok=1; fi
     for _ in $(seq 1 20); do backlog=$(ae_counter core_release_backlog); [ "$backlog" = 0 ] && break; sleep 0.5; done
@@ -1243,7 +1298,7 @@ gate_first_apply() { # label fault
         sleep 2; ml=$(leader_of me); wstart=$(( $(now_ms) - 2000 ))
         kill -0 "$LOAD_PID" 2> /dev/null || faultFails+=("the load ended before the ME leader stopped (IT_SECONDS $SECONDS_LOAD)")
         log "SIGSTOP ME leader $ml"; kill -STOP "${PID[me$ml]}"; sleep 3
-        log "SIGKILL ME leader $ml"; kill -9 "${PID[me$ml]}"; unset "PID[me$ml]"
+        log "SIGKILL ME leader $ml"; kill_member "me$ml"
         local nl="" t2="" a1 b1
         for _ in $(seq 1 60); do nl=$(leader_of me) && [ "$nl" != "$ml" ] && break; sleep 0.5; done
         for _ in $(seq 1 120); do
@@ -1259,7 +1314,7 @@ gate_first_apply() { # label fault
         log "new ME leader ${nl:-none}; declared window $wstart..$wend ms"
     fi
     wait "$LOAD_PID"; local loadLine; loadLine=$(grep -h "^LOAD " "$W/load$LOAD_TAG.log" | tail -1); log "$loadLine"
-    [ -n "$ml" ] && start_me "$ml"
+    [ -z "$ml" ] || restart_member me "$ml" 3 || faultFails+=("$MEMBER_BACK")
     gate_capture_wait "$label"
     local orc=0; oracle "$label" 24001 24002 || orc=1
     gate_journal "$W/$label-journal.txt" $([ "$fault" = me-leader ] && echo 9142 || echo 9141) 1; local jrc=$?
@@ -1316,6 +1371,66 @@ gate_quarantine_exit() {
     [ $ok -eq 0 ] && result quarantine-exit ok "$detail" || result quarantine-exit fail "$detail"
 }
 
+gate_amend() {
+    [ -n "$HARNESS" ] || { result amend fail "needs IT_HARNESS"; return 0; }
+    local id r al px q ok=0 detail="" lines
+    al=$(leader_of ae) || al=0
+    r=$(t1core probe-create 1 1 --side buy --price 1500000000 --qty 100000000 2>&1 | tail -1)
+    id=$(sed -n 's/^OrderAck order=\([0-9]*\) .*/\1/p' <<< "$r")
+    [ -n "$id" ] || { result amend fail "no order: $r"; return 0; }
+    OTHER_LEGS=$((OTHER_LEGS + 1)) # the order rests, whatever its amends do
+    for px in 1500000000 1600000000 1550000000; do
+        [ "$px" = 1500000000 ] || { r=$(t1core probe-amend "$id" --price "$px" --qty 100000000 2>&1 | tail -1); log "amend $id to $px: $r"; }
+        for _ in $(seq 1 100); do q=$(core_quote "$al" 1); [ "${q%% *}" = "$px" ] && break; sleep 0.1; done
+        [ "${q%% *}" = "$px" ] || { ok=1; detail="$detail best bid ${q%% *}, not $px;"; }
+    done
+    oracle amend 24001 || ok=1
+    lines=$(python3 -I - "$W/open-amend.txt.journal" "$id" "$W/open-amend.txt" <<'PY'
+import sys
+le = lambda b, o, w: int.from_bytes(b[o:o + w], "little", signed=True)
+oms, legs, replaced, terminals = int(sys.argv[2]), [], [], []
+for line in open(sys.argv[1]):
+    if not line.startswith("FRAME "):
+        continue
+    kv = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
+    b = bytes.fromhex(kv["hex"])
+    if kv["template"] == "3" and le(b, 56, 8) == oms:
+        legs.append(le(b, 119, 8))
+        if b[135] == 1:
+            replaced.append(le(b, 64, 8))
+    elif kv["template"] == "2" and le(b, 32, 8) in legs:
+        terminals.append(le(b, 32, 8))
+rest = [int(l.split()[0]) for l in open(sys.argv[3]) if int(l.split()[1]) == oms]
+good = len(legs) == 3 and replaced == legs[:2] and not terminals and rest == legs[2:]
+print("ME orders %s, replaced %s, terminal records %s, resting %s" % (legs, replaced, terminals, rest))
+sys.exit(0 if good else 1)
+PY
+) || ok=1
+    detail="$detail $lines; $ORACLE_DETAIL"
+    [ $ok -eq 0 ] && result amend ok "$detail" || result amend fail "$detail"
+}
+
+gate_member_stop() {
+    local kind l f rc c0 c1 s0 s1
+    mt_row_start member-stop 24001
+    c0=$(fwd_sum 24001 forwarder_session_reconnect_total); s0=$(fwd_metric 24001 forwarder_market_data_renewals_total)
+    load_bg "$SECONDS_LOAD"; local lp=$LOAD_PID; sleep 2
+    for kind in me ae; do
+        # a cluster that runs on two members loses its quorum with the next stop: run this row on its own topology
+        l=$(leader_of $kind); f=$(((l + 1) % 3)); [ "$kind$f" = "ae$MT_CORE_MEMBER" ] && f=$(((l + 2) % 3))
+        log "SIGTERM follower $kind$f (leader $l)"; kill -TERM "${PID[$kind$f]}"; wait_exit "$kind$f" 15; rc=$WAIT_RC
+        member_down "$kind$f"
+        restart_member "$kind" "$f" 3 && [ "$(leader_of $kind)" = "$l" ] &&
+            mt_line ok "$kind$f stopped (exit $rc), $MEMBER_BACK; the leader is still $l" || mt_line fail "$MEMBER_BACK; the leader was $l and is $(leader_of $kind)"
+    done
+    wait "$lp"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
+    c1=$(fwd_sum 24001 forwarder_session_reconnect_total); s1=$(fwd_metric 24001 forwarder_market_data_renewals_total)
+    [ "$c0" = "$c1" ] && [ "$s0" = "$s1" ] && mt_line ok "no reconnect and no renewed subscription ($c1, $s1)" || mt_line fail "reconnects $c0 -> $c1, renewed subscriptions $s0 -> $s1"
+    tick_oracle member-stop 24001
+    mt_delivery_oracle member-stop 24001
+    mt_result member-stop
+}
+
 # shellcheck source=SCRIPTDIR/late-orders.sh
 . "$HERE/late-orders.sh"
 
@@ -1341,6 +1456,8 @@ gate_scenario() {
         local out rc; out=$(core_driver names 2>&1); rc=$?; out=$(tr '\n' ' ' <<< "$out")
         if [ $rc -eq 0 ] && [[ "$out" == *"NAMES PASS"* ]]; then result t1-names ok "$out"
         else result t1-names fail "rc $rc: $out"; fi ;;
+    amend) gate_amend ;;
+    member-stop) gate_member_stop ;;
     of5-shuffle)
         local map="$W/capture-of5/dispatch.map" jr="$W/of5-journal.txt" out rc inv
         [ -s "$map" ] && [ -s "$jr" ] || { result of5-shuffle fail "NOT RUN: run of5 first in the same invocation (no $map / $jr)"; return 0; }
@@ -1381,9 +1498,9 @@ gate_scenario() {
 #   tk-r / tk-r-nc tick-me-restored: 5 s load then quiet, ClusterTool snapshot on the ME leader, each follower SIGKILLed and
 #                 restarted 12 s later (the archive mark file), the leader SIGKILLed: within 1.0 s of fwdA's
 #                 "ME new leader" line market 1 template 22 +1, state 1, version > 0; tk-r-nc (the resnapshot rule off) must FAIL "no
-#                 BookSnapshot for market 1 within 1.0 s of the new leader". The version regression counter is printed,
+#                 BookSnapshot for market 1 within 1.0 s of the new leader". The old frame counter is printed,
 #                 not judged (a restored leader handing over to a replayed node lowers a quiet
-#                 market's version, which rule 1 and E5 absorb)
+#                 market's version, which the reset at the new term and E5 absorb)
 # Rule: every ME session open resnapshots every session, so no ItMeDriver book / listen session and no
 # tick_oracle is opened inside a judged "template 22 +1" window (TK-C, TK-C-nc, TK-R: from the fault to the line's end).
 TICKPY="$HERE/market-ticks.py"
@@ -1487,20 +1604,13 @@ mt_delivery_oracle() { # label port...: the delivery oracle (ticks must not dist
     local label=$1; shift
     oracle "$label" "$@" && mt_line ok "delivery oracle $label: $ORACLE_DETAIL" || mt_line fail "delivery oracle $label: $ORACLE_DETAIL"
 }
-mt_breaks() { # port -> chain breaks of market 1 by cause, and the ME's dropped market messages (carry X3)
+mt_breaks() { # port -> chain breaks of market 1 by cause, and the market data frames the ME could not hand to a reader
     local c out=""
     for c in from_mismatch level_op depth crossed malformed; do
         out="$out $c=$(fwd_sum "$1" forwarder_book_chain_breaks_total "market=\"1\",cause=\"$c\"")"
     done
-    local i d=""; for i in 0 1 2; do d="$d me$i=$(metric "http://127.0.0.1:$(node_port $ME_BASE $i)/metrics" match_dropped_market_msgs_total)"; done
-    echo "market 1 chain breaks:$out; match_dropped_market_msgs_total$d"
-}
-mt_drain_capped() { # the max sampled match_egress_drain_capped_total per ME node over the row (8.1)
-    local i out=""
-    for i in 0 1 2; do
-        out="$out me$i=$(python3 -I "$TICKPY" series "$MT_SAMPLER" "me$i" match_egress_drain_capped_total | awk '{ if ($2 > m) m = $2 } END { printf "%d", m + 0 }')"
-    done
-    echo "match_egress_drain_capped_total max sampled:$out"
+    local i d=""; for i in 0 1 2; do d="$d me$i=$(metric "http://127.0.0.1:$(node_port $ME_BASE $i)/metrics" match_market_data_failed_offers_total)"; done
+    echo "market 1 chain breaks:$out; match_market_data_failed_offers_total$d"
 }
 leader_wait_except() { # node seconds -> the first node != $1 whose match_cluster_role is 2 (0.5 s probes, wall-clock bound)
     local deadline i v; deadline=$(( $(date +%s%N) + $2 * 1000000000 ))
@@ -1583,14 +1693,15 @@ PY
         load_bg "$SECONDS_LOAD"; local lp=$LOAD_PID; sleep 3
         local l nl m0; l=$(leader_of me); m0=$(mono_ms)
         log "SIGSTOP ME leader $l (mono $m0)"; kill -STOP "${PID[me$l]}"; sleep 3
-        log "SIGKILL ME leader $l"; kill -9 "${PID[me$l]}"; unset "PID[me$l]"
+        log "SIGKILL ME leader $l"; kill_member "me$l"
         nl=$(leader_wait_except "$l" 30) || nl=""
         log "new ME leader ${nl:-none}: $(grep -h 'onRoleChange: LEADER' "$W/me${nl:-x}.log" 2> /dev/null | wc -l) LEADER lines in its log"
         sleep 3 # the judged window (1.0 s from the line) plus margin, no ME session opened in it
         local dl; dl=$(python3 -I "$TICKPY" delay "$W/fwdA.log" "$MT_SAMPLER" fwdA 1 "$m0" 1000); local drc=$?
         [ $drc -eq 0 ] && mt_line ok "tickResumesAfterMeFailoverWithinOneFlush: $dl" || mt_line fail "tickResumesAfterMeFailoverWithinOneFlush: $dl"
         local lm; lm=$(sed -n 's/.*line_mono=\([0-9]*\).*/\1/p' <<< "$dl")
-        wait "$lp"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"; start_me "$l"
+        wait "$lp"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
+        restart_member me "$l" 3 && mt_line ok "$MEMBER_BACK" || mt_line fail "$MEMBER_BACK"
         local r; r=$(python3 -I "$TICKPY" rise "$MT_SAMPLER" fwdA "${lm:-$m0}" 'forwarder_tick_offered_total{market="1",edge="leading"}' \
             'forwarder_tick_offered_total{market="1",edge="trailing"}' | tr '\n' ' ')
         local rb re; rb=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^before=/) { sub("before=", "", $i); s += $i } } END { print s + 0 }' <<< "$r")
@@ -1602,7 +1713,7 @@ PY
         [ "$bid" = 1499000000 ] && mt_line ok "core best bid at the end 14.99 ($bid)" || mt_line fail "core best bid at the end $bid, not 14.99 (1499000000)"
         local climb; climb=$(python3 -I "$TICKPY" series "$MT_SAMPLER" "ae$MT_CORE_MEMBER" 'core_market_best_bid{market="1"}' | awk '$2 >= 1499000000 { print $1; exit }')
         mt_info "recorded: climb end (core member best bid 14.99) at mono ${climb:-never} vs the new-leader line at mono ${lm:-?} ($([ -n "$climb" ] && [ -n "$lm" ] && echo "$((climb - lm)) ms after the line"))"
-        mt_info "recorded: $(mt_breaks 24001); $(mt_drain_capped)"
+        mt_info "recorded: $(mt_breaks 24001)"
         mt_delivery_oracle tk-c 24001
         mt_result tk-c ;;
     tk-c-nc)
@@ -1715,10 +1826,11 @@ PY
         load_bg "$SECONDS_LOAD"; local lp=$LOAD_PID; sleep 5
         local l nl m0; l=$(leader_of ae); m0=$(mono_ms)
         [ "$l" != "$MT_CORE_MEMBER" ] || mt_line fail "the counter member ae$MT_CORE_MEMBER is the core leader"
-        log "SIGKILL core leader $l"; kill -9 "${PID[ae$l]}"; unset "PID[ae$l]"
+        log "SIGKILL core leader $l"; kill_member "ae$l"
         for _ in $(seq 1 60); do nl=$(leader_of ae) && [ "$nl" != "$l" ] && break; sleep 0.5; done
-        log "new core leader ${nl:-none}"; sleep 2; start_ae "$l"
+        log "new core leader ${nl:-none}"
         wait "$lp"; grep -E "LOAD|FAIL" "$W/load$LOAD_TAG.log"
+        restart_member ae "$l" 3 && mt_line ok "$MEMBER_BACK" || mt_line fail "$MEMBER_BACK"
         tick_oracle tk-f 24001
         local reg; reg=$(python3 -I "$TICKPY" logline "$W/fwdA.log" '\] registered \(term [1-9]' "$m0")
         local r; r=$(python3 -I "$TICKPY" rise "$MT_SAMPLER" fwdA "${reg/none/$m0}" 'forwarder_tick_offered_total{market="1",edge="reoffer"}')
@@ -1728,6 +1840,7 @@ PY
         mt_info "fwdA: $(grep -h 'core new leader\|registered (term' "$W/fwdA.log" | tr '\n' ' ')"
         mt_info "recorded: $(mt_breaks 24001)"
         ORACLE_ANSWERS_LOST=1 mt_delivery_oracle tk-f 24001
+        cluster_whole ae 3 && mt_line ok "at the end $MEMBER_BACK" || mt_line fail "at the end $MEMBER_BACK"
         mt_result tk-f ;;
     tk-g)
         mt_row_start tk-g 24001
@@ -1786,10 +1899,10 @@ PY
         o1=$(fwd_sum 24001 forwarder_tick_offered_total 'market="1"'); v1=$(fwd_metric 24001 'forwarder_tick_last_offered_version{market="1"}')
         wait_exit listen 20
         local meid fid cid
-        meid=$(awk '/tpl=26 market=1 / { for (i = 1; i <= NF; i++) if ($i ~ /^maxTradeId=/) { sub("maxTradeId=", "", $i); if ($i + 0 > m) m = $i + 0 } } END { print m + 0 }' "$W/tk-i-listen.txt")
+        meid=$(awk '/tpl=30 market=1 / { for (i = 1; i <= NF; i++) if ($i ~ /^tradeId=/) { sub("tradeId=", "", $i); if ($i + 0 > m) m = $i + 0 } } END { print m + 0 }' "$W/tk-i-listen.txt")
         fid=$(fwd_metric 24001 'forwarder_trade_last_id{market="1"}')
-        mt_info "listener: $(grep -E 'tpl=(25|26) ' "$W/tk-i-listen.txt" | tail -3 | tr '\n' ' ')"
-        [ "$meid" -gt 0 ] && [ "${fid%.*}" = "$meid" ] && mt_line ok "forwarder_trade_last_id{market=\"1\"} $fid == the ME's last tradeId $meid (26 maxTradeId)" ||
+        mt_info "listener: $(grep -E 'tpl=(25|30) ' "$W/tk-i-listen.txt" | tail -3 | tr '\n' ' ')"
+        [ "$meid" -gt 0 ] && [ "${fid%.*}" = "$meid" ] && mt_line ok "forwarder_trade_last_id{market=\"1\"} $fid == the ME's last tradeId $meid (30 LastTrade)" ||
             mt_line fail "forwarder_trade_last_id $fid != the ME's last tradeId $meid"
         [ $((o1 - o0)) -ge 1 ] && [ "${v1%.*}" -gt "${v0%.*}" ] && mt_line ok "after the fill: offered market 1 +$((o1 - o0)) ($o0 -> $o1), last offered version $v0 -> $v1" ||
             mt_line fail "after the fill: offered market 1 +$((o1 - o0)), last offered version $v0 -> $v1"
@@ -1808,17 +1921,12 @@ PY
         java "${JAVA_OPTS[@]}" -cp "$ME_JAR" io.aeron.cluster.ClusterTool "$dir" snapshot 2>&1 | tail -2 | sed 's/^/  ClusterTool /'; sleep 3
         for f in 0 1 2; do
             [ "$f" = "$l" ] && continue
-            log "SIGKILL ME follower $f"; kill -9 "${PID[me$f]}"; wait_exit "me$f" 5; sleep 12; start_me "$f"
-            local r=""; for _ in $(seq 1 120); do
-                kill -0 "${PID[me$f]}" 2> /dev/null || { r=dead; break; }
-                r=$(curl -s --max-time 0.5 "http://127.0.0.1:$(node_port $ME_BASE $f)/metrics" | awk '$1 == "match_cluster_role" { print $2; exit }')
-                [ "$r" = 0 ] && break; sleep 0.5; done
-            log "follower $f role ${r:-none}"; [ "$r" = 0 ] || ok=0
+            log "SIGKILL ME follower $f"; kill_member "me$f"; restart_member me "$f" 3 || ok=0
             grep -q 'loadSnapshot called' "$W/me$f.log" && restored="$restored me$f" || ok=0
         done
         [ $ok = 1 ] && mt_line ok "both followers restored from the snapshot ($restored; $(grep -h 'republished the restored' "$W"/me*.log | head -1))" ||
             mt_line fail "followers not both restored ($restored)"
-        local m0; m0=$(mono_ms); log "SIGKILL ME leader $l (mono $m0)"; kill -9 "${PID[me$l]}"; unset "PID[me$l]"
+        local m0; m0=$(mono_ms); log "SIGKILL ME leader $l (mono $m0)"; kill_member "me$l"
         nl=$(leader_wait_except "$l" 30) || nl=""
         log "new ME leader ${nl:-none}"
         [ -n "$nl" ] && mt_line ok "a restored node leads: me$nl" || mt_line fail "no new ME leader in 30 s"
@@ -1831,7 +1939,7 @@ PY
             sts="$sts $m=$st"; [ "$st" -le 1 ] || mk=bad
         done
         local tr; tr=$(fwd_metric 24001 forwarder_ticks_ready)
-        mt_info "recorded: forwarder_book_version_regressions_total market 1 $(fwd_metric 24001 'forwarder_book_version_regressions_total{market="1"}') (not judged); $(mt_drain_capped)"
+        mt_info "recorded: forwarder_book_old_frames_total market 1 $(fwd_metric 24001 'forwarder_book_old_frames_total{market="1"}') (not judged)"
         mt_info "fwdA after the line: book version market 1 $(fwd_metric 24001 'forwarder_book_version{market="1"}'), markets 2..5 versions $(for m in 2 3 4 5; do printf '%s ' "$(fwd_metric 24001 "forwarder_book_version{market=\"$m\"}")"; done)"
         if [ "$s" = tk-r ]; then
             [ $drc -eq 0 ] && mt_line ok "$dl" || mt_line fail "no BookSnapshot for market 1 within 1.0 s of the new leader ($dl)"

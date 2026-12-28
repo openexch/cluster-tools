@@ -33,6 +33,15 @@ std::string validate(const ClientSettings &settings)
     {
         return "ingressStreamId and egressStreamId must differ";
     }
+    if (settings.marketDataStreamId < 0 || (0 != settings.marketDataStreamId &&
+        (settings.marketDataStreamId == settings.egressStreamId || settings.marketDataStreamId == settings.ingressStreamId)))
+    {
+        return "marketDataStreamId must be 0 (none) or a stream id of its own";
+    }
+    if (0 != settings.marketDataStreamId && settings.responseChannel.find("tags=") != std::string::npos)
+    {
+        return "responseChannel must not name tags= with a marketDataStreamId (the transport ties the two streams by a tag)";
+    }
     if (settings.credentials.empty() && !settings.allowEmptyCredentials)
     {
         return "credentials are required (set allowEmptyCredentials only for a cluster without an authenticator)";

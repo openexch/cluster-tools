@@ -35,6 +35,7 @@ if(BUILD_TESTING)
         tests/TestMain.cpp
         tests/FramePeekTest.cpp
         tests/ChainModelTest.cpp
+        tests/AuthorityTest.cpp
         tests/ResumeMemoTest.cpp
         tests/FollowPolicyTest.cpp
         tests/StallVerdictsTest.cpp

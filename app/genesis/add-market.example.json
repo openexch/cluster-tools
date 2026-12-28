@@ -1,0 +1,42 @@
+{
+  "genesisId": 7301000000000002,
+  "expectedConfigVersion": 1,
+  "market": {
+    "marketId": 3,
+    "symbol": "X2-USD",
+    "baseAssetId": 3,
+    "quoteAssetId": 4,
+    "tickSize": 1000000,
+    "minPrice": 1000000,
+    "maxPrice": 1000000000000,
+    "lotSize": 100000
+  },
+  "risk": {
+    "minQuantity": 100000,
+    "maxQuantity": 100000000000000,
+    "minNotional": 0,
+    "maxNotional": 9223372036854775807,
+    "priceCollarBps": 5000,
+    "maxOrdersPerSec": 1000,
+    "maxOrdersPerMin": 30000,
+    "maxOpenOrders": 5000,
+    "maxPositionPerMarket": 9223372036854775807,
+    "marketBuySlippageBps": 100
+  },
+  "exampleOrder": {
+    "price": 100000000,
+    "quantity": 100000000
+  },
+  "newAssets": [
+    {
+      "assetId": 3,
+      "code": "X2",
+      "scale": 8
+    },
+    {
+      "assetId": 4,
+      "code": "USD",
+      "scale": 8
+    }
+  ]
+}

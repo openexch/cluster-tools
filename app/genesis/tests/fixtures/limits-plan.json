@@ -1,0 +1,9 @@
+{
+  "configVersion": 1,
+  "orderRequestTtlMs": 60000,
+  "moneyRequestTtlMs": 900000,
+  "orderEventRingCapacity": 65536,
+  "maxRememberedRequests": 200000,
+  "maxUsers": 20000,
+  "maxOpenOrders": 20000
+}

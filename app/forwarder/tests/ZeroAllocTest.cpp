@@ -126,8 +126,8 @@ TEST_CASE("ZeroAllocTest.resyncHeadProbeTimeoutAndSnapshotPathsAllocateNothing")
 
 TEST_CASE("ZeroAllocTest.stitchAndEmitAllocateNothing")
 {
-    // 10^5 ME book frames (deltas on five markets, a periodic snapshot, trade batches and a
-    // known-ignored 23) through decode, the stitcher, the emitter, the 60 encoder and the core offer, plus fillSnapshot,
+    // 10^5 ME book frames (deltas on five markets, a periodic snapshot, last trades and a
+    // heartbeat) through decode, the stitcher, the emitter, the 60 encoder and the core offer, plus fillSnapshot,
     // with the counter armed around every agent iteration: 0 allocations. Frames are built and pushed disarmed.
     Rig r;
     r.bringUp();
@@ -164,11 +164,11 @@ TEST_CASE("ZeroAllocTest.stitchAndEmitAllocateNothing")
                 }
                 else if (0 == frames % 101)
                 {
-                    burst.push_back(tradeBatch(m, ++tradeId, bid[m]));
+                    burst.push_back(lastTrade(m, ++tradeId, bid[m]));
                 }
                 else if (0 == frames % 89)
                 {
-                    burst.push_back(meOther(23));
+                    burst.push_back(heartbeat(EPOCH));
                 }
                 else
                 {

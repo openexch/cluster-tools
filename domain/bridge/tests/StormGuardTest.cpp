@@ -240,7 +240,7 @@ TEST_CASE("StormGuardTest.stormRotationNeverTargetsTheCurrentSource")
     REQUIRE(d.domain->takeSourceCommand().kind == SourceCommandKind::REATTACH);
     d.attach(0);
     REQUIRE(d.rec(TEMPLATE_TERMINAL, 11) == SinkAction::CONTINUE); // offered again from source 0
-    d.attach(1);                                                   // the bridge is now on source 1
+    d.failOver(1);                                                 // the bridge is now on source 1
     d.tick(10'001ms);                                              // the second counted sync start
     const std::uint64_t rotations = BridgeMetrics::get(d.metrics.stormRotations);
     CHECK(rotations == 0);

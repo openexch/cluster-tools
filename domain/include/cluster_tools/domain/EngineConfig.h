@@ -6,7 +6,7 @@
 #include <vector>
 
 // EngineConfig — the engine-creation config a `send-config` command puts on the wire
-// (match order-schema v14, template 8), as a pure domain value with deterministic
+// (match order-schema v15, template 8), as a pure domain value with deterministic
 // validation. This header knows nothing about JSON, SBE, or Aeron: parsing a config
 // file into this type is an input adapter's job, encoding it onto the wire is the SBE
 // adapter's job, and THIS is where the rules live.
@@ -15,12 +15,10 @@
 // match main) so the tool refuses, before anything touches the network, exactly what
 // the cluster would deterministically REJECT — one vocabulary, same reasons:
 //
-//   impl                is array or direct (never unknown)
+//   impl                is array, the only book
 //   maxMatchesPerOrder  in [1, INT32_MAX]
-//   impl=array          bookCapacity in [1, INT32_MAX], maxOrdersPerLevel == 0
-//                       (the array book has no per-level cap)
-//   impl=direct         bookCapacity == 0, maxOrdersPerLevel in [1, INT32_MAX]
-//                       (the direct book has no book-wide capacity knob)
+//   bookCapacity        in [1, INT32_MAX]
+//   maxOrdersPerLevel   exactly 0 (the array book has no per-level cap)
 //   markets             at least one; per market: marketId > 0, unique, symbol 1..16
 //                       printable-ASCII chars, tickSize > 0, minPrice > 0,
 //                       maxPrice > minPrice, and (maxPrice-minPrice)/tickSize+1
@@ -36,7 +34,7 @@
 //   genesisId               in [1, 2^63-1] (the operator's random nonce; meEpoch := genesisId, and 0
 //                           is "never set" on the int64 wire field; the tool requires the
 //                           key and never generates one)
-//   maxWireVersion          exactly 14 (the recorded ingress ceiling: the genesis wire floor and this build)
+//   maxWireVersion          exactly 15 (the recorded ingress ceiling: the genesis wire floor and this build)
 //
 // One further rule, the engine's own (match EngineConfigState.java:175):
 //
@@ -54,12 +52,11 @@
 
 namespace cluster_tools { namespace domain {
 
-// Order-book implementation selector — the wire's EngineImpl vocabulary plus UNKNOWN
-// for "did not parse/decode to either", which validation rejects like the engine does.
+// Order-book implementation: the wire's EngineImpl vocabulary plus UNKNOWN for every other value, which validation
+// rejects like the engine does. The value 1 was a second book; it is not used again.
 enum class EngineImpl : std::uint8_t
 {
     ARRAY = 0,
-    DIRECT = 1,
     UNKNOWN = 255
 };
 
@@ -100,7 +97,16 @@ EngineConfig normalized(EngineConfig config);
 // why this tool refuses to send it).
 std::string invalidReason(const EngineConfig &config);
 
-// "array" / "direct" / "unknown" — the engine's impl vocabulary, for messages.
+// The most markets one engine lists.
+inline constexpr std::size_t MAX_LISTED_MARKETS = 64;
+
+// Why the running engine whose recorded config is `config` would refuse to add `market` (match
+// EngineConfigState.listingRefusal, the same rules in the same order), or empty: at most MAX_LISTED_MARKETS markets; the
+// next dense marketId, above every recorded one; a symbol no recorded market has; the config with the row and
+// configVersion + 1 passes invalidReason(). `config` is a recorded one, so it is valid.
+std::string listingRefusal(const EngineConfig &config, const MarketDef &market);
+
+// "array" / "unknown" — the engine's impl vocabulary, for messages.
 const char *implName(EngineImpl impl) noexcept;
 
 }}

@@ -2,12 +2,11 @@
 // routes, duty stubs):
 //   healthStalledAndWatchdog   a duty stub that stops beating: /health 503 STALLED within 6 s and the exit seam 70 at
 //                              5 s while an HTTP client trickles 1 byte per 200 ms (RED WATCHDOG_OFF)
-//   blockedCallThatKeepsBeating a duty stub inside a 6 s call that beats every 1 ms (the invoker shape): NO exit
 //   stopJoinBoundExits70       a duty stub that never returns after SIGTERM: 70 at the 7 s join bound
 //   sigtermReturns0            SIGTERM with an idle listener returns 0 within 1 s, the listener shut down
 //   sighupIsCountedOnly        COUNT_ONLY counts SIGHUP and never sets the resync flag; the forwarder's RESYNC_FLAG does
 //   routesAreGetOnly           405 for another method, 404 elsewhere
-// The agent-level cases (the real invoker under a blocked archive call, INVOKER_NO_BEAT, the dead-archive stop) are in
+// The agent-level cases (the dead-archive stop, a stop on a slow archive) are in
 // StopPathTest (ct_bridge_app_tests).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest/doctest.h"
@@ -214,33 +213,6 @@ TEST_CASE("MainTest.stalledHealthIs503BeforeTheExit")
     CHECK(ready.find("stalled") != std::string::npos);
     release.store(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-}
-
-TEST_CASE("MainTest.blockedCallThatKeepsBeating")
-{
-    // the archive invoker beats about every 1 ms during a blocked call: a 6 s call is not a wedged thread
-    Fixture f;
-    std::thread killer([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(6500));
-        ::kill(::getpid(), SIGTERM);
-    });
-    const int code = f.supervisor.run([&] {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(6);
-        while (std::chrono::steady_clock::now() < end)
-        {
-            f.board.beat(); // the invoker's heartbeat
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        while (!f.supervisor.stopRequested.load())
-        {
-            f.board.beat();
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        return 0;
-    }, &f.http);
-    killer.join();
-    CHECK(code == 0);
-    CHECK(f.exit.code.load() == -1);
 }
 
 TEST_CASE("MainTest.stopJoinBoundExits70")

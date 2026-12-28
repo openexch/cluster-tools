@@ -52,19 +52,29 @@ concept ClusterTransport = requires(
     std::size_t length,
     detail::FragmentProbe &probe,
     int fragmentLimit,
+    bool sharable,
     std::int32_t imageSessionId)
 {
     { t.nanoTime() } -> std::same_as<std::int64_t>;
     { t.nextCorrelationId() } -> std::same_as<std::int64_t>;
 
-    // Egress: one subscription per transport.
-    { t.addEgressSubscription(channel, streamId) } -> std::same_as<bool>;
+    // Egress: one subscription per transport. sharable: addMarketDataSubscription will follow.
+    { t.addEgressSubscription(channel, streamId, sharable) } -> std::same_as<bool>;
     { t.egressSubscriptionStatus() } -> std::same_as<Registration>;
     { t.resolvedEgressChannel() } -> std::convertible_to<std::string>; // "" until the port is known
     { t.closeEgressSubscription() } -> std::same_as<void>;
     { t.pollEgress(probe, fragmentLimit) } -> std::same_as<int>;
     { t.resetEgressAssembly() } -> std::same_as<void>;
     { t.isEgressImageClosed(imageSessionId) } -> std::same_as<bool>; // gone or closed
+
+    // Market data: a second stream on the egress subscription's own address and port (port 0 included). Added after
+    // the egress subscription is READY; closeEgressSubscription() closes it too. resolvedEgressChannel() never shows
+    // how the two are tied together: it is sent to the cluster, which publishes to it. Messages arrive reassembled,
+    // per image; half of a message whose image went away is never delivered.
+    { t.addMarketDataSubscription(streamId) } -> std::same_as<bool>;
+    { t.marketDataSubscriptionStatus() } -> std::same_as<Registration>;
+    { t.pollMarketData(probe, fragmentLimit) } -> std::same_as<int>;
+    { t.isMarketDataConnected() } -> std::same_as<bool>; // a publisher's image is there, with or without frames
 
     // Ingress: any number of publications, addressed by transport-local ids.
     { t.addIngressPublication(channel, streamId) } -> std::same_as<PublicationId>;

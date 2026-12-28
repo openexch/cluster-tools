@@ -1,16 +1,13 @@
 {
-  "catalogVersion": 1,
+  "catalogVersion": 2,
   "genesisId": 7301000000000001,
   "gate": "OPEN_AT_GENESIS",
   "me": {
     "configVersion": 1,
-    "impl": "array",
     "bookCapacity": 65536,
     "maxMatchesPerOrder": 10000,
     "maxOrdersPerLevel": 0,
-    "behaviorVersion": 2,
     "commandLedgerCapacity": 100000,
-    "maxWireVersion": 14,
     "markets": [
       {
         "marketId": 1,
@@ -207,9 +204,12 @@
   },
   "limits": {
     "configVersion": 1,
-    "requestTtlMs": 900000,
-    "requestPerUserCap": 2048,
-    "orderEventRingCapacity": 65536
+    "orderRequestTtlMs": 60000,
+    "moneyRequestTtlMs": 900000,
+    "orderEventRingCapacity": 65536,
+    "maxRememberedRequests": 200000,
+    "maxUsers": 20000,
+    "maxOpenOrders": 20000
   },
   "funding": [
     {

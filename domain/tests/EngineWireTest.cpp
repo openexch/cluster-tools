@@ -15,8 +15,8 @@ static_assert(!std::is_convertible_v<std::uint16_t, MoneyWire> && !std::is_conve
 
 TEST_CASE("the generation's lowest versions")
 {
-    CHECK(MONEY_WIRE_LOWEST.value == 14);
-    CHECK(ORDER_WIRE_LOWEST.value == 14);
+    CHECK(MONEY_WIRE_LOWEST.value == 15);
+    CHECK(ORDER_WIRE_LOWEST.value == 15);
 }
 
 TEST_CASE("a connection starts at the lowest version and follows the last frame received on it")

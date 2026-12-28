@@ -8,6 +8,8 @@
 
 set(CT_BRIDGE_DOMAIN_SOURCES
     src/BridgeDomain.cpp
+    src/BridgeScout.cpp
+    src/CursorEntry.cpp
     src/HaltMachine.cpp
     src/InflightRing.cpp
     src/Stager.cpp
@@ -35,11 +37,13 @@ if(BUILD_TESTING)
     set(CT_BRIDGE_TEST_SOURCES
         tests/TestMain.cpp
         tests/CursorTableTest.cpp
+        tests/CursorEntryTest.cpp
         tests/StagingTest.cpp
         tests/RingTest.cpp
         tests/ReportRuleTest.cpp
         tests/RotationTest.cpp
         tests/BehindTest.cpp
+        tests/SourceGapTest.cpp
         tests/HaltMachineTest.cpp
         tests/StormGuardTest.cpp
         tests/FenceTest.cpp
@@ -87,7 +91,8 @@ if(BUILD_TESTING)
     # TwoLaneDomainPropertyTest, two real BridgeDomain lanes over one stub core written to
     # the 4R rule (per-lane halt table, overflow record, holder set). Its own binary and RED table, so the domain's
     # suite and negative-controls.txt stay untouched; the stub-core seams are test-local CT_TEST_DISABLE_* variables.
-    add_executable(ct_bridge_twolane_tests tests/TestMain.cpp tests/TwoLaneDomainPropertyTest.cpp)
+    add_executable(ct_bridge_twolane_tests tests/TestMain.cpp tests/TwoLaneDomainPropertyTest.cpp
+        tests/OtherHistoryPropertyTest.cpp)
     target_link_libraries(ct_bridge_twolane_tests PRIVATE ct_bridge_domain_seamed)
     target_include_directories(ct_bridge_twolane_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${PROJECT_SOURCE_DIR}/archive/tests")

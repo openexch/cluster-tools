@@ -8,132 +8,18 @@
 #include <utility>
 
 #include "genesis/Json.h"
+#include "genesis/JsonFields.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
 
 namespace {
 
+using json::Fields;
 using json::Value;
-
-// One object's fields: every read is required and range-checked; unknown keys are reported by finish().
-class Fields
-{
-public:
-    Fields(const Value &object, std::string where, std::vector<std::string> &errors) :
-        m_object(object), m_where(std::move(where)), m_errors(errors)
-    {
-    }
-
-    bool isObject()
-    {
-        if (Value::Kind::OBJECT != m_object.kind)
-        {
-            error(m_where + " must be an object, got " + json::kindName(m_object.kind));
-            return false;
-        }
-        return true;
-    }
-
-    const Value *take(const char *key, bool required)
-    {
-        m_known.insert(key);
-        const Value *v = m_object.find(key);
-        if (nullptr == v && required)
-        {
-            error(m_where + "." + key + " is required");
-        }
-        return v;
-    }
-
-    std::int64_t integer(const char *key, std::int64_t min, std::int64_t max)
-    {
-        const Value *v = take(key, true);
-        if (nullptr == v)
-        {
-            return 0;
-        }
-        if (Value::Kind::INT != v->kind)
-        {
-            error(m_where + "." + key + " must be an integer, got " + json::kindName(v->kind));
-            return 0;
-        }
-        if (v->integer < min || v->integer > max)
-        {
-            error(m_where + "." + key + " must be in [" + std::to_string(min) + ", " + std::to_string(max) + "], got " +
-                std::to_string(v->integer));
-            return 0;
-        }
-        return v->integer;
-    }
-
-    std::string text(const char *key)
-    {
-        const Value *v = take(key, true);
-        if (nullptr == v)
-        {
-            return {};
-        }
-        if (Value::Kind::STRING != v->kind)
-        {
-            error(m_where + "." + key + " must be a string, got " + json::kindName(v->kind));
-            return {};
-        }
-        return v->text;
-    }
-
-    const Value *array(const char *key)
-    {
-        const Value *v = take(key, true);
-        if (nullptr == v)
-        {
-            return nullptr;
-        }
-        if (Value::Kind::ARRAY != v->kind)
-        {
-            error(m_where + "." + key + " must be an array, got " + json::kindName(v->kind));
-            return nullptr;
-        }
-        return v;
-    }
-
-    const Value *object(const char *key)
-    {
-        const Value *v = take(key, true);
-        if (nullptr == v)
-        {
-            return nullptr;
-        }
-        if (Value::Kind::OBJECT != v->kind)
-        {
-            error(m_where + "." + key + " must be an object, got " + json::kindName(v->kind));
-            return nullptr;
-        }
-        return v;
-    }
-
-    void finish()
-    {
-        for (const auto &member : m_object.members)
-        {
-            if (0 == m_known.count(member.first))
-            {
-                error(m_where + " has an unknown key \"" + member.first + "\"");
-            }
-        }
-    }
-
-    void error(const std::string &text) { m_errors.push_back(text); }
-    const std::string &where() const { return m_where; }
-
-private:
-    const Value &m_object;
-    std::string m_where;
-    std::vector<std::string> &m_errors;
-    std::set<std::string> m_known;
-};
 
 constexpr std::int64_t I32_MAX = std::numeric_limits<std::int32_t>::max();
 constexpr std::int64_t U32_MAX = std::numeric_limits<std::uint32_t>::max();
+constexpr std::int64_t U16_MAX = std::numeric_limits<std::uint16_t>::max();
 constexpr std::int64_t I64_MAX = std::numeric_limits<std::int64_t>::max();
 constexpr std::int64_t I64_MIN = std::numeric_limits<std::int64_t>::min();
 // Every configVersion stops one below U32_MAX: 4294967295 is the SBE uint32 null value of the field on each wire
@@ -158,20 +44,22 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
     }
     domain::EngineConfig &me = plan.me;
     me.configVersion = f.integer("configVersion", 1, CONFIG_VERSION_MAX);
-    const std::string impl = f.text("impl");
-    me.impl = "array" == impl ? domain::EngineImpl::ARRAY : "direct" == impl ? domain::EngineImpl::DIRECT :
-        domain::EngineImpl::UNKNOWN;
-    if (domain::EngineImpl::UNKNOWN == me.impl && nullptr != v.find("impl"))
+    for (const char *key : { "impl", "behaviorVersion", "maxWireVersion" })
     {
-        f.error("me.impl must be \"array\" or \"direct\", got \"" + impl + "\"");
+        if (nullptr != v.find(key))
+        {
+            f.take(key, false);
+            f.error(std::string("me.") + key + " is not read: ct-genesis sets it (remove it)");
+        }
     }
+    me.impl = domain::EngineImpl::ARRAY;
+    me.behaviorVersion = ME_GENESIS_BEHAVIOR;
+    me.maxWireVersion = ME_MAX_WIRE_VERSION;
     me.bookCapacity = f.integer("bookCapacity", 0, U32_MAX);
     me.maxMatchesPerOrder = f.integer("maxMatchesPerOrder", 0, U32_MAX);
     me.maxOrdersPerLevel = f.integer("maxOrdersPerLevel", 0, U32_MAX);
-    me.behaviorVersion = f.integer("behaviorVersion", ME_GENESIS_BEHAVIOR, ME_GENESIS_BEHAVIOR);
     // the ME caps the uint32 wire field to Integer.MAX_VALUE (match EngineConfigState.java:186)
     me.commandLedgerCapacity = f.integer("commandLedgerCapacity", 1, I32_MAX);
-    me.maxWireVersion = f.integer("maxWireVersion", ME_MAX_WIRE_VERSION, ME_MAX_WIRE_VERSION);
     if (nullptr != v.find("genesisId"))
     {
         f.take("genesisId", false);
@@ -197,6 +85,28 @@ void parseMe(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors
         }
     }
     f.finish();
+}
+
+void parseVersions(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors)
+{
+    Fields f(v, "versions", errors);
+    if (!f.isObject())
+    {
+        return;
+    }
+    Versions &r = plan.versions;
+    r.meImpl = f.text("meImpl");
+    if (r.meImpl.empty() && nullptr != v.find("meImpl"))
+    {
+        f.error("versions.meImpl must not be empty");
+    }
+    // The bounds of the wire: a later build reads what an earlier one recorded.
+    r.meBehavior = f.integer("meBehavior", 1, U32_MAX - 1);
+    r.meMaxWire = f.integer("meMaxWire", 1, U16_MAX - 1);
+    r.coreBehavior = static_cast<std::uint32_t>(f.integer("coreBehavior", 1, U32_MAX - 1));
+    r.coreMaxWire = static_cast<std::uint16_t>(f.integer("coreMaxWire", 1, U16_MAX - 1));
+    f.finish();
+    plan.versionsNamed = true;
 }
 
 void parseCore(const Value &v, GenesisPlan &plan, std::vector<std::string> &errors)
@@ -303,10 +213,14 @@ void parseLimits(const Value &v, GenesisPlan &plan, std::vector<std::string> &er
     }
     Limits &l = plan.limits;
     l.configVersion = static_cast<std::uint32_t>(f.integer("configVersion", 1, CONFIG_VERSION_MAX));
-    l.requestTtlMs = f.integer("requestTtlMs", 1, I64_MAX);
-    l.requestPerUserCap = static_cast<std::int32_t>(f.integer("requestPerUserCap", 1, I32_MAX));
+    l.orderRequestTtlMs = f.integer("orderRequestTtlMs", MIN_ORDER_REQUEST_TTL_MS, MAX_ORDER_REQUEST_TTL_MS);
+    l.moneyRequestTtlMs = f.integer("moneyRequestTtlMs", MIN_MONEY_REQUEST_TTL_MS, MAX_MONEY_REQUEST_TTL_MS);
     l.orderEventRingCapacity = static_cast<std::int32_t>(
         f.integer("orderEventRingCapacity", 0, MAX_ORDER_EVENT_RING_CAPACITY));
+    l.maxRememberedRequests = static_cast<std::int32_t>(
+        f.integer("maxRememberedRequests", MIN_REMEMBERED_REQUESTS, MAX_REMEMBERED_REQUESTS));
+    l.maxUsers = static_cast<std::int32_t>(f.integer("maxUsers", 1, MAX_USERS));
+    l.maxOpenOrders = static_cast<std::int32_t>(f.integer("maxOpenOrders", 1, MAX_OPEN_ORDERS));
     f.finish();
 }
 
@@ -531,10 +445,12 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
     }
     std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> totals;
     std::set<std::pair<std::int64_t, std::int64_t>> requests;
+    std::set<std::int64_t> users;
     for (std::size_t i = 0; i < plan.funding.size(); ++i)
     {
         const Funding &d = plan.funding[i];
         const std::string name = "funding[" + std::to_string(i) + "]";
+        users.insert(d.userId);
         if (0 == assetIds.count(d.assetId))
         {
             errors.push_back(name + ": assetId " + std::to_string(d.assetId) + " is not a core asset");
@@ -558,13 +474,85 @@ void crossCheck(GenesisPlan &plan, std::vector<std::string> &errors)
                 " appears twice");
         }
     }
+    // Only for values within their own ranges: a value outside is already named.
+    if (plan.limits.maxOpenOrders > 0 && plan.me.commandLedgerCapacity > 0)
+    {
+        if (const std::string why = openOrdersRule(plan.limits.maxOpenOrders, plan.me.commandLedgerCapacity); !why.empty())
+        {
+            errors.push_back("limits." + why + " (a core that has recorded this pair cannot lower it: start a new genesis)");
+        }
+    }
+    // The core refuses the deposit that goes over one of these, and a genesis stopped among its deposits is a wipe.
+    if (users.size() > static_cast<std::size_t>(plan.limits.maxUsers))
+    {
+        errors.push_back("limits.maxUsers " + std::to_string(plan.limits.maxUsers) + " is below the " +
+            std::to_string(users.size()) + " users the funding table funds");
+    }
+    // The deposits stay remembered for moneyRequestTtlMs, and the core takes no new order at the bound: trading right after
+    // the genesis needs room beside them, at least the smallest bound the core takes.
+    const std::size_t remembered = plan.funding.size() + static_cast<std::size_t>(MIN_REMEMBERED_REQUESTS);
+    if (!plan.funding.empty() && remembered > static_cast<std::size_t>(plan.limits.maxRememberedRequests))
+    {
+        errors.push_back("limits.maxRememberedRequests " + std::to_string(plan.limits.maxRememberedRequests) +
+            " leaves too little room for orders beside the " + std::to_string(plan.funding.size()) +
+            " deposits of the funding table: at least " + std::to_string(remembered));
+    }
 }
 
+}
+
+std::string openOrdersRule(std::int64_t maxOpenOrders, std::int64_t commandLedgerCapacity)
+{
+    if (5 * maxOpenOrders < 4 * commandLedgerCapacity)
+    {
+        return {};
+    }
+    return "maxOpenOrders " + std::to_string(maxOpenOrders) + " is too high for me.commandLedgerCapacity " +
+        std::to_string(commandLedgerCapacity) + ": at most " + std::to_string((4 * commandLedgerCapacity - 1) / 5);
+}
+
+std::string bookNote(const GenesisPlan &plan)
+{
+    if (plan.me.bookCapacity >= plan.limits.maxOpenOrders)
+    {
+        return {};
+    }
+    return "note: me.bookCapacity " + std::to_string(plan.me.bookCapacity) + " is below limits.maxOpenOrders " +
+        std::to_string(plan.limits.maxOpenOrders) +
+        ": one side of one market can be full (BOOK_FULL) before that many orders are open";
 }
 
 const char *gateModeName(GateMode mode) noexcept
 {
     return GateMode::HELD_FOR_GO_LIVE == mode ? "HELD_FOR_GO_LIVE" : "OPEN_AT_GENESIS";
+}
+
+std::string versionsJson(const Versions &r)
+{
+    return "{\"meImpl\":\"" + r.meImpl + "\",\"meBehavior\":" + std::to_string(r.meBehavior) + ",\"meMaxWire\":" +
+        std::to_string(r.meMaxWire) + ",\"coreBehavior\":" + std::to_string(r.coreBehavior) + ",\"coreMaxWire\":" +
+        std::to_string(r.coreMaxWire) + "}";
+}
+
+std::string otherVersions(const GenesisPlan &plan)
+{
+    const Versions own;
+    const Versions &r = plan.versions;
+    std::string named;
+    std::string writes;
+    const auto compare = [&](const char *key, const std::string &has, const std::string &mine) {
+        if (named.empty() && has != mine)
+        {
+            named = std::string("versions.") + key + " is " + has;
+            writes = mine;
+        }
+    };
+    compare("meImpl", r.meImpl, own.meImpl);
+    compare("meBehavior", std::to_string(r.meBehavior), std::to_string(own.meBehavior));
+    compare("meMaxWire", std::to_string(r.meMaxWire), std::to_string(own.meMaxWire));
+    compare("coreBehavior", std::to_string(r.coreBehavior), std::to_string(own.coreBehavior));
+    compare("coreMaxWire", std::to_string(r.coreMaxWire), std::to_string(own.coreMaxWire));
+    return named.empty() ? named : named + ", this ct-genesis writes " + writes + ": start a new genesis";
 }
 
 PlanResult parsePlan(const std::string &text)
@@ -621,6 +609,10 @@ PlanResult parsePlan(const std::string &text)
     if (const Value *funding = f.array("funding"))
     {
         parseFunding(*funding, plan, errors);
+    }
+    if (const Value *versions = f.take("versions", false))
+    {
+        parseVersions(*versions, plan, errors);
     }
     f.finish();
     if (errors.empty())

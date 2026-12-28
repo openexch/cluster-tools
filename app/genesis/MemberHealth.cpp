@@ -306,6 +306,7 @@ std::vector<MemberBuild> readMemberBuilds(const std::string &cluster, const std:
                 else
                 {
                     m.meConfigHash = effectiveConfigHash(metrics.body);
+                    m.metrics = metrics.body;
                 }
             }
         }
@@ -366,7 +367,12 @@ Services readServices(const std::string &coreEndpoints, std::int64_t timeoutMs)
 
 std::string engineConfigHash(const domain::EngineConfig &config)
 {
-    std::string canonical = std::string("engine-config-v1|impl=") + domain::implName(config.impl) +
+    return engineConfigHash(config, domain::implName(config.impl));
+}
+
+std::string engineConfigHash(const domain::EngineConfig &config, const std::string &impl)
+{
+    std::string canonical = "engine-config-v1|impl=" + impl +
         "|bookCapacity=" + std::to_string(config.bookCapacity) +
         "|maxMatchesPerOrder=" + std::to_string(config.maxMatchesPerOrder) +
         "|maxOrdersPerLevel=" + std::to_string(config.maxOrdersPerLevel) +
@@ -377,6 +383,11 @@ std::string engineConfigHash(const domain::EngineConfig &config)
             std::to_string(market.minPrice) + "," + std::to_string(market.maxPrice) + "," +
             std::to_string(market.tickSize);
     }
+    return shortHash(canonical);
+}
+
+std::string shortHash(const std::string &canonical)
+{
     std::uint8_t digest[common::Sha256::DIGEST];
     common::Sha256::digest(reinterpret_cast<const std::uint8_t *>(canonical.data()), canonical.size(), digest);
     std::uint64_t hash = 0;
@@ -389,7 +400,12 @@ std::string engineConfigHash(const domain::EngineConfig &config)
 
 std::string effectiveConfigHash(const std::string &metrics)
 {
-    constexpr std::string_view prefix = "match_engine_effective_config_hash ";
+    return unsignedMetric(metrics, "match_engine_effective_config_hash");
+}
+
+std::string unsignedMetric(const std::string &metrics, const std::string &name)
+{
+    const std::string prefix = name + " ";
     std::istringstream input(metrics);
     std::string line;
     std::string hash;
@@ -423,7 +439,8 @@ std::string commonRiskDigest(const std::vector<MemberBuild> &members)
 
 std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<MemberBuild> &members, bool freshMe)
 {
-    const std::string expected = freshMe ? "0" : engineConfigHash(plan.me);
+    const std::string expected = freshMe ? "0" : engineConfigHash(plan.me, plan.versions.meImpl);
+    const Versions &v = plan.versions;
     bool core = false;
     bool me = false;
     for (const MemberBuild &member : members)
@@ -434,11 +451,11 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
         if ("core" == member.cluster)
         {
             core = true;
-            if (!supportsWire(wire, CORE_MAX_WIRE_VERSION) || !includesVersion(behaviors, CORE_BEHAVIOR) ||
+            if (!supportsWire(wire, v.coreMaxWire) || !includesVersion(behaviors, v.coreBehavior) ||
                 !includesVersion(capability(member.health, "layouts="), CORE_SNAPSHOT_LAYOUT))
             {
-                return who + " must support behaviour " + std::to_string(CORE_BEHAVIOR) + ", wire " +
-                    std::to_string(CORE_MAX_WIRE_VERSION) + " and snapshot layout " + std::to_string(CORE_SNAPSHOT_LAYOUT);
+                return who + " must support behaviour " + std::to_string(v.coreBehavior) + ", wire " +
+                    std::to_string(v.coreMaxWire) + " and snapshot layout " + std::to_string(CORE_SNAPSHOT_LAYOUT);
             }
             if (riskToken(member).empty())
             {
@@ -448,10 +465,10 @@ std::string catalogMemberRefusal(const GenesisPlan &plan, const std::vector<Memb
         else if ("ME" == member.cluster)
         {
             me = true;
-            if (!supportsWire(wire, ME_MAX_WIRE_VERSION) || !includesVersion(behaviors, ME_GENESIS_BEHAVIOR))
+            if (!supportsWire(wire, static_cast<unsigned>(v.meMaxWire)) || !includesVersion(behaviors, static_cast<unsigned>(v.meBehavior)))
             {
-                return who + " must support behaviour " + std::to_string(ME_GENESIS_BEHAVIOR) + " and wire " +
-                    std::to_string(ME_MAX_WIRE_VERSION);
+                return who + " must support behaviour " + std::to_string(v.meBehavior) + " and wire " +
+                    std::to_string(v.meMaxWire);
             }
             if (member.meConfigHash != expected)
             {

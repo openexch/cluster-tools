@@ -1,7 +1,8 @@
 #!/bin/bash
 # The ct-genesis integration run on real processes, one host, serial. Each topology starts from wiped state:
 #   - the C media driver built from the verified Aeron tree (the tool's external mode and the bridge),
-#   - a 3-node core (core-cluster.jar), the key table of the runner (ADMIN 1, TOOL 2, BRIDGE 3, FORWARDER 5),
+#   - a 3-node core (core-cluster.jar), the key table of the runner (ADMIN 1, TOOL 2, BRIDGE 3, GATEWAY 5 and 8,
+#     FORWARDER 6),
 #   - a 3-node ME (match-cluster.jar, config mode, the settlement journal and its archive), ADMIN key 4,
 #   - ct-bridge and ct-forwarder (this build) in external mode, started after arm_money_journal: core_genesis waits for
 #     both,
@@ -10,7 +11,7 @@
 #
 # Topologies (default all, in this order):
 #   full-external   every phase in order with `status` after each (the last complete phase named, the previous verb
-#                   refused), `verify` DONE (behaviour 5, request cap 2048, gate OPEN, the record), a second me_genesis
+#                   refused), `verify` DONE (behaviour 5, the planned limits, gate OPEN, the record), a second me_genesis
 #                   refused `cluster is not empty: genesis refused`, then the ME alone wiped beside the core with its
 #                   history: still refused for the core's facts, and the RED of the emptiness check on the same pair
 #                   (ct_genesis_tc EMPTINESS_CHECK off sends the EngineConfig: `genesis ran on a cluster with history`).
@@ -21,32 +22,51 @@
 #                   state`)
 #   killed-core     ct_genesis_tc killed after the genesis CoreConfig (before the gate OPEN): core_genesis PARTIAL, every
 #                   later verb refused
-#   limits-red      the whole genesis with ct_genesis_tc LIMITS_STEP off: the core keeps limits version 0 with the cap 256
-#                   (`genesis left the request cap unset`), and ct-genesis verify names that; the RED of the CoreLimitsSet step
+#   held-limits     full-external with the gate held: the input with another limits record is refused after core_genesis and after
+#                   fund with both values named, the first one goes on; the gate stays held, and open_gate straight after it repeats
+#                   the OPEN until the bridge has bound the ME epoch
 #   full-held       a held genesis whose forwarder starts last: core_genesis names it and sends nothing; then core_genesis as
 #                   it ran without that look (ct_genesis_tc SERVICES_CHECK off), the core closes with NO_MATCHING beside
 #                   GENESIS, and configure_risk, fund and verify_funded still go on; activate waits for the forwarder,
 #                   verify is not DONE before it; then verify DONE with the gate held, and open_gate opens it
+#   limits-red      a held genesis with ct_genesis_tc LIMITS_STEP off: the core refuses the first deposit with
+#                   LIMITS_MISSING and nothing is booked, the RED of the CoreLimitsSet step
 #   full-embedded   every phase with GENESIS_DRIVER_MODE=embedded, over the activation record the earlier topology left
 #                   (a second genesis after a wipe starts clean)
 #   full-external-engines  the full-external rows with the engines on the external driver: every core and ME node
 #                   runs TRANSPORT_DRIVER_MODE=external on its own aeronmd (driver.properties + driver-dev.properties,
 #                   the console's launch), the tool in external mode on the host aeronmd started the same way
-#   held-open       a held genesis with both services there from the start, and open_gate straight after it: the OPEN is
-#                   repeated until the bridge has bound the ME epoch
+#   add-market      after a whole genesis ct-forwarder runs under load on market 1 while market 6 is listed (prepare, core,
+#                   match, open): the forwarder gets the new book without a new session or subscription, orders of the new
+#                   market reach the core as quotes, and again after a new ME leader
+#   hold-seal       a crossing order is in the core while ct-forwarder is frozen, then the core is paused (ExchangeHold): a
+#                   new order is refused by name, the order from before reaches the ME and its trade is booked in the
+#                   pause; the core is closed for good (ExchangeSeal), and ct-bridge and ct-forwarder go on
 #   late-forwarder  a held genesis without a forwarder: core_genesis waits its whole default time (60 s) and is refused,
 #                   nothing sent; the forwarder starts, and the same core_genesis on the same plan and the same members goes
 #                   on to the end: balances as funded, verify DONE, open_gate opens
 #   late-forwarder-ext-engines  the same with the engines on the external driver, as in full-external-engines
 #   late-forwarder-open  the same with a genesis that opens the gate itself (OPEN_AT_GENESIS): refused without a forwarder,
 #                   then core_genesis goes on and opens the gate; open_gate is not needed
+#   order-path      the way of an order from the gateway to the fill on the user's stream, with load through the death of
+#                   both leaders; every trade, balance and stream event is compared with the journals (order_path.py). In
+#                   the default list only with IT_GATEWAY_BIN
+#   order-path-restarts  the same comparison after snapshots of both engines under load (the core's in shadow mode), the restart
+#                   of one member of each from its snapshot, and the restart of all six; the money part of the core's start
+#                   check, and then the operator's, are passed with the operator's tool
+#   order-path-money-database  the same with the money projector on a PostgreSQL of its own, which answers the start check;
+#                   the operator passes his own part alone. In the default list only with IT_CORE_PROJECTOR_JAR too
 #
 # Engine driver modes: every topology above except the two -engines ones runs the engines on their embedded driver.
 # Both need IT_DRIVER_PROPERTIES: the driver.properties dependencies.lock pins (its sha256 is
 # checked against driver_properties_sha256; scripts/stage-driver-properties.sh stages it from a match checkout).
 #
 # Usage: app/genesis/it/run-genesis-it.sh <cmake-build-dir> <core-cluster.jar> <match-cluster.jar> [topology ...]
-# Env: IT_WORK (work dir, default mktemp), IT_KEEP=1 keep it, IT_DRIVER_PROPERTIES (see above).
+# Env: IT_WORK (work dir, default mktemp), IT_KEEP=1 keep it, IT_DRIVER_PROPERTIES (see above). For order-path:
+#   IT_GATEWAY_BIN (the directory of oe-gateway and oe-stream), IT_GATEWAY_TESTS (tests/it of the gateway checkout they were
+#   built from) and IT_CORE_PROBE_JAR (that checkout's CoreProbe); the two with restarts also IT_CORE_BRIDGE_JAR (the
+#   core's core-bridge.jar, its operator tool), and order-path-money-database IT_CORE_PROJECTOR_JAR (core-projector.jar) and
+#   IT_POSTGRES_BIN (the directory of initdb and postgres, default the newest under /usr/lib/postgresql).
 set -uo pipefail
 
 if [ $# -lt 3 ]; then
@@ -58,10 +78,12 @@ CORE_JAR=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 ME_JAR=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 shift 3
 TOPOLOGIES=("$@")
-[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held full-embedded full-external-engines held-open late-forwarder late-forwarder-ext-engines late-forwarder-open)
+[ ${#TOPOLOGIES[@]} -eq 0 ] && TOPOLOGIES=(full-external killed-fund killed-core limits-red full-held held-limits full-embedded full-external-engines add-market hold-seal late-forwarder late-forwarder-ext-engines late-forwarder-open ${IT_GATEWAY_BIN:+order-path order-path-restarts ${IT_CORE_PROJECTOR_JAR:+order-path-money-database}})
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-member.sh
+. "$HERE/../../../scripts/engine-member.sh"
 EXAMPLE="$HERE/../genesis.example.json"
 TOOL=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct-genesis -type f -perm -u+x | head -1)
 TC=$(find "$BUILD/app/genesis" -maxdepth 1 -name ct_genesis_tc -type f -perm -u+x | head -1)
@@ -92,8 +114,8 @@ trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
 
 hex() { printf "$1%.0s" $(seq 1 32); }
-CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:FORWARDER:$(hex 55)::users=*;$MEMBER_KEY_ENTRY"
-ME_KEYS="4:ADMIN:$(hex 44)::users=*;12:GATEWAY:$(hex c2)::users=*;13:FORWARDER:$(hex c3)::users=*;$MEMBER_KEY_ENTRY"
+CORE_KEYS="1:ADMIN:$(hex 11)::users=*;2:TOOL:$(hex 22)::users=*;3:BRIDGE:$(hex 33)::users=*;5:GATEWAY:$(hex 55)::users=*;6:FORWARDER:$(hex 66)::users=*;8:GATEWAY:$(hex 88)::users=*;$MEMBER_KEY_ENTRY"
+ME_KEYS="4:ADMIN:$(hex 44)::users=*;6:FORWARDER:$(hex 6a)::users=*;12:GATEWAY:$(hex c2)::users=*;$MEMBER_KEY_ENTRY"
 # The bridge's ME journal reader key (GATEWAY 12): the members name its id in SETTLEMENT_JOURNAL_READER_KEY_IDS and in
 # SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS.
 ME_JOURNAL_READER="12:GATEWAY:$(hex c2)"
@@ -164,11 +186,23 @@ check_engine_drivers() {
     done; done
     [ -z "$bad" ] || { echo "$bad"; return 1; }
 }
+# order-path-restarts: a snapshot every 300 kB of log, and the core's members take theirs as shadows and copy each other's.
+# The image buffer is direct memory, which JAVA_OPTS bounds at the heap's 384 MB: its default of 512 MB does not fit.
+SNAPSHOT_STORY=0
+snapshot_env() { # ae|me index
+    [ "$SNAPSHOT_STORY" = 1 ] || return 0
+    echo "SNAPSHOT_LOG_BYTES=300000"
+    [ "$1" = ae ] || return 0
+    local n peers=""
+    for n in 0 1 2; do [ "$n" = "$2" ] || peers="$peers,localhost:$((CORE_BASE + KIT_PORT_STRIDE * n + 1))"; done
+    echo "SNAPSHOT_MODE=shadow SHADOW_PULL_SOURCES=${peers#,} SHADOW_PULL_PERIOD_MS=1000 SHADOW_PRODUCER_BUFFER_MB=64"
+}
+CORE_READERS=() # order-path-money-database: the money projector's archive key is admitted by the members' archives
 start_ae() {
     local i=$1
     mkdir -p "$D/ae$i"
     # shellcheck disable=SC2046 # the driver keys are words
-    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env ae "$i") CLUSTER_NODE="$i" \
+    env "${CORE_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env ae "$i") $(snapshot_env ae "$i") "${CORE_READERS[@]}" CLUSTER_NODE="$i" \
         CLUSTER_ADDRESSES=localhost,localhost,localhost CLUSTER_PORT_BASE=$CORE_BASE BASE_DIR="$D/ae$i" \
         CORE_AUTH_KEYS="$CORE_KEYS" CORE_NODE_PORT=$(node_port $CORE_BASE $i) \
         "${MEMBER_JAVA[@]}" "${JAVA_OPTS[@]}" $(engine_dir_opt ae "$i") -jar "$CORE_JAR" >> "$D/ae$i.log" 2>&1 &
@@ -178,7 +212,7 @@ start_me() {
     local i=$1
     mkdir -p "$D/me$i"
     # shellcheck disable=SC2046
-    env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
+    env "${MATCH_MEMBER_ENV[@]}" "${NODE_ENV[@]}" $(engine_driver_env me "$i") $(snapshot_env me "$i") SETTLEMENT_JOURNAL_ENABLED=true \
         SETTLEMENT_JOURNAL_READER_KEY_IDS="$ME_JOURNAL_READER_KEY_ID" \
         SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS="$ME_JOURNAL_READER_KEY_ID" SETTLEMENT_JOURNAL_DIR="$D/me-journal$i" \
         CLUSTER_NODE="$i" CLUSTER_ADDRESSES=localhost,localhost,localhost \
@@ -195,13 +229,13 @@ start_bridge() {
         BRIDGE_CORE_PORT_BASE=$CORE_BASE CLUSTER_PORT_STRIDE=$KIT_PORT_STRIDE BRIDGE_CORE_EGRESS_ENDPOINT=127.0.0.1:0 \
         CORE_AUTH_CREDENTIAL="3:BRIDGE:$(hex 33)" ME_JOURNAL_READER_CREDENTIAL="$ME_JOURNAL_READER" BRIDGE_INSTANCE_ID=1 \
         BRIDGE_HTTP_BIND="127.0.0.1:$BRIDGE_PORT" \
-        taskset -c 0-11 "$BRIDGE" >> "$D/bridge.log" 2>&1 &
+        "$BRIDGE" >> "$D/bridge.log" 2>&1 &
     PID[bridge]=$!
 }
 start_forwarder() {
     env -i PATH="$PATH" FWD_CORE_INGRESS="$CORE_INGRESS" FWD_CORE_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" \
-        CORE_AUTH_CREDENTIAL="5:FORWARDER:$(hex 55)" FWD_ME_INGRESS="$ME_INGRESS" \
-        FWD_ME_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" ME_AUTH_CREDENTIAL="13:FORWARDER:$(hex c3)" \
+        CORE_AUTH_CREDENTIAL="6:FORWARDER:$(hex 66)" FWD_ME_INGRESS="$ME_INGRESS" \
+        FWD_ME_RESPONSE_CHANNEL="aeron:udp?endpoint=127.0.0.1:0" ME_AUTH_CREDENTIAL="6:FORWARDER:$(hex 6a)" \
         FWD_INGRESS_CHANNEL="aeron:udp?term-length=4m|mtu=8192" FWD_DRIVER_MODE=external AERON_DIR="$DRIVER_DIR" \
         FWD_DRIVER_TIMEOUT_MS=5000 FWD_INSTANCE_ID=101 FWD_HTTP_BIND="127.0.0.1:$FORWARDER_PORT" \
         "$FORWARDER" >> "$D/forwarder.log" 2>&1 &
@@ -233,6 +267,14 @@ plan = json.load(open(sys.argv[1]))
 plan['genesisId'] = int(sys.argv[3])
 plan['gate'] = sys.argv[4]
 open(sys.argv[2], 'w').write(json.dumps(plan, indent=2) + '\n')
+PY
+    local versions
+    versions=$("$TOOL" validate "$PLAN" | sed -n 's/^versions: //p')
+    python3 -I - "$PLAN" "$versions" <<'PY' || { log "validate named no versions for the plan"; return 1; }
+import json, sys
+plan = json.load(open(sys.argv[1]))
+plan['versions'] = json.loads(sys.argv[2])
+open(sys.argv[1], 'w').write(json.dumps(plan, indent=2) + '\n')
 PY
     log "topology $1 up (engines $ENGINE_DRIVER driver): core leader $(leader_of ae), ME leader $(leader_of me), genesis $GENESIS_ID"
 }
@@ -282,15 +324,32 @@ phase_step() { # index binary
     return 0
 }
 
-full_genesis() { # label [the gate status shows at the end] -> result lines
-    local label=$1 gate=${2:-OPEN}
+LIMITS_LINE="$(cat "$HERE/../tests/fixtures/limits-status.txt")"
+
+other_limits() { # verb: with another maxUsers in the input it is refused, naming both values
+    python3 -I - "$PLAN" "$D/other.json" <<'PY'
+import json, sys
+plan = json.load(open(sys.argv[1])); plan['limits']['maxUsers'] = 30000
+open(sys.argv[2], 'w').write(json.dumps(plan, indent=2) + '\n')
+PY
+    g "$TOOL" "$1" "$D/other.json"
+    if [ $RC -ne 3 ] || ! has "the core's limits record is not the planned one: maxUsers 20000 (plan 30000)"; then
+        WHY="$1 with another limits record: exit $RC: $(tail -3 <<< "$OUT")"; return 1
+    fi
+}
+
+full_genesis() { # label -> result lines
+    local label=$1 want_gate=${2:-OPEN}
     for k in 0 1 2 3 4 5 6; do
         phase_step "$k" "$TOOL" || { result "$label" fail "$WHY"; return 1; }
+        if [ "$want_gate" != OPEN ] && { [ "$k" = 2 ] || [ "$k" = 4 ]; }; then
+            other_limits "${PHASES[$((k + 1))]}" || { result "$label" fail "$WHY"; return 1; }
+        fi
     done
     g "$TOOL" verify
     if [ $RC -ne 0 ] || ! has "verify: genesis $GENESIS_ID DONE"; then result "$label" fail "verify exit $RC: $(tail -2 <<< "$OUT")"; return 1; fi
     g "$TOOL" status
-    if ! has "state: COMPLETE" || ! has "requestPerUserCap 2048" || ! has "config: version 1 behaviour 5 genesisId $GENESIS_ID, gate $gate" ||
+    if ! has "state: COMPLETE" || ! has "$LIMITS_LINE" || ! has "config: version 1 behaviour 5 genesisId $GENESIS_ID, gate $want_gate" ||
         ! has "activation record: present, genesis $GENESIS_ID"; then
         result "$label" fail "status after activate: $(grep -E 'state:|limits:|config:|activation' <<< "$OUT" | tr '\n' ';')"; return 1
     fi
@@ -312,7 +371,7 @@ wipe_me() { # the ME starts again with empty disks; the core keeps what it has
     for i in 0 1 2; do rm -rf "${D:?}/me$i" "${D:?}/me-journal$i" "${SHM:?}/me$i"; done
     sleep 12 # an external driver drops the publications of the ended members
     for i in 0 1 2; do start_me "$i"; done
-    wait_leader me
+    cluster_whole me 3
 }
 
 wait_gate() { # reasons in hex -> 0 once `status` shows them (up to 30 s)
@@ -361,6 +420,107 @@ held_genesis() { # label -> result lines
     result "$label" ok "configure_risk, fund and verify_funded under NO_MATCHING; activate, verify and open_gate only with a forwarder; $(grep '^open_gate: before' <<< "$OUT")"
 }
 
+fwd() { metric "http://127.0.0.1:$FORWARDER_PORT/metrics" "$1"; }
+fwd_ready() { echo "$(fwd forwarder_ready) $(fwd forwarder_ticks_ready)"; }
+fwd_sum() { curl -s --max-time 2 "http://127.0.0.1:$FORWARDER_PORT/metrics" | awk -v f="$1" 'index($1, f "{") == 1 || $1 == f { s += $2 } END { print s + 0 }'; }
+until_is() { # seconds expected command...
+    local n=$(($1 * 5)) want=$2; shift 2
+    for _ in $(seq 1 "$n"); do [ "$("$@")" = "$want" ] && return 0; sleep 0.2; done
+    return 1
+}
+has_snapshot() { [ "$(fwd 'forwarder_book_snapshot_age_ms{market="6"}')" -ge 0 ] 2> /dev/null && echo yes; }
+core_metric() { metric "http://127.0.0.1:$(node_port $CORE_BASE "$(leader_of ae)")/metrics" "$1"; }
+it_core() {
+    if [ ! -f "$W/it-classes/ItCoreDriver.class" ]; then
+        javac -nowarn -proc:none -d "$W/it-classes" -cp "$CORE_JAR" "$HERE/../../forwarder/it/ItCoreDriver.java" || return 1
+    fi
+    T1_GATEWAY_KEY="5:GATEWAY:$(hex 55)" T1_ADMIN_KEY="1:ADMIN:$(hex 11)" \
+        java "${JAVA_OPTS[@]}" -cp "$W/it-classes:$CORE_JAR" ItCoreDriver "$@"
+}
+build_of() { python3 -I -c 'import re,sys,zipfile; print(re.search(r"Build-Sha: (\S+)", zipfile.ZipFile(sys.argv[1]).read("META-INF/MANIFEST.MF").decode()).group(1))' "$1"; }
+
+field() { sed -n "s/^$1 .*\b$2=\([^ ]*\).*/\1/p" "$3"; } # line word, field, file
+hold_seal() {
+    local k bad="" fwd bridge held
+    MODE=external
+    topology_up hold-seal || { result hold-seal fail "topology did not come up"; return; }
+    for k in 0 1 2 3 4 5 6; do phase_step "$k" "$TOOL" || { result hold-seal fail "$WHY"; return; }; done
+    until_is 60 "1 1" fwd_ready || { result hold-seal fail "the forwarder or its ticks are not ready: $(tail -5 "$D/forwarder.log")"; return; }
+    it_core place "$DRIVER_DIR" "$CORE_INGRESS" 2 71 1 1000000000 SELL > "$D/ask.log" 2>&1 || { result hold-seal fail "the ask: $(tail -1 "$D/ask.log")"; return; }
+    until_is 20 0 core_metric core_pending_commands || { result hold-seal fail "the ask has no answer"; return; }
+    fwd=${PID[forwarder]}; bridge=${PID[bridge]}
+    kill -STOP "$fwd"
+    it_core place "$DRIVER_DIR" "$CORE_INGRESS" 1 72 1 1000000000 BUY nowait > "$D/bid.log" 2>&1 || bad="$bad the bid: $(tail -1 "$D/bid.log");"
+    it_core hold "$DRIVER_DIR" "$CORE_INGRESS" it-hold-0001 > "$D/hold.log" 2>&1 || bad="$bad hold: $(tail -1 "$D/hold.log");"
+    log "$(grep HOLD "$D/hold.log")"
+    [ "$(field HOLD state "$D/hold.log")" = HELD ] && [ "$(field HOLD pendingCommands "$D/hold.log")" = 1 ] || bad="$bad not held with one command in flight;"
+    it_core place "$DRIVER_DIR" "$CORE_INGRESS" 1 73 1 1000000000 BUY > "$D/late.log" 2>&1
+    grep -q 'refused: reason 52' "$D/late.log" || bad="$bad an order in the pause: $(grep DRIVER "$D/late.log");"
+    held=$(field HOLD moneySeq "$D/hold.log")
+    kill -CONT "$fwd"
+    it_core seal "$DRIVER_DIR" "$CORE_INGRESS" it-hold-0001 it-branch-0001 60 > "$D/seal.log" 2>&1 || bad="$bad seal: $(grep 'DRIVER' "$D/seal.log");"
+    log "$(grep -E '^(DRAINED|SEAL)' "$D/seal.log" | tr '\n' ' ')"
+    [ "$(field SEAL state "$D/seal.log")" = SEALED ] || bad="$bad not sealed;"
+    [ "$(field DRAINED moneySeq "$D/seal.log")" -gt "${held:-0}" ] 2> /dev/null || bad="$bad no trade was booked in the pause;"
+    sleep 20
+    kill -0 "$fwd" 2> /dev/null || bad="$bad ct-forwarder ended: $(tail -2 "$D/forwarder.log");"
+    kill -0 "$bridge" 2> /dev/null || bad="$bad ct-bridge ended: $(tail -2 "$D/bridge.log");"
+    grep -hE 'EXCHANGE_|paused|closed for good' "$D/forwarder.log" "$D/bridge.log" | tail -6
+    if [ -z "$bad" ]; then result hold-seal ok "one command in flight at the pause, its trade booked in it (money sequence $held -> $(field DRAINED moneySeq "$D/seal.log")), a new order refused EXCHANGE_HELD, sealed; bridge and forwarder go on"
+    else result hold-seal fail "$bad"; fi
+}
+
+add_market() {
+    local k row load v bad="" before after builds envs live0 l
+    MODE=external
+    topology_up add-market || { result add-market fail "topology did not come up"; return; }
+    for k in 0 1 2 3 4 5 6; do phase_step "$k" "$TOOL" || { result add-market fail "$WHY"; return; }; done
+    until_is 60 "1 1" fwd_ready || { result add-market fail "the forwarder or its ticks are not ready: $(tail -5 "$D/forwarder.log")"; return; }
+    row="$D/add-market.json"
+    python3 -I - "$HERE/../add-market.example.json" "$row" "$GENESIS_ID" <<'PY'
+import json, sys
+a = json.load(open(sys.argv[1]))
+a['genesisId'] = int(sys.argv[3])
+a['market'].update(marketId=6, baseAssetId=6, quoteAssetId=0)
+a['newAssets'] = [{'assetId': 6, 'code': 'X2', 'scale': 8}]
+open(sys.argv[2], 'w').write(json.dumps(a))
+PY
+    builds=(--core-build "$(build_of "$CORE_JAR")" --match-build "$(build_of "$ME_JAR")")
+    before="$(fwd_sum forwarder_session_reconnect_total) $(fwd forwarder_market_data_renewals_total)"
+    it_core load "$DRIVER_DIR" "$CORE_INGRESS" 40 100 4 1 > "$D/load.log" 2>&1 & load=$!; PID[load]=$load
+    (while :; do echo "$(date +%s%3N) $(fwd forwarder_ticks_ready) $(fwd forwarder_ready)"; sleep 0.1; done) > "$D/fwd-ready.txt" & PID[watch]=$!
+    sleep 5
+    mapfile -t envs < <(tool_env)
+    for v in prepare core match open; do
+        case "$v" in prepare|core) k=("$row") ;; *) k=(--market-id 6) ;; esac
+        OUT=$(env -i "${envs[@]}" timeout 120 "$TOOL" add-market "$v" "${k[@]}" "${builds[@]}" 2>&1); RC=$?
+        { echo "\$ add-market $v (exit $RC)"; echo "$OUT"; } >> "$D/tool.log"
+        log "add-market $v: exit $RC $(tail -1 <<< "$OUT")"
+        [ $RC -eq 0 ] || { result add-market fail "$v exit $RC: $(tail -2 <<< "$OUT")"; return; }
+    done
+    # the ME sends the empty book of the new market too, at the latest after 10 s
+    until_is 15 yes has_snapshot || bad="$bad no full book of market 6 (snapshot age $(fwd 'forwarder_book_snapshot_age_ms{market="6"}') ms);"
+    it_core place "$DRIVER_DIR" "$CORE_INGRESS" 1 61 6 100000000 > "$D/place1.log" 2>&1 || bad="$bad order of market 6: $(tail -1 "$D/place1.log");"
+    until_is 5 1 fwd 'forwarder_book_state{market="6"}' || bad="$bad the book of market 6 is not live after its first order;"
+    until_is 10 100000000 core_metric 'core_market_best_bid{market="6"}' || bad="$bad best bid of market 6 is $(core_metric 'core_market_best_bid{market="6"}');"
+    wait "$load"; log "$(grep LOAD "$D/load.log")"
+    after="$(fwd_sum forwarder_session_reconnect_total) $(fwd forwarder_market_data_renewals_total)"
+    [ "$before" = "$after" ] || bad="$bad reconnects and renewed subscriptions $before -> $after;"
+    until_is 20 0 core_metric core_pending_commands || bad="$bad commands still pending $(core_metric core_pending_commands);"
+    until_is 10 1 fwd forwarder_ticks_ready || bad="$bad ticks not ready;"
+    kill "${PID[watch]}"; wait "${PID[watch]}" 2> /dev/null; unset "PID[watch]"
+    live0=$(awk '$2 != 1 { t++ } $3 != 1 { r++ } END { printf "%d samples, ticks not ready in %d, forwarder not ready in %d", NR, t, r }' "$D/fwd-ready.txt")
+    l=$(leader_of me); log "SIGKILL ME leader $l"; kill -9 "${PID[me$l]}"; wait "${PID[me$l]}" 2> /dev/null; unset "PID[me$l]"
+    wait_leader me || bad="$bad no new ME leader;"
+    until_is 40 1 fwd forwarder_ticks_ready || bad="$bad ticks not ready after the new ME leader;"
+    it_core place "$DRIVER_DIR" "$CORE_INGRESS" 2 62 6 110000000 > "$D/place2.log" 2>&1 || bad="$bad second order of market 6: $(tail -1 "$D/place2.log");"
+    until_is 10 110000000 core_metric 'core_market_best_bid{market="6"}' || bad="$bad best bid of market 6 after the new leader is $(core_metric 'core_market_best_bid{market="6"}');"
+    until_is 20 0 core_metric core_pending_commands || bad="$bad commands pending after the new leader;"
+    [ "$(metric "http://127.0.0.1:$BRIDGE_PORT/metrics" bridge_halted)" = 0 ] || bad="$bad the bridge is halted;"
+    if [ -z "$bad" ]; then result add-market ok "market 6 listed under load; $live0; quotes of market 6 reach the core before and after a new ME leader"
+    else result add-market fail "$bad $live0"; fi
+}
+
 pinned_properties() { # IT_DRIVER_PROPERTIES is the file dependencies.lock pins, else the reason in WHY
     local want have
     want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["driver_properties_sha256"])' "$HERE/../../../dependencies.lock")
@@ -403,6 +563,27 @@ late_forwarder() { # label [the gate mode] -> result lines
     result "$label" ok "core_genesis refused after $waited s without a forwarder, nothing sent; the same genesis $GENESIS_ID went on to its end: ${funded#ct-genesis: }; $(grep '^open_gate: before' <<< "$OUT")"
 }
 
+order_path() { # topology story
+    local f name pids="" database=()
+    for f in IT_GATEWAY_BIN IT_GATEWAY_TESTS IT_CORE_PROBE_JAR $([ "$2" != restarts ] || echo IT_CORE_BRIDGE_JAR) \
+        $([ "$1" != order-path-money-database ] || echo IT_CORE_PROJECTOR_JAR IT_POSTGRES_BIN); do
+        [ -e "${!f:-}" ] || { result "$1" fail "$f names nothing: ${!f:-unset}"; return; }
+    done
+    [ "$1" != order-path-money-database ] || database=(--projector-jar "$IT_CORE_PROJECTOR_JAR" --postgres-bin "$IT_POSTGRES_BIN")
+    MODE=external
+    topology_up "$1" || { result "$1" fail "topology did not come up"; return; }
+    full_genesis "$1-genesis" || return
+    until_is 60 "1 1" fwd_ready || { result "$1" fail "the forwarder or its ticks are not ready: $(tail -5 "$D/forwarder.log")"; return; }
+    for name in "${!PID[@]}"; do pids="$pids$name=${PID[$name]},"; done
+    if env "${KIT_PROCESS_ENV[@]}" python3 -I "$HERE/order_path.py" --story "$2" --gateway-tests "$IT_GATEWAY_TESTS" --gateway-bin "$IT_GATEWAY_BIN" \
+        --core-jar "$CORE_JAR" \
+        ${IT_CORE_BRIDGE_JAR:+--core-bridge-jar "$IT_CORE_BRIDGE_JAR"} "${database[@]}" --genesis-id "$GENESIS_ID" \
+        --probe-jar "$IT_CORE_PROBE_JAR" --driver-dir "$DRIVER_DIR" --work "$D" --pids "$pids" \
+        --journal-tail "$BUILD/app/journal-tail/ct-journal-tail" --core-base "$CORE_BASE" --me-base "$ME_BASE" --bridge-port "$BRIDGE_PORT"; then
+        result "$1" ok "every order, trade, balance and stream event agrees with the journals"
+    else result "$1" fail "see the FAIL lines above"; fi
+}
+
 run_topology() {
     case "$1" in
     full-external|full-external-engines)
@@ -426,7 +607,7 @@ run_topology() {
         g "$TOOL" me_genesis
         if [ $RC -eq 3 ] && has "cluster is not empty: genesis refused"; then result "second-genesis-refused$sfx" ok "exit 3: $(head -2 <<< "$OUT" | tail -1)";
         else result "second-genesis-refused$sfx" fail "exit $RC: $(tail -3 <<< "$OUT")"; fi
-        wipe_me || { result "emptiness-red$sfx" fail "the wiped ME has no leader"; return; }
+        wipe_me || { result "emptiness-red$sfx" fail "the wiped ME is not back: $MEMBER_BACK"; return; }
         g "$TOOL" me_genesis
         if [ $RC -eq 3 ] && has "cluster is not empty: genesis refused" && has "what is there: arm_money_journal is DONE: journalEnabled (before it, me_genesis is NOT_STARTED)"; then
             result "me-wiped-alone-refused$sfx" ok "exit 3: $(tail -1 <<< "$OUT")"
@@ -442,8 +623,8 @@ run_topology() {
         for k in 0 1 2 3; do
             phase_step "$k" "$TOOL" || { result killed-fund fail "$WHY"; return; }
         done
-        # the admission reads are five queries; the eighth command is the third deposit
-        g CT_GENESIS_TC_EXIT_AFTER_SENDS=8 "$TC" fund
+        # the admission reads are four queries; the seventh command is the third deposit
+        g CT_GENESIS_TC_EXIT_AFTER_SENDS=7 "$TC" fund
         [ $RC -eq 137 ] || { result killed-fund fail "the killed fund exited $RC"; return; }
         g "$TOOL" status
         if ! has "state: NOT_A_PREFIX" || ! grep -qE '^  fund +PARTIAL +3 of ' <<< "$OUT"; then
@@ -452,7 +633,10 @@ run_topology() {
         local st; st=$(grep -E '^  fund|^state:|^last complete' <<< "$OUT" | tr '\n' ';')
         g "$TOOL" fund
         if [ $RC -eq 3 ] && has "genesis state is not a prefix of the plan: fund is PARTIAL" && has "wipe both clusters and redo"; then
-            result killed-fund ok "status: $st fund refused: $(head -2 <<< "$OUT" | tail -1)"
+            local no; no=$(grep -A1 'not a prefix of the plan' <<< "$OUT" | tr '\n' ';')
+            g "$TOOL" status # the refusal sent nothing: the same three are there
+            grep -qE '^  fund +PARTIAL +3 of ' <<< "$OUT" || { result killed-fund fail "after the refused fund: $(grep -E '^  fund' <<< "$OUT")"; return; }
+            result killed-fund ok "status: $st fund refused, nothing sent: $no"
         else result killed-fund fail "fund after the kill: exit $RC: $(tail -3 <<< "$OUT")"; fi
         for v in verify_funded activate me_genesis; do
             g "$TOOL" "$v"; [ $RC -eq 3 ] || result "killed-fund-$v" fail "$v exit $RC, not refused"
@@ -477,33 +661,35 @@ run_topology() {
         for v in core_genesis configure_risk fund verify_funded activate; do g "$TOOL" "$v"; [ $RC -eq 3 ] && refused=$((refused + 1)); done
         [ $refused -eq 5 ] && result killed-core ok "core_genesis PARTIAL (CoreConfig 1 at behaviour 5, the gate SUSPENDED), NOT_A_PREFIX, 5 of 5 later verbs refused" \
             || result killed-core fail "$refused of 5 verbs refused" ;;
-    limits-red)
+    held-limits)
         MODE=external
-        topology_up limits-red || { result limits-red fail "topology did not come up"; return; }
-        for k in 0 1 2 3 4 5 6; do
-            [ "${PHASES[$k]}" = core_genesis ] && start_services
-            g CT_TEST_DISABLE_LIMITS_STEP=1 "$TC" "${PHASES[$k]}"
-            [ $RC -eq 0 ] || { result limits-red fail "${PHASES[$k]} with LIMITS_STEP off: exit $RC: $(tail -2 <<< "$OUT")"; return; }
-        done
-        g "$TOOL" status
-        local cap; cap=$(sed -n 's/^limits: version [0-9]* requestPerUserCap \([0-9]*\).*/\1/p' <<< "$OUT")
-        if [ "$cap" != 256 ] || ! has "limits: version 0 "; then result limits-red fail "limits without CoreLimitsSet: $(grep '^limits:' <<< "$OUT")"; return; fi
-        g "$TOOL" verify
-        if [ $RC -eq 1 ] && has "NOT DONE" && has "limits version 0 requestPerUserCap 256 (plan 1, 2048)"; then
-            result limits-red ok "RED: genesis left the request cap unset (requestPerUserCap $cap after a genesis without CoreLimitsSet)"
-        else result limits-red fail "verify without a limits record: exit $RC: $(tail -2 <<< "$OUT")"; fi ;;
-    full-held)
-        MODE=external
-        topology_up full-held HELD_FOR_GO_LIVE || { result full-held fail "topology did not come up"; return; }
-        held_genesis full-held ;;
-    held-open)
-        MODE=external
-        topology_up held-open HELD_FOR_GO_LIVE || { result held-open fail "topology did not come up"; return; }
-        full_genesis held-open "SUSPENDED reasons 0x20" || return
+        topology_up held-limits HELD_FOR_GO_LIVE || { result held-limits fail "topology did not come up"; return; }
+        full_genesis held-limits "SUSPENDED reasons 0x20" || return
         g "$TOOL" open_gate
         if [ $RC -eq 0 ] && has "open_gate: global gate OPEN (ACCEPTED)"; then
             result held-open-gate ok "$(grep -E 'the bridge has bound|^open_gate: before' <<< "$OUT" | tr '\n' ';')"
         else result held-open-gate fail "exit $RC: $(tail -3 <<< "$OUT")"; fi ;;
+    limits-red)
+        MODE=external
+        topology_up limits-red HELD_FOR_GO_LIVE || { result limits-red fail "topology did not come up"; return; }
+        for k in 0 1 2 3; do
+            [ "${PHASES[$k]}" = core_genesis ] && start_services
+            g CT_TEST_DISABLE_LIMITS_STEP=1 "$TC" "${PHASES[$k]}"
+            [ $RC -eq 0 ] || { result limits-red fail "${PHASES[$k]} with LIMITS_STEP off: exit $RC: $(tail -2 <<< "$OUT")"; return; }
+        done
+        g CT_TEST_DISABLE_LIMITS_STEP=1 "$TC" fund
+        if [ $RC -ne 1 ] || ! has "deposit 1 (user " || ! has " LIMITS_MISSING" || has acknowledged; then
+            result limits-red fail "fund without a limits record: exit $RC: $(tail -3 <<< "$OUT")"; return
+        fi
+        local why; why=$(grep -m1 'fund FAILED' <<< "$OUT")
+        g "$TOOL" status
+        if grep -qE '^  fund +NOT_STARTED' <<< "$OUT" && has "no limits record"; then
+            result limits-red ok "RED: genesis left the limits unset, and nothing was booked: $why"
+        else result limits-red fail "status: $(grep -E 'fund|core_genesis|limits:' <<< "$OUT" | tr '\n' ';')"; fi ;;
+    full-held)
+        MODE=external
+        topology_up full-held HELD_FOR_GO_LIVE || { result full-held fail "topology did not come up"; return; }
+        held_genesis full-held ;;
     full-embedded)
         MODE=embedded
         topology_up full-embedded || { result full-embedded fail "topology did not come up"; return; }
@@ -512,6 +698,18 @@ run_topology() {
         if [ $RC -eq 0 ] && has "state: EMPTY (next: me_genesis)"; then result empty-status-embedded ok "EMPTY over an old record";
         else result empty-status-embedded fail "exit $RC: $(tail -3 <<< "$OUT")"; fi
         full_genesis full-embedded ;;
+    add-market) add_market ;;
+    hold-seal) hold_seal ;;
+    order-path) order_path "$1" elections ;;
+    order-path-restarts) SNAPSHOT_STORY=1; order_path "$1" restarts; SNAPSHOT_STORY=0 ;;
+    order-path-money-database)
+        IT_POSTGRES_BIN=${IT_POSTGRES_BIN:-$(dirname "$(ls /usr/lib/postgresql/*/bin/initdb 2>/dev/null | sort -V | tail -1)")}
+        # the two keys the projector is given: one opens its session, the other reads the archives and no session
+        CORE_READERS=(CORE_ARCHIVE_READER_KEY_IDS=2147483647)
+        local core_keys=$CORE_KEYS
+        CORE_KEYS="13:PROJECTOR:$(hex d3)::users=*;2147483647:GATEWAY:$(hex 7f)::users=*;$CORE_KEYS"
+        SNAPSHOT_STORY=1; order_path "$1" restarts; SNAPSHOT_STORY=0
+        CORE_KEYS=$core_keys; CORE_READERS=() ;;
     late-forwarder|late-forwarder-ext-engines)
         MODE=external
         if [ "$1" = late-forwarder-ext-engines ]; then

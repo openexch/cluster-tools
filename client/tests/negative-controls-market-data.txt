@@ -1,0 +1,14 @@
+# The RED column of ct_market_data_stream_tests: test case | rule | why | expected text (run-negative-controls.sh).
+# No comma in a test name here: doctest splits its filter at commas.
+stream: nothing is read before the bind and the first snapshot is there after it|STREAM_BIND_GATE|the first snapshot is read before the epoch is known and lost|CHECK( r.sink.frames.size() == 1 )
+stream: a running reader drops the frames of an ended term|STREAM_TERM_FLOOR|a deposed leader's frame reaches the ladder|CHECK( r.sink.frames.size() == 2 )
+stream: a frame of a higher term resets the ladders before it is used|STREAM_TERM_RESET|the new leader's frame lands on the old leader's ladder|CHECK( r.sink.trace == "T5 F5:22 T6 F6:25 " )
+stream: the frames of two leaders never mix|STREAM_TERM_FLOOR|frames of two leaders alternate in one ladder|CHECK( r.sink.trace == "T5 F5:22 T6 F6:22 F6:25 " )
+stream: a foreign epoch with a high term changes nothing|STREAM_EPOCH_FILTER|a leftover cluster's term becomes the floor|CHECK( r.stream.currentTerm() == 5 )
+stream: a session of a cut-off leader is not live for a running reader|STREAM_SESSION_FLOOR|the old leader's book is used|CHECK_FALSE( r.stream.live() )
+stream: sessions of an ended term reconnect with a doubling wait|STREAM_BACKOFF|a session is opened every second while no new leader exists|CHECK( waits == std::vector<std::int64_t>{ 1, 2, 4, 8, 16, 30, 30 } )
+stream: an empty exchange never renews|STREAM_MARKET_EXISTS|an exchange without a market renews in a loop|CHECK_FALSE( renewed )
+stream: a new subscription resets the ladders before its first frame|STREAM_RENEW_RESETS|a delta after the gap lands on the old ladder|CHECK( r.sink.trace == "T5 F5:22 T5 F5:25 " )
+stream: a frame that cannot be read closes the stream until 30 s pass without one|STREAM_UNREADABLE|ticks go out beside frames nobody understands|CHECK_FALSE( r.stream.live() )
+connect: the session opens without market data and the subscription is tried again by itself|SESSION_WITHOUT_MARKET_DATA|no command session without prices|CHECK( r.fake.lastConnectCorrelation() > 0 )
+stream: an owner that keeps its ladders gets every frame and no reset after an unreadable one|STREAM_KEEP_LADDERS|one unreadable frame empties every book 30 s later|CHECK( r.sink.trace == "T5 F5:22 F5:25 F5:25 " )

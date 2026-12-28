@@ -1,0 +1,2 @@
+# The RED column of ct_forwarder_market_data_aeron_tests: test case | rule | why | expected text (run-negative-controls.sh).
+MarketDataAeronTest.twoReadersOnOneDriverGetOnlyTheirOwnFrames|STREAM_SESSION_TAG|two sessions with one tag share an address and read each other's frames|CHECK( a.leader.channel != b.leader.channel )

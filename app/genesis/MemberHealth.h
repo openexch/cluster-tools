@@ -37,7 +37,13 @@ std::optional<double> coreSessions(const std::string &metrics, const std::string
 
 // EngineConfigState.canonicalHash: compare unsigned decimal text directly, never through a floating point metric.
 std::string engineConfigHash(const domain::EngineConfig &normalized);
+// The same with the book's name as a genesis recorded it (Versions::meImpl), which this build need not know.
+std::string engineConfigHash(const domain::EngineConfig &normalized, const std::string &impl);
 std::string effectiveConfigHash(const std::string &metrics);
+// The unsigned decimal text of the one unlabelled sample `name`; empty when it is absent, repeated or anything else.
+std::string unsignedMetric(const std::string &metrics, const std::string &name);
+// The method of engineConfigHash: the first 8 bytes of SHA-256, big endian, in unsigned decimal.
+std::string shortHash(const std::string &canonical);
 
 // The common risk digest on the core members. A missing, malformed or conflicting observation is not a digest.
 std::string commonRiskDigest(const std::vector<MemberBuild> &members);

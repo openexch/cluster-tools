@@ -43,7 +43,7 @@
 //       written while the other lane could deliver e"), and never while the lane's own nodes deliver e memo-free; a stale
 //       FeedHalt never latches ("a stale FeedHalt latched"); every GAP record reach-clears when the run completes;
 //   (e) in every episode that starts with a rotation due while the last report showed C' > last, cold walks <=
-//       lane_ahead fences ("cold walks per lane_ahead fence > 1");
+//       lane_ahead fences + rewrites of the lane's own journals since its last read ("cold walks per lane_ahead fence > 1");
 //   (f) the gate bit never clears while a truth record is open ("the bit cleared with a record open") or while the
 //       overflow record is set ("the bit cleared under overflow"); at the end the bit is set iff a truth record, the
 //       overflow or the slot is; a HALTED(GAP) lane whose hole is open (cursor < seen - 1) never runs 250 of its
@@ -247,7 +247,8 @@ Scenario generate(std::mt19937_64 &rng)
     for (std::int64_t s = 2; s <= sc.n; ++s)
     {
         const std::int64_t t = g.pick(0, 6);
-        sc.templates[static_cast<std::size_t>(s)] = t < 4 ? TEMPLATE_TRADE : t < 5 ? TEMPLATE_TERMINAL : TEMPLATE_OUTCOME;
+        sc.templates[static_cast<std::size_t>(s)] = t < 4 ? TEMPLATE_TRADE : t < 5 ? TEMPLATE_TERMINAL
+            : t < 6 ? TEMPLATE_OUTCOME : TEMPLATE_MARKET_ADDED;
     }
     auto setup = [&](int nodes, int lanes) {
         sc.nodes = nodes;
@@ -496,6 +497,7 @@ Scenario generate(std::mt19937_64 &rng)
 
 struct NodeRec
 {
+    std::int64_t start = 1; // what the recording is named by
     std::vector<std::int64_t> seqs;
     bool stopped = false;
 };
@@ -506,32 +508,29 @@ struct Node
     std::set<std::int64_t> holes;
     std::int64_t written = 0;
 
+    // Only the newest recording that starts at or below s speaks for s, and none does while the writer is away.
+    const NodeRec *speaker(std::int64_t s) const
+    {
+        if (recs.empty() || recs.back().stopped)
+        {
+            return nullptr;
+        }
+        for (auto r = recs.rbegin(); r != recs.rend(); ++r)
+        {
+            if (r->start <= s)
+            {
+                return &*r;
+            }
+        }
+        return nullptr;
+    }
     bool has(std::int64_t s) const
     {
-        for (const auto &r : recs)
-        {
-            if (std::find(r.seqs.begin(), r.seqs.end(), s) != r.seqs.end())
-            {
-                return true;
-            }
-        }
-        return false;
+        const NodeRec *r = speaker(s);
+        return nullptr != r && std::find(r->seqs.begin(), r->seqs.end(), s) != r->seqs.end();
     }
     // a memo-free read from last = e - 1: the first frame with seq >= e is e
-    bool delivers(std::int64_t e) const
-    {
-        for (const auto &r : recs)
-        {
-            for (std::int64_t s : r.seqs)
-            {
-                if (s >= e)
-                {
-                    return s == e;
-                }
-            }
-        }
-        return false;
-    }
+    bool delivers(std::int64_t e) const { return has(e); }
 };
 
 Bytes recordBytes(const Scenario &sc, std::int64_t seq)
@@ -581,6 +580,7 @@ struct Lane final : CorePort
     // (a) / (d)
     std::uint64_t offerSync = ~0ULL;
     std::int64_t nextInSync = 0;
+    bool checkOpen = false; // a cursor check was offered, the query behind it not yet
     std::size_t knownBoundary = 0;
     std::map<std::int64_t, std::size_t> queryIndex;
     // (c): the decision in force
@@ -593,8 +593,10 @@ struct Lane final : CorePort
     std::vector<std::int64_t> verdictE;
     std::vector<TimePoint> verdictSince;
     std::vector<bool> verdictDelivers;
+    std::int64_t announcedE = 0; // the e of the halt this lane already sent a FeedHalt for; a repetition decides nothing
     // (e): the lane_ahead episode in force
     bool episode = false;
+    std::uint64_t rewritesSeen = 0, resumesSeen = 0; // rewrites of its nodes' journals up to its last resume before an episode
     std::uint64_t epCold = 0, epFences = 0, epForwarded = 0, epSyncs = 0, epResumeBase = 0;
     std::int64_t epStartC = 0, epStartLast = 0;
 
@@ -648,6 +650,7 @@ struct Run
     std::vector<std::unique_ptr<Lane>> lanes; // per slot; null while killed
     std::vector<std::int64_t> identityOf;     // per slot: the identity of its next start
     std::vector<int> pausedUntil;
+    std::vector<std::uint64_t> rewrites = std::vector<std::uint64_t>(16); // per node: journals written anew
     int nextIncarnation = 1;
     int it = 0;
     TimePoint now{};
@@ -742,6 +745,7 @@ struct Run
             for (const NodeRec &r : nd.recs)
             {
                 SimRecording &rec = a.record();
+                rec.rec.name = SimArchive::named(r.start, EPOCH);
                 for (std::int64_t s2 : r.seqs)
                 {
                     a.append(rec, recordBytes(sc, s2));
@@ -817,6 +821,7 @@ struct Run
         eachView(node, [&](SimArchive &a) {
             a.recordings.clear();
             SimRecording &rec = a.record();
+            rec.rec.name = SimArchive::named(1, EPOCH);
             for (std::int64_t s2 = 1; s2 <= nd.written; ++s2)
             {
                 a.append(rec, recordBytes(sc, s2));
@@ -840,7 +845,12 @@ struct Run
         Node &nd = nodes[static_cast<std::size_t>(node)];
         stopNode(node);
         NodeRec r;
-        for (std::int64_t s2 = std::min(from, nd.written + 1); s2 <= nd.written; ++s2)
+        r.start = std::min(from, nd.written + 1);
+        while (nd.holes.count(r.start))
+        {
+            ++r.start; // named by its first record
+        }
+        for (std::int64_t s2 = r.start; s2 <= nd.written; ++s2)
         {
             if (!nd.holes.count(s2))
             {
@@ -850,6 +860,7 @@ struct Run
         nd.recs.push_back(r);
         eachView(node, [&](SimArchive &a) {
             SimRecording &rec = a.record();
+            rec.rec.name = SimArchive::named(r.start, EPOCH);
             for (std::int64_t s2 : r.seqs)
             {
                 a.append(rec, recordBytes(sc, s2));
@@ -868,6 +879,7 @@ struct Run
         {
             lane.queryIndex[f.correlationId] = index;
         }
+        lane.checkOpen = lane.checkOpen && T_QUERY_FEED_POSITION != f.moneyTemplate;
         if (!f.records.empty())
         {
             // (d): per sync the offers are C' + 1, C' + 2, ... dense and ascending, never below C' + 1
@@ -875,10 +887,17 @@ struct Run
             {
                 lane.offerSync = lane.domain->syncs();
                 lane.nextInSync = lane.domain->syncCursor() + 1;
+                lane.checkOpen = false;
             }
+            const bool check = 1 == f.records.size() && f.records.front().seq == lane.nextInSync - 1; // the record at the cursor
+            if (lane.checkOpen)
+            {
+                fail("lane " + std::to_string(lane.slot) + ": offered before the query behind a cursor check");
+            }
+            lane.checkOpen = check;
             for (const FakeRecord &r : f.records)
             {
-                if (r.seq != lane.nextInSync)
+                if (r.seq != lane.nextInSync && !check)
                 {
                     fail("lane " + std::to_string(lane.slot) + ": sync from " + std::to_string(lane.domain->syncCursor()) +
                         " offered " + std::to_string(r.seq) + " where " + std::to_string(lane.nextInSync) + " was due");
@@ -896,7 +915,9 @@ struct Run
             p.decisionCursor = dec ? lane.decisionCursor : lane.stepCursor;
             p.decisionE = f.expected;
             p.ownDelivers = false;
-            for (std::size_t i = 0; i < lane.nodes.size(); ++i)
+            const bool repeated = lane.announcedE == f.expected;
+            lane.announcedE = f.expected;
+            for (std::size_t i = 0; i < lane.nodes.size() && !repeated; ++i)
             {
                 const bool d = lane.verdictE[i] == f.expected ? lane.verdictDelivers[i]
                                                                : nodes[static_cast<std::size_t>(lane.nodes[i])].delivers(f.expected);
@@ -1071,6 +1092,7 @@ struct Run
         r.correlationId = corr;
         r.meEpoch = bound;
         r.lastAppliedJournalSeq = cursor;
+        r.lastComparableSeq = cursor;
         const bool halted = !table.empty() || overflow || 0 != slotReason;
         r.haltReasonRaw = halted ? (0 != slotReason ? slotReason : 1) : 0;
         r.feedHaltedRaw = halted ? 1 : 0;
@@ -1499,6 +1521,10 @@ struct Run
                 continue;
             }
             e.fired = true;
+            if (Act::FILL == e.act || Act::SUCCEED == e.act)
+            {
+                ++rewrites[static_cast<std::size_t>(e.target)];
+            }
             if (debug)
             {
                 std::printf("it %d event %zu act %d target %d arg %lld\n", it, i, static_cast<int>(e.act), e.target,
@@ -1583,6 +1609,7 @@ struct Run
         const int limit = l.domain->fragmentLimit();
         const int n = l.sources.doWork(*l.domain, limit, now);
         l.domain->onPollDone(n, now);
+        (void)applyScout(l.domain->takeScoutCommand(), l.sources, now);
         const SourceCommand cmd = l.domain->takeSourceCommand();
         if (SourceCommandKind::SWITCH == cmd.kind)
         {
@@ -1596,6 +1623,10 @@ struct Run
 
         const BridgeView v = l.domain->view();
         const bool halted = (State::HALTED == v.state || State::HALTING == v.state) && BridgeHalt::NONE != v.halt;
+        if (BridgeHalt::NONE == v.halt)
+        {
+            l.announcedE = 0;
+        }
         const std::uint64_t ahead1 = l.metrics.fenceCount(FenceTrigger::LANE_AHEAD);
         g_stats.laneAheadFences += static_cast<int>(ahead1 - aheadBeforeEgress);
         if (confirmingBefore && ahead1 > aheadBeforeEgress && !halted)
@@ -1659,6 +1690,16 @@ struct Run
                 }
             }
         }
+        std::uint64_t rewritten = 0;
+        for (const int node : l.nodes)
+        {
+            rewritten += rewrites[static_cast<std::size_t>(node)];
+        }
+        if (!l.episode && l.resumesSeen != cold0 + proof0)
+        {
+            l.resumesSeen = cold0 + proof0;
+            l.rewritesSeen = rewritten;
+        }
         // (e) a rotation due while the last report showed C' > last opens an episode until the next forward
         const bool pastCursor = pre.cursor > pre.last && State::STREAMING == pre.state;
         const bool failover = BridgeMetrics::get(l.metrics.sourceFailovers) > failovers0;
@@ -1689,7 +1730,9 @@ struct Run
                 l.episode = false;
                 const std::uint64_t colds = l.archiveMetrics.resumes(ResumeKind::COLD) - l.epCold;
                 const std::uint64_t fences = ahead1 - l.epFences;
-                if (colds > fences)
+                // A new recording that starts below the cursor takes the older ones back, and the proof in them: its first
+                // read is cold whatever the lane does.
+                if (colds > fences + (rewritten - l.rewritesSeen))
                 {
                     fail("cold walks per lane_ahead fence > 1 (lane " + std::to_string(l.slot) + ": " + std::to_string(colds) +
                         " cold walks over " + std::to_string(fences) + " lane_ahead fences in an episode that began with C' " +
@@ -1780,6 +1823,11 @@ Lane::Lane(Run &r, int s, int inc, std::int64_t id, const std::vector<int> &ns, 
     settings.holeGrace = 6'000ms;
     settings.unreachableRetry = 1'000ms;
     settings.probeInterval = 1'000ms;
+    settings.scoutAfter = 100ms;
+    settings.scoutStay = 3'000ms;
+    settings.scoutHurriedStay = 300ms;
+    settings.scoutGrace = 50ms;
+    settings.scoutStagger = 100ms;
     memo = std::make_unique<ResumeMemo>(nodes.size(), &archiveMetrics);
     domain = std::make_unique<BridgeDomain>(settings, *memo, archiveMetrics, encoder, *this, metrics);
     FollowSettings fs;
@@ -1787,6 +1835,7 @@ Lane::Lane(Run &r, int s, int inc, std::int64_t id, const std::vector<int> &ns, 
     fs.probeInterval = 1'000ms;
     fs.neverConnectedTimeout = 1'500ms;
     fs.endpointResolveTimeout = 1'000ms;
+    fs.authoritative = true;
     sources.build(nodes.size(), *memo, archiveMetrics, domain.get(), fs);
     encoder.keepRecords = false;
     verdictE.assign(nodes.size(), 0);
@@ -2054,7 +2103,7 @@ TEST_CASE("TwoLaneDomainPropertyTest.twoLanesFeedTheCoreExactlyOnceAndTheGateReo
 // node 2 held 60 (archive row 9a; RED FOLLOW_ROW9A_UNKNOWN_RELIST). Tied to this generator's draw order.
 TEST_CASE("TwoLaneDomainPropertyTest.pinnedSeeds")
 {
-    for (const std::uint64_t seed : { 709779830ULL })
+    for (const std::uint64_t seed : { 709779830ULL, 4765ULL, 1722ULL, 204159ULL, 112790ULL })
     {
         g_stats = Stats{};
         const std::string result = runScenario(seed);

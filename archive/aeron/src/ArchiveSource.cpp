@@ -6,9 +6,18 @@
 #include "aeron_client_error.h"
 #include "aeronc.h"
 
+// The request half (the proxy) and the response half (the pollers) of the C archive client, which its blocking calls
+// are built from: the public API offers only send-and-wait.
+extern "C"
+{
+#include "client/aeron_archive_async_connect.h"
+#include "client/aeron_archive_client.h"
+}
+
 #include <sys/statvfs.h>
 
 #include <openssl/hmac.h>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -24,15 +33,19 @@ namespace ac = ::aeron::archive::client;
 
 namespace {
 
-struct ReentryError : std::logic_error
-{
-    ReentryError() : std::logic_error("archive re-entered") {}
-};
-
 std::uint64_t elapsedMs(std::chrono::steady_clock::time_point since)
 {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count());
+}
+
+// The answer of getRecordingPosition for a recording that is not active.
+constexpr std::int64_t NOT_ACTIVE = -1;
+
+std::string clientError()
+{
+    const char *message = aeron_errmsg();
+    return nullptr == message ? std::string() : std::string(message);
 }
 
 std::optional<std::uint64_t> statvfsFreeBytes(const std::string &directory)
@@ -130,41 +143,116 @@ FollowSettings sourceFollowSettings(FollowSettings settings, const ArchiveSource
     return settings;
 }
 
-ArchiveError classifyArchiveError(const std::exception &error, bool fatal)
+ArchiveError classifyArchiveCode(int errorCode, std::string message, bool fatal)
 {
     ArchiveError result;
-    result.message = error.what();
-    if (fatal || client::aeron_transport::isFatalAeronError(error))
+    result.message = std::move(message);
+    const int code = errorCode < 0 ? -errorCode : errorCode; // the C client reports some codes negated, some not
+    if (fatal)
     {
         result.kind = ArchiveErrorKind::FATAL;
         return result;
     }
-    result.kind = ArchiveErrorKind::GENERIC;
-    if (const auto *sourced = dynamic_cast<const ::aeron::util::SourcedException *>(&error))
+    switch (code)
     {
-        const int code = sourced->errorCode() < 0 ? -sourced->errorCode() : sourced->errorCode();
-        switch (code)
-        {
-            case AERON_ARCHIVE_ERROR_CODE_INVALID_POSITION: result.kind = ArchiveErrorKind::INVALID_POSITION; return result;
-            case AERON_ARCHIVE_ERROR_CODE_UNKNOWN_RECORDING: result.kind = ArchiveErrorKind::UNKNOWN_RECORDING; return result;
-            case AERON_ARCHIVE_ERROR_CODE_MAX_REPLAYS: result.kind = ArchiveErrorKind::MAX_REPLAYS; return result;
-            case AERON_ARCHIVE_ERROR_CODE_STORAGE_SPACE: result.kind = ArchiveErrorKind::STORAGE_SPACE; return result;
-            case ETIMEDOUT: result.kind = ArchiveErrorKind::TIMEOUT; return result;
-            default: break;
-        }
-        if (result.message.find("not connected") != std::string::npos)
-        {
-            result.kind = ArchiveErrorKind::NOT_CONNECTED;
-        }
+        case AERON_CLIENT_ERROR_DRIVER_TIMEOUT:
+        case AERON_CLIENT_ERROR_CLIENT_TIMEOUT:
+        case AERON_CLIENT_ERROR_CONDUCTOR_SERVICE_TIMEOUT: result.kind = ArchiveErrorKind::FATAL; return result;
+        case AERON_ARCHIVE_ERROR_CODE_INVALID_POSITION: result.kind = ArchiveErrorKind::INVALID_POSITION; return result;
+        case AERON_ARCHIVE_ERROR_CODE_UNKNOWN_RECORDING: result.kind = ArchiveErrorKind::UNKNOWN_RECORDING; return result;
+        case AERON_ARCHIVE_ERROR_CODE_MAX_REPLAYS: result.kind = ArchiveErrorKind::MAX_REPLAYS; return result;
+        case AERON_ARCHIVE_ERROR_CODE_STORAGE_SPACE: result.kind = ArchiveErrorKind::STORAGE_SPACE; return result;
+        case ETIMEDOUT: result.kind = ArchiveErrorKind::TIMEOUT; return result;
+        case ENOTCONN:
+        case AERON_ARCHIVE_CLIENT_ERROR_NOT_CONNECTED: result.kind = ArchiveErrorKind::NOT_CONNECTED; return result;
+        default: result.kind = ArchiveErrorKind::GENERIC; return result;
     }
-    return result;
 }
 
+ArchiveError classifyArchiveError(const std::exception &error, bool fatal)
+{
+    const bool dead = fatal || client::aeron_transport::isFatalAeronError(error);
+    const auto *sourced = dynamic_cast<const ::aeron::util::SourcedException *>(&error);
+    return classifyArchiveCode(nullptr == sourced ? 0 : sourced->errorCode(), error.what(), dead);
+}
+
+// The C context of one connection and what its callbacks need. The connect attempt and the connection both work on a
+// copy of the context whose callbacks point here, so it lives as long as they do.
+struct ArchiveSource::Connection
+{
+    Connection(ArchiveSource &source, const std::vector<std::uint8_t> &credentials) :
+        owner(source), supplier(credentialsSupplier(credentials))
+    {
+    }
+
+    ~Connection()
+    {
+        if (nullptr != connecting)
+        {
+            aeron_archive_async_connect_delete(connecting);
+        }
+        if (nullptr != archive)
+        {
+            aeron_archive_close(archive); // a close-session offer, bounded; closes the control subscription
+        }
+        if (nullptr != context)
+        {
+            aeron_archive_context_close(context);
+        }
+    }
+
+    Connection(const Connection &) = delete;
+    Connection &operator=(const Connection &) = delete;
+
+    static aeron_archive_encoded_credentials_t *onEncoded(void *clientd) noexcept
+    {
+        auto *self = static_cast<Connection *>(clientd);
+        const auto encoded = self->supplier.m_encodedCredentials();
+        self->encoded = { encoded.first, encoded.second };
+        return &self->encoded;
+    }
+
+    static aeron_archive_encoded_credentials_t *onChallenge(
+        aeron_archive_encoded_credentials_t *challenge, void *clientd) noexcept
+    {
+        auto *self = static_cast<Connection *>(clientd);
+        const auto encoded = self->supplier.m_onChallenge({ challenge->data, challenge->length });
+        self->encoded = { encoded.first, encoded.second };
+        return &self->encoded;
+    }
+
+    static void onFree(aeron_archive_encoded_credentials_t *credentials, void *clientd) noexcept
+    {
+        static_cast<Connection *>(clientd)->supplier.m_onFree({ credentials->data, credentials->length });
+    }
+
+    // An error response to another request, read while a listing is awaited (the descriptor poller hands it here).
+    static void onError(void *clientd, int, const char *message) noexcept
+    {
+        ArchiveSource &owner = static_cast<Connection *>(clientd)->owner;
+        try
+        {
+            owner.m_asyncError = message;
+        }
+        catch (...)
+        {
+            owner.m_exit("an exception escaped the archive error handler");
+        }
+    }
+
+    ArchiveSource &owner;
+    ac::CredentialsSupplier supplier;
+    aeron_archive_encoded_credentials_t encoded{};
+    aeron_archive_context_t *context = nullptr;
+    aeron_archive_async_connect_t *connecting = nullptr;
+    aeron_archive_t *archive = nullptr;
+};
+
 ArchiveSource::ArchiveSource(ArchiveSourceConfig config, std::shared_ptr<::aeron::Aeron> aeron,
-    std::shared_ptr<client::aeron_transport::AeronFatalMonitor> monitor, Invoker invoker, ArchiveMetrics *metrics,
+    std::shared_ptr<client::aeron_transport::AeronFatalMonitor> monitor, ArchiveMetrics *metrics,
     ArchiveSourceSeams seams, ExitAction exit) :
     m_config(std::move(config)), m_aeron(std::move(aeron)), m_monitor(std::move(monitor)),
-    m_invoker(std::move(invoker)), m_metrics(metrics), m_seams(std::move(seams)), m_exit(std::move(exit))
+    m_metrics(metrics), m_seams(std::move(seams)), m_exit(std::move(exit))
 {
     if (!m_exit)
     {
@@ -192,84 +280,13 @@ bool ArchiveSource::isFatal() const
     return m_monitor && m_monitor->isFatal();
 }
 
-template<typename F>
-auto ArchiveSource::guarded(F &&body) -> decltype(body())
+bool ArchiveSource::connected() const noexcept
 {
-    // Checked BEFORE any C call: the archive client mutex is not recursive.
-    if (m_inCall)
-    {
-        m_exit("archive call made while another archive call is in progress (re-entered from the invoker)");
-        throw ReentryError(); // only reached when an injected exit action returns
-    }
-    m_inCall = true;
-    const auto start = std::chrono::steady_clock::now();
-    try
-    {
-        if constexpr (std::is_void_v<decltype(body())>)
-        {
-            body();
-            m_inCall = false;
-            if (nullptr != m_metrics)
-            {
-                ArchiveMetrics::raiseMax(m_metrics->archiveCallMaxMs, elapsedMs(start));
-            }
-        }
-        else
-        {
-            auto result = body();
-            m_inCall = false;
-            if (nullptr != m_metrics)
-            {
-                ArchiveMetrics::raiseMax(m_metrics->archiveCallMaxMs, elapsedMs(start));
-            }
-            return result;
-        }
-    }
-    catch (...)
-    {
-        m_inCall = false;
-        if (nullptr != m_metrics)
-        {
-            ArchiveMetrics::raiseMax(m_metrics->archiveCallMaxMs, elapsedMs(start));
-        }
-        throw;
-    }
+    return m_connection && nullptr != m_connection->archive;
 }
-
-void ArchiveSource::reentryCheck()
-{
-    if (m_inCall)
-    {
-        m_exit("archive call made while another archive call is in progress (re-entered from the invoker)");
-        throw ReentryError(); // only reached when an injected exit action returns
-    }
-}
-
-void ArchiveSource::invokeOwner() noexcept
-{
-    try
-    {
-        if (m_invoker)
-        {
-            m_invoker();
-        }
-    }
-    catch (...)
-    {
-        m_exit("an exception escaped the archive invoker");
-    }
-}
-
-#ifdef CT_TEST_SEAMS
-void ArchiveSource::runAsArchiveCallForTest(const std::function<void()> &body)
-{
-    guarded([&] { body(); });
-}
-#endif
 
 ConnectPoll ArchiveSource::connectStep()
 {
-    reentryCheck();
     ConnectPoll result;
     if (isFatal())
     {
@@ -277,56 +294,47 @@ ConnectPoll ArchiveSource::connectStep()
         result.error = { ArchiveErrorKind::FATAL, "fatal monitor fired" };
         return result;
     }
-    try
-    {
-        if (!m_async)
-        {
-            m_context = std::make_unique<ac::Context>();
-            m_context->aeron(m_aeron)
-                .controlRequestChannel("aeron:udp?endpoint=" + m_config.identity.endpoint)
-                .controlRequestStreamId(m_config.identity.controlStreamId)
-                .controlResponseChannel(udpChannel(m_config.localHost, "0"))
-                .messageTimeoutNs(m_config.messageTimeoutNs)
-                .credentialsSupplier(credentialsSupplier(
-                    disabled(Rule::ADAPTER_CREDENTIALS) ? std::vector<std::uint8_t>{} : m_config.credentials))
-                .errorHandler([this](const std::exception &error) {
-                    try
-                    {
-                        m_asyncError = error.what(); // an async archive error (4.5 row 13)
-                    }
-                    catch (...)
-                    {
-                        m_exit("an exception escaped the archive error handler");
-                    }
-                });
-            if (!disabled(Rule::ADAPTER_INVOKER))
-            {
-                m_context->delegatingInvoker([this]() { invokeOwner(); });
-            }
-            m_async = ac::AeronArchive::asyncConnect(*m_context);
-        }
-        std::shared_ptr<ac::AeronArchive> archive = guarded([&] { return m_async->poll(); });
-        if (!archive)
-        {
-            return result; // PENDING
-        }
-        m_archive = std::move(archive);
-        m_async.reset();
-        result.state = ConnectPoll::State::CONNECTED;
-    }
-    catch (const ReentryError &)
-    {
-        throw;
-    }
-    catch (const std::exception &error)
-    {
-        m_async.reset();
-        m_archive.reset();
-        m_context.reset();
+    const auto failed = [&] {
         result.state = ConnectPoll::State::FAILED;
-        result.error = classifyArchiveError(error, isFatal());
+        result.error = classifyArchiveCode(aeron_errcode(), clientError(), isFatal());
         m_lastError = result.error.message;
+        m_connection.reset();
+        return result;
+    };
+    if (!m_connection)
+    {
+        m_connection = std::make_unique<Connection>(*this,
+            disabled(Rule::ADAPTER_CREDENTIALS) ? std::vector<std::uint8_t>{} : m_config.credentials);
+        Connection &c = *m_connection;
+        const std::string request = "aeron:udp?endpoint=" + m_config.identity.endpoint;
+        const std::string response = udpChannel(m_config.localHost, "0");
+        if (aeron_archive_context_init(&c.context) < 0 ||
+            aeron_archive_context_set_aeron(c.context, m_aeron->aeron()) < 0 ||
+            aeron_archive_context_set_owns_aeron_client(c.context, false) < 0 ||
+            aeron_archive_context_set_control_request_channel(c.context, request.c_str()) < 0 ||
+            aeron_archive_context_set_control_request_stream_id(c.context, m_config.identity.controlStreamId) < 0 ||
+            aeron_archive_context_set_control_response_channel(c.context, response.c_str()) < 0 ||
+            aeron_archive_context_set_message_timeout_ns(c.context, m_config.messageTimeoutNs) < 0 ||
+            aeron_archive_context_set_credentials_supplier(
+                c.context, &Connection::onEncoded, &Connection::onChallenge, &Connection::onFree, &c) < 0 ||
+            aeron_archive_context_set_error_handler(c.context, &Connection::onError, &c) < 0 ||
+            aeron_archive_async_connect(&c.connecting, c.context) < 0)
+        {
+            return failed();
+        }
     }
+    const int rc = aeron_archive_async_connect_poll(&m_connection->archive, m_connection->connecting);
+    if (0 == rc)
+    {
+        return result; // PENDING
+    }
+    m_connection->connecting = nullptr; // connected or failed: the poll freed the attempt
+    if (rc < 0)
+    {
+        m_connection->archive = nullptr;
+        return failed();
+    }
+    result.state = ConnectPoll::State::CONNECTED;
     return result;
 }
 
@@ -336,16 +344,15 @@ void ArchiveSource::disconnect() noexcept
     {
         m_subscription.reset();
         dropOrphans();
+        m_request = Request{};
         if (!isFatal())
         {
-            m_archive.reset(); // aeron_archive_close: a close-session offer, bounded
-            m_async.reset();
-            m_context.reset();
+            m_connection.reset();
         }
         else
         {
             // The conductor is exiting the process: do not touch Aeron (row 1); leak on purpose.
-            new std::shared_ptr<ac::AeronArchive>(std::move(m_archive));
+            (void)m_connection.release();
         }
     }
     catch (...)
@@ -356,71 +363,217 @@ void ArchiveSource::disconnect() noexcept
 
 std::int64_t ArchiveSource::archiveId()
 {
-    return m_archive ? guarded([&] { return m_archive->archiveId(); }) : -1;
+    return connected() ? aeron_archive_get_archive_id(m_connection->archive) : -1;
+}
+
+// ---- requests: sent once, then the answer is looked for once per call until it is there or the deadline passed
+
+void ArchiveSource::abandonRequest() noexcept
+{
+    if (RequestKind::NONE != m_request.kind && m_request.sent)
+    {
+        ignoreAnswer(m_request.correlationId);
+    }
+    m_request = Request{};
+}
+
+void ArchiveSource::ignoreAnswer(std::int64_t correlationId) noexcept
+{
+    m_ignored[m_nextIgnored] = correlationId;
+    m_nextIgnored = (m_nextIgnored + 1) % m_ignored.size();
+}
+
+void ArchiveSource::pollResponses()
+{
+    aeron_archive_t *archive = m_connection->archive;
+    if (RequestKind::LIST == m_request.kind && m_request.sent && !m_request.answered)
+    {
+        aeron_archive_recording_descriptor_poller_t *poller = archive->recording_descriptor_poller;
+        const std::int32_t before = poller->remaining_record_count;
+        if (aeron_archive_recording_descriptor_poller_poll(poller) < 0)
+        {
+            m_request.answered = true;
+            m_request.error = classifyArchiveCode(aeron_errcode(), clientError(), isFatal());
+            return;
+        }
+        if (poller->is_dispatch_complete)
+        {
+            m_request.answered = true;
+        }
+        else if (poller->remaining_record_count != before)
+        {
+            m_request.deadline = std::chrono::steady_clock::now() + messageTimeout(); // a long listing that progresses
+        }
+        return;
+    }
+    aeron_archive_control_response_poller_t *poller = archive->control_response_poller;
+    if (aeron_archive_control_response_poller_poll(poller) < 0)
+    {
+        m_asyncError = clientError();
+        return;
+    }
+    if (!poller->is_poll_complete || !poller->is_control_response ||
+        poller->control_session_id != archive->control_session_id)
+    {
+        return;
+    }
+    if (RequestKind::NONE != m_request.kind && m_request.sent && poller->correlation_id == m_request.correlationId)
+    {
+        m_request.answered = true;
+        m_request.relevantId = poller->relevant_id;
+        if (!poller->is_code_ok)
+        {
+            const int code = poller->is_code_error
+                ? aeron_archive_client_map_archive_to_client_error_code(static_cast<int>(poller->relevant_id))
+                : AERON_ARCHIVE_ERROR_CODE_GENERIC;
+            m_request.error = classifyArchiveCode(code,
+                "archive error " + std::to_string(poller->relevant_id) + ": " + poller->error_message, isFatal());
+        }
+        return;
+    }
+    if (poller->is_code_error &&
+        std::find(m_ignored.begin(), m_ignored.end(), poller->correlation_id) == m_ignored.end())
+    {
+        m_asyncError = poller->error_message; // an error of the replay that runs (4.5 row 13)
+    }
+}
+
+std::chrono::nanoseconds ArchiveSource::messageTimeout() const noexcept
+{
+    return std::chrono::nanoseconds(m_config.messageTimeoutNs);
+}
+
+template<typename Send>
+ArchiveSource::Answer ArchiveSource::request(RequestKind kind, std::int64_t subject, Send &&send, ArchiveError &error)
+{
+    if (isFatal())
+    {
+        error = { ArchiveErrorKind::FATAL, "fatal monitor fired" }; // 3.3: never touch Aeron again
+        return Answer::FAILED;
+    }
+    if (!connected())
+    {
+        error = { ArchiveErrorKind::NOT_CONNECTED, "not connected" };
+        return Answer::FAILED;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (m_request.kind != kind || m_request.subject != subject)
+    {
+        abandonRequest();
+        m_request.kind = kind;
+        m_request.subject = subject;
+        m_request.correlationId = aeron_archive_next_correlation_id(m_connection->archive);
+        m_request.startedAt = now;
+        m_request.deadline = now + messageTimeout();
+    }
+    const auto finish = [&](Answer answer) {
+        if (nullptr != m_metrics)
+        {
+            ArchiveMetrics::raiseMax(m_metrics->archiveCallMaxMs, elapsedMs(m_request.startedAt));
+        }
+        if (Answer::FAILED == answer)
+        {
+            m_lastError = error.message;
+        }
+        return answer;
+    };
+    if (!m_request.sent)
+    {
+        if (send(aeron_archive_proxy(m_connection->archive), m_request.correlationId))
+        {
+            m_request.sent = true;
+        }
+        else if (ENOTCONN == aeron_errcode())
+        {
+            error = { ArchiveErrorKind::NOT_CONNECTED, clientError() };
+            const Answer answer = finish(Answer::FAILED);
+            m_request = Request{};
+            return answer;
+        }
+        // back-pressure: the next call offers it again, until the deadline
+    }
+    if (m_request.sent && !m_request.answered)
+    {
+        pollResponses();
+    }
+    if (m_request.answered)
+    {
+        error = m_request.error;
+        m_answer = m_request.relevantId;
+        const Answer answer = finish(ArchiveErrorKind::NONE == error.kind ? Answer::OK : Answer::FAILED);
+        m_request = Request{};
+        return answer;
+    }
+    if (!aeron_subscription_is_connected(m_connection->archive->subscription))
+    {
+        error = { ArchiveErrorKind::NOT_CONNECTED, "the archive control session is not connected" };
+    }
+    else if (now > m_request.deadline)
+    {
+        error = { ArchiveErrorKind::TIMEOUT, "no answer from the archive within " +
+            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(messageTimeout()).count()) + " ms" };
+    }
+    else
+    {
+        return Answer::PENDING;
+    }
+    const Answer answer = finish(Answer::FAILED);
+    abandonRequest();
+    return answer;
 }
 
 ListResult ArchiveSource::list()
 {
-    reentryCheck();
     ListResult result;
-    if (isFatal())
+    const Answer answer = request(RequestKind::LIST, 0, [&](aeron_archive_proxy_t *proxy, std::int64_t correlationId) {
+        m_listed.clear();
+        m_listingFailed = false;
+        aeron_archive_recording_descriptor_poller_reset(m_connection->archive->recording_descriptor_poller,
+            correlationId, INT32_MAX, &ArchiveSource::onDescriptor, this);
+        return aeron_archive_proxy_list_recordings_for_uri(proxy, correlationId, 0, INT32_MAX,
+            m_config.identity.channel.c_str(), m_config.identity.journalStreamId);
+    }, result.error);
+    result.pending = Answer::PENDING == answer;
+    if (Answer::OK == answer)
     {
-        result.error = { ArchiveErrorKind::FATAL, "fatal monitor fired" }; // 3.3: never touch Aeron again
-        return result;
-    }
-    if (!m_archive)
-    {
-        result.error = { ArchiveErrorKind::NOT_CONNECTED, "not connected" };
-        return result;
-    }
-    try
-    {
-        std::vector<Recording> recordings;
-        bool consumerFailed = false;
-        // learned at connect: no control call
-        const std::int64_t archiveId = m_config.keyByArchiveId ? m_archive->archiveId() : ARCHIVE_ID_UNKNOWN;
-        guarded([&] {
-            m_archive->listRecordingsForUri(0, INT32_MAX, m_config.identity.channel, m_config.identity.journalStreamId,
-                [&](ac::RecordingDescriptor &d) {
-                    try
-                    {
-                        Recording r;
-                        r.key.recordingId = d.m_recordingId;
-                        r.key.startTimestamp = d.m_startTimestamp;
-                        r.key.initialTermId = d.m_initialTermId;
-                        r.key.sessionId = d.m_sessionId;
-                        r.key.termBufferLength = d.m_termBufferLength;
-                        r.key.mtuLength = d.m_mtuLength;
-                        r.key.streamId = d.m_streamId;
-                        r.key.archiveId = archiveId;
-                        r.startPosition = d.m_startPosition;
-                        r.stopPosition = d.m_stopPosition;
-                        recordings.push_back(r);
-                    }
-                    catch (...)
-                    {
-                        consumerFailed = true; // never unwind through the C listing loop
-                    }
-                });
-        });
-        if (consumerFailed)
+        if (m_listingFailed)
         {
             result.error = { ArchiveErrorKind::GENERIC, "out of memory while listing" };
             return result;
         }
         result.ok = true;
-        result.recordings = std::move(recordings);
-    }
-    catch (const ReentryError &)
-    {
-        throw;
-    }
-    catch (const std::exception &error)
-    {
-        result.error = classifyArchiveError(error, isFatal());
-        m_lastError = result.error.message;
+        result.recordings = std::move(m_listed);
+        m_listed.clear();
     }
     return result;
+}
+
+void ArchiveSource::onDescriptor(aeron_archive_recording_descriptor_t *d, void *clientd) noexcept
+{
+    auto *self = static_cast<ArchiveSource *>(clientd);
+    try
+    {
+        Recording r;
+        r.key.recordingId = d->recording_id;
+        r.key.startTimestamp = d->start_timestamp;
+        r.key.initialTermId = d->initial_term_id;
+        r.key.sessionId = d->session_id;
+        r.key.termBufferLength = d->term_buffer_length;
+        r.key.mtuLength = d->mtu_length;
+        r.key.streamId = d->stream_id;
+        r.key.archiveId = self->m_config.keyByArchiveId ? self->archiveId() : ARCHIVE_ID_UNKNOWN; // learned at connect
+        r.startPosition = d->start_position;
+        r.stopPosition = d->stop_position;
+        if (nullptr != d->original_channel)
+        {
+            r.name = recordingName(d->original_channel, self->m_config.recordingAlias);
+        }
+        self->m_listed.push_back(r);
+    }
+    catch (...)
+    {
+        self->m_listingFailed = true; // never unwind through the C poll
+    }
 }
 
 void ArchiveSource::dropOrphans() noexcept
@@ -535,41 +688,27 @@ EndpointPoll ArchiveSource::pollEndpoint()
     return result;
 }
 
-StartResult ArchiveSource::startReplay(const ReplayRequest &request)
+StartResult ArchiveSource::startReplay(const ReplayRequest &replay)
 {
-    reentryCheck();
     StartResult result;
-    if (isFatal())
+    const Answer answer = request(RequestKind::START_REPLAY, replay.recordingId,
+        [&](aeron_archive_proxy_t *proxy, std::int64_t correlationId) {
+            // The C aeron_archive_replay helper is not used: it sends the channel verbatim and a port-0
+            // endpoint reaches the archive unresolved (cHelperSendsPortZeroUnresolved).
+            m_lastReplayChannel = "aeron:udp?endpoint=" + replay.endpoint;
+            aeron_archive_replay_params_t params;
+            aeron_archive_replay_params_init(&params);
+            params.position = replay.from;
+            params.length = replay.length;
+            return aeron_archive_proxy_replay(proxy, correlationId, replay.recordingId, m_lastReplayChannel.c_str(),
+                m_config.replayStreamId, &params);
+        }, result.error);
+    result.pending = Answer::PENDING == answer;
+    if (Answer::OK == answer)
     {
-        result.error = { ArchiveErrorKind::FATAL, "fatal monitor fired" };
-        return result;
-    }
-    if (!m_archive)
-    {
-        result.error = { ArchiveErrorKind::NOT_CONNECTED, "not connected" };
-        return result;
-    }
-    try
-    {
-        // The C aeron_archive_replay helper is not used: it sends the channel verbatim and a port-0
-        // endpoint reaches the archive unresolved (cHelperSendsPortZeroUnresolved).
-        m_lastReplayChannel = "aeron:udp?endpoint=" + request.endpoint;
-        ac::ReplayParams params;
-        params.position(request.from).length(request.length);
-        result.replaySessionId = guarded([&] {
-            return m_archive->startReplay(request.recordingId, m_lastReplayChannel, m_config.replayStreamId, params);
-        });
-        m_replayImageSession = static_cast<std::int32_t>(result.replaySessionId); // the replay image's session id
         result.ok = true;
-    }
-    catch (const ReentryError &)
-    {
-        throw;
-    }
-    catch (const std::exception &error)
-    {
-        result.error = classifyArchiveError(error, isFatal());
-        m_lastError = result.error.message;
+        result.replaySessionId = m_answer;
+        m_replayImageSession = static_cast<std::int32_t>(m_answer); // the replay image's session id
     }
     return result;
 }
@@ -618,95 +757,64 @@ ImageObservation ArchiveSource::observeImage()
 
 AsyncErrorPoll ArchiveSource::pollAsyncError()
 {
-    reentryCheck();
     AsyncErrorPoll result;
     if (isFatal())
     {
         return result; // the loop sees the monitor on its next check; Aeron is not touched
     }
-    if (!m_archive)
+    if (!connected())
     {
         result.state = AsyncErrorPoll::State::DISCONNECTED;
         return result;
+    }
+    if (!m_asyncError)
+    {
+        pollResponses(); // the answer of a request in flight is kept for it
     }
     if (m_asyncError)
     {
         result.state = AsyncErrorPoll::State::ERROR;
         result.message = *m_asyncError;
         m_asyncError.reset();
-        return result;
-    }
-    try
-    {
-        const std::string error = guarded([&] { return m_archive->pollForErrorResponse(); });
-        if (!error.empty())
-        {
-            result.state = AsyncErrorPoll::State::ERROR;
-            result.message = error;
-        }
-    }
-    catch (const ReentryError &)
-    {
-        throw;
-    }
-    catch (const std::exception &error)
-    {
-        const ArchiveError e = classifyArchiveError(error, isFatal());
-        result.state = ArchiveErrorKind::NOT_CONNECTED == e.kind ? AsyncErrorPoll::State::DISCONNECTED
-                                                                 : AsyncErrorPoll::State::ERROR;
-        result.message = e.message;
     }
     return result;
 }
 
 ProbeResult ArchiveSource::probe(std::int64_t recordingId)
 {
-    reentryCheck();
     ProbeResult result;
-    if (isFatal())
+    if (RequestKind::STOP_POSITION != m_request.kind || m_request.subject != recordingId)
     {
-        result.error = { ArchiveErrorKind::FATAL, "fatal monitor fired" };
-        return result;
-    }
-    if (!m_archive)
-    {
-        result.error = { ArchiveErrorKind::NOT_CONNECTED, "not connected" };
-        return result;
-    }
-    try
-    {
-        // One probe step: the recorded position, and the stop position when the recording stopped.
-        const std::int64_t position = guarded([&] { return m_archive->getRecordingPosition(recordingId); });
-        if (ac::NULL_POSITION != position)
+        const Answer answer = request(RequestKind::RECORDING_POSITION, recordingId,
+            [&](aeron_archive_proxy_t *proxy, std::int64_t correlationId) {
+                return aeron_archive_proxy_get_recording_position(proxy, correlationId, recordingId);
+            }, result.error);
+        if (Answer::OK != answer)
         {
-            result.state = ProbeResult::State::ACTIVE;
-            result.position = position;
+            result.state = Answer::PENDING == answer ? ProbeResult::State::PENDING : ProbeResult::State::FAILED;
             return result;
         }
-        result.position = guarded([&] { return m_archive->getStopPosition(recordingId); });
-        result.state = ProbeResult::State::STOPPED;
+        if (NOT_ACTIVE != m_answer)
+        {
+            result.state = ProbeResult::State::ACTIVE;
+            result.position = m_answer;
+            return result;
+        }
     }
-    catch (const ReentryError &)
-    {
-        throw;
-    }
-    catch (const std::exception &error)
-    {
-        result.state = ProbeResult::State::FAILED;
-        result.error = classifyArchiveError(error, isFatal());
-        m_lastError = result.error.message;
-    }
+    const Answer answer = request(RequestKind::STOP_POSITION, recordingId,
+        [&](aeron_archive_proxy_t *proxy, std::int64_t correlationId) {
+            return aeron_archive_proxy_get_stop_position(proxy, correlationId, recordingId);
+        }, result.error);
+    result.state = Answer::PENDING == answer ? ProbeResult::State::PENDING
+        : Answer::OK == answer               ? ProbeResult::State::STOPPED
+                                             : ProbeResult::State::FAILED;
+    result.position = Answer::OK == answer ? m_answer : 0;
     return result;
 }
 
 void ArchiveSource::stopReplay(std::int64_t replaySessionId) noexcept
 {
-    if (m_inCall)
-    {
-        m_exit("archive call made while another archive call is in progress (re-entered from the invoker)");
-        return;
-    }
-    if (!m_archive || isFatal())
+    if (!connected() || isFatal())
     {
         return;
     }
@@ -714,25 +822,26 @@ void ArchiveSource::stopReplay(std::int64_t replaySessionId) noexcept
     {
         return; // a reader: the archive refuses StopReplay; the closeSubscription() that follows ends the replay
     }
-    try
+    // Sent, not awaited: a replay the archive already ended, a refused or a lost request all end the same way, by the
+    // subscription close that follows.
+    ++m_stopReplayRequests;
+    const std::int64_t correlationId = aeron_archive_next_correlation_id(m_connection->archive);
+    ignoreAnswer(correlationId);
+    if (!aeron_archive_proxy_stop_replay(aeron_archive_proxy(m_connection->archive), correlationId, replaySessionId))
     {
-        ++m_stopReplayRequests;
-        guarded([&] { m_archive->stopReplay(replaySessionId); });
-    }
-    catch (const ReentryError &)
-    {
-        m_exit("archive re-entered from the invoker");
-    }
-    catch (const std::exception &error)
-    {
-        // a replay the archive already ended (UNKNOWN_REPLAY) or a refused request: the subscription close
-        // that follows ends the replay either way
-        m_lastError = error.what();
+        try
+        {
+            m_lastError = clientError();
+        }
+        catch (...)
+        {
+        }
     }
 }
 
 void ArchiveSource::closeSubscription() noexcept
 {
+    abandonRequest(); // a request of the read that ends here must not answer the next one
     try
     {
         if (!m_subscription && m_subscriptionRegistration >= 0)

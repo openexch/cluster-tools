@@ -51,7 +51,7 @@ constexpr std::int64_t PERIODIC_NS = 10'000 * MS; // ACS:147 periodic resnapshot
 constexpr std::int64_t NEVER_LED = -(1LL << 60);  // lastPeriodic of a node that never led: its first leader flush bumps
 constexpr int NODES = 3;
 constexpr int MAX_FWD = 2;
-constexpr int SLOT = TICK_MARKETS + 1;
+constexpr int SLOT = TEST_MARKETS + 1;
 
 struct Rng
 {
@@ -80,11 +80,11 @@ enum Stat
     ST_BREAKS = 0,
     ST_RECOVERIES,
     ST_FAILOVERS,
-    ST_FAILOVERS_NO_ME1_BROKE,
+    ST_FAILOVERS_NO_ME1_WAITED,
     ST_EMPTY_TRANSITIONS,
     ST_TRAILING,
     ST_LEADING,
-    ST_REGRESSIONS,
+    ST_OLD_FRAMES,
     ST_REOFFERS,
     ST_OFFER_FAILURES,
     ST_LOST_REPAIRED,
@@ -105,8 +105,8 @@ enum Stat
 
 const char *statName(int i)
 {
-    static const char *names[ST_COUNT] = { "breaks", "recoveries", "failovers", "failoversWithoutMe1ThatBrokeTheChain",
-        "emptyTransitions", "trailingEdges", "leadingEdges", "regressions", "reoffers", "offerFailures",
+    static const char *names[ST_COUNT] = { "breaks", "recoveries", "failovers", "failoversWithoutMe1ThatWaited",
+        "emptyTransitions", "trailingEdges", "leadingEdges", "oldFrames", "reoffers", "offerFailures",
         "ticksLostAtCoreLeaderChangeRepairedByReoffer", "retries", "staleTermDrops", "unversioned", "coreStale",
         "coreApplied", "frames", "commands", "sessionLosses", "coreLeaderChanges", "dropped", "n2Seeds" };
     return names[i];
@@ -178,14 +178,14 @@ Params paramsOf(std::uint64_t seed, int forcedFwd)
     p.dropPct = p.faults && me.chance(55) ? static_cast<unsigned>(1 + me.below(4)) : 0;
     p.burstDrops = p.faults && me.chance(30);
     int nActive = 0;
-    for (int m = 1; m <= TICK_MARKETS; m++)
+    for (int m = 1; m <= TEST_MARKETS; m++)
     {
         p.active[m] = me.chance(75);
         nActive += p.active[m] ? 1 : 0;
     }
     if (0 == nActive)
     {
-        p.active[1 + static_cast<int>(me.below(TICK_MARKETS))] = true;
+        p.active[1 + static_cast<int>(me.below(TEST_MARKETS))] = true;
     }
     p.tQuiet = me.between(6, 16) * 1000 * MS;
     p.tEnd = p.tQuiet + 13'000 * MS;
@@ -199,7 +199,7 @@ Params paramsOf(std::uint64_t seed, int forcedFwd)
     if (me.chance(45))
     {
         std::vector<int> act;
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             if (p.active[m])
             {
@@ -266,7 +266,8 @@ struct Fwd
     std::int64_t prevAsk[SLOT] = {};
     std::int64_t lastTopEventNs[SLOT] = {};
     bool prevNonEmpty[SLOT] = {};
-    std::uint64_t prevFromMismatch[SLOT] = {};
+    std::uint64_t prevIgnored[SLOT] = {};
+    std::vector<Burst> received; // the newest bursts of the stream, which its backlog can bring again
     // S2 / S5 tracking
     std::int64_t lastEdgeOfferNs[SLOT];
     std::int64_t lastVersionOffered[SLOT] = {}; // every positive offer, re-offers included (S2's baseline)
@@ -305,7 +306,7 @@ public:
         }
         for (int n = 0; n < NODES; n++)
         {
-            for (int m = 1; m <= TICK_MARKETS; m++)
+            for (int m = 1; m <= TEST_MARKETS; m++)
             {
                 m_nodes[n].pub[m].emptyBookVersionGuard = !m_p.guardOff;
             }
@@ -455,13 +456,13 @@ private:
             {
                 Fwd &f = m_fwd[0];
                 f.meSession = false;
-                f.st.onMeSessionEnd(m_now);
+                f.st.resetLadders(m_now);
                 f.inbox.clear();
                 f.lastDueNs = 0;
                 f.gate = TickGate::UNBOUND;
                 f.sessionBackNs = m_now + f.rng.between(2, 40) * POLL_NS;
                 m_stats[ST_SESSION_LOSSES]++;
-                for (int m = 1; m <= TICK_MARKETS; m++)
+                for (int m = 1; m <= TEST_MARKETS; m++)
                 {
                     noteTop(f, m);
                 }
@@ -475,6 +476,12 @@ private:
                 w.meSession = true;
                 w.gate = w.registerAtNs >= 0 ? TickGate::UNREGISTERED : TickGate::OPEN;
                 m_nodes[m_leader].gen++; // the session open triggers a resnapshot
+                // the backlog of the stream before, on the same address: around and after the new stream's first frames
+                for (const Burst &old : w.received)
+                {
+                    w.inbox.emplace(m_now + w.rng.between(1, 120) * POLL_NS, old);
+                }
+                w.received.clear();
             }
             if (w.registerAtNs == m_now)
             {
@@ -572,7 +579,7 @@ private:
             {
                 do
                 {
-                    c.market = 1 + static_cast<int>(m_me.below(TICK_MARKETS));
+                    c.market = 1 + static_cast<int>(m_me.below(TEST_MARKETS));
                 } while (!m_p.active[c.market]);
                 const unsigned r = static_cast<unsigned>(m_me.below(100));
                 c.op = r < 45 ? Op::ADD : (r < 80 ? Op::CANCEL : Op::FILL);
@@ -647,7 +654,7 @@ private:
                 continue;
             }
             const bool leader = i == m_leader;
-            for (int m = 1; m <= TICK_MARKETS; m++)
+            for (int m = 1; m <= TEST_MARKETS; m++)
             {
                 if (n.pendingTradeId[m] > 0)
                 {
@@ -785,6 +792,11 @@ private:
             {
                 continue;
             }
+            w.received.push_back(burst);
+            if (w.received.size() > 8)
+            {
+                w.received.erase(w.received.begin());
+            }
             for (const Egress &e : *burst)
             {
                 if (e.term < w.knownTerm)
@@ -792,7 +804,16 @@ private:
                     m_stats[ST_STALE_TERM_DROPS]++; // step 4: forwarder_me_stale_term_total
                     continue;
                 }
-                w.knownTerm = e.term;
+                if (e.term > w.knownTerm)
+                {
+                    w.st.resetLadders(m_now); // the new leader's versions may start lower
+                    w.knownTerm = e.term;
+                    for (int m = 1; m <= TEST_MARKETS; m++)
+                    {
+                        w.touched[m] = true;
+                        noteTop(w, m);
+                    }
+                }
                 if (e.trade)
                 {
                     w.st.onTradeFrame(e.tf);
@@ -815,20 +836,20 @@ private:
                 {
                     checkS1(w, m);
                 }
-                const std::uint64_t fm = w.st.ladder(m).counters().breaks(BreakCause::FROM_MISMATCH);
-                if (fm != w.prevFromMismatch[m])
+                const std::uint64_t ignored = w.st.ladder(m).counters().ignored;
+                if (ignored != w.prevIgnored[m])
                 {
-                    w.prevFromMismatch[m] = fm;
+                    w.prevIgnored[m] = ignored;
                     if (m_now < m_noMe1WindowEndNs && !m_noMe1Counted)
                     {
                         m_noMe1Counted = true;
-                        m_stats[ST_FAILOVERS_NO_ME1_BROKE]++;
+                        m_stats[ST_FAILOVERS_NO_ME1_WAITED]++;
                     }
                 }
                 noteTop(w, m);
             }
         }
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             if (w.touched[m] || w.em.due(m, m_now))
             {
@@ -844,18 +865,18 @@ private:
     {
         for (int f = 0; f < m_p.nFwd; f++)
         {
-            for (int m = 1; m <= TICK_MARKETS; m++)
+            for (int m = 1; m <= TEST_MARKETS; m++)
             {
                 const BookLadder &l = m_fwd[f].st.ladder(m);
                 m_stats[ST_BREAKS] += l.counters().breaksTotal();
                 m_stats[ST_RECOVERIES] += l.counters().recoveries;
-                m_stats[ST_REGRESSIONS] += l.counters().versionRegressions;
+                m_stats[ST_OLD_FRAMES] += l.counters().old;
                 m_stats[ST_UNVERSIONED] += l.counters().unversioned;
                 m_stats[ST_OFFER_FAILURES] += m_fwd[f].em.counters(m).offerFailures;
             }
         }
         const Node &L = m_nodes[m_leader];
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             const PublishedTop &fin = L.book[m].published();
             if (m_history[m].empty())
@@ -1024,7 +1045,7 @@ TEST_CASE("StitcherPropertyTest.properties")
                 FAIL_CHECK(single.failure());
                 return;
             }
-            for (int m = 1; m <= TICK_MARKETS; m++)
+            for (int m = 1; m <= TEST_MARKETS; m++)
             {
                 const auto &a = run.core().market(m), &b = single.core().market(m);
                 if (a.bestBid != b.bestBid || a.bestAsk != b.bestAsk)

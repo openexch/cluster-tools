@@ -3,6 +3,7 @@
 #include "cluster_tools/archive/FramePeek.h"
 #include "cluster_tools/domain/bridge/TestSeams.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace cluster_tools { namespace domain { namespace bridge {
@@ -13,6 +14,19 @@ using test_seams::disabled;
 std::size_t Stager::cap() const noexcept
 {
     return disabled(Rule::CAP_OFF) ? 2 * CAP : CAP;
+}
+
+std::uint64_t contentDigest(const std::uint8_t *bytes, std::size_t length) noexcept
+{
+    std::uint64_t h = 0x9E3779B97F4A7C15ULL ^ length;
+    for (std::size_t at = 0; at < length; at += sizeof(std::uint64_t))
+    {
+        std::uint64_t word = 0;
+        std::memcpy(&word, bytes + at, std::min(sizeof(word), length - at));
+        h = (h ^ word) * 0xFF51AFD7ED558CCDULL;
+        h ^= h >> 32;
+    }
+    return h;
 }
 
 ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, std::uint16_t templateId,
@@ -43,6 +57,7 @@ ForwardResult Stager::forward(const std::uint8_t *record, std::size_t length, st
             t.record[TRADE_RECORD_LENGTH - 1] = 0;
         }
         t.seq = meta.seq;
+        t.startPosition = meta.startPosition;
         t.endPosition = meta.endPosition;
         t.source = meta.source;
         t.keyIndex = meta.keyIndex;

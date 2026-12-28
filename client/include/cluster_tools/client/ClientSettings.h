@@ -35,6 +35,10 @@ struct ClientSettings
     std::string responseChannel;
     std::int32_t ingressStreamId = 101;
     std::int32_t egressStreamId = 102;
+    // A second stream on the response channel's own address and port, 0 = none. The client subscribes to it before it
+    // sends the connect request and closes it with the session. The session does not depend on it: a subscription that
+    // fails is tried again while the session is open. Read it with pollMarketData() (MarketDataStream.h).
+    std::int32_t marketDataStreamId = 0;
 
     // Local key material for session proof (core: CoreCredentials::encode(), 38 bytes).
     std::vector<std::uint8_t> credentials;

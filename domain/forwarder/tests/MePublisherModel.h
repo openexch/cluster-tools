@@ -8,7 +8,7 @@
 //                    command mutates the live book, bumps the touched side's version and bookVersion =
 //                    max(current + 1, logPosition), then publishes the top-20 with its versions atomically (the
 //                    seqlock top). The publisher reads only that published top, so every frame's levels and version
-//                    belong together. That is the ARRAY exactness claims (DIRECT lacks it).
+//                    belong together.
 //  - MePublisher     a C++ port of MarketPublisher's book chain: the generation reset (MP:540-550), encodeBookSnapshot
 //                    with the empty-book rules switchable back to the ed98477 shape (MP:705-708), the
 //                    snapshot / delta decision and the match#115 chain advance (MP:698-772), the diff (MP:902-952:
@@ -31,6 +31,9 @@
 #include "cluster_tools/domain/forwarder/TickEmitter.h"
 
 namespace cluster_tools { namespace domain { namespace forwarder { namespace me_model {
+
+// The markets the model runs, ids 1..TEST_MARKETS.
+inline constexpr int TEST_MARKETS = 5;
 
 // The seqlock-published top of one market (AME pubBid*/pubAsk*, pubBidVersion, pubAskVersion, pubBookVersion).
 struct PublishedTop
@@ -384,14 +387,14 @@ public:
     // RC-F7: the last k journaled ticks were never committed. Returns the markets whose state changed by the loss.
     std::vector<int> leaderChange(int k)
     {
-        Market before[TICK_MARKETS + 1];
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        Market before[TEST_MARKETS + 1];
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             before[m] = m_markets[m];
         }
         const std::size_t keep = m_journal.size() > static_cast<std::size_t>(k) ? m_journal.size() - k : 0;
         m_journal.resize(keep);
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             m_markets[m] = Market{};
             m_appliedVersions[m].clear();
@@ -401,7 +404,7 @@ public:
             applyOne(e.market, e.c);
         }
         std::vector<int> changed;
-        for (int m = 1; m <= TICK_MARKETS; m++)
+        for (int m = 1; m <= TEST_MARKETS; m++)
         {
             const Market &a = m_markets[m], &b = before[m];
             if (a.bookVersion != b.bookVersion || a.bestBid != b.bestBid || a.bestAsk != b.bestAsk)
@@ -424,7 +427,7 @@ public:
 private:
     Verdict applyOne(int market, const TickCandidate &c)
     {
-        if (market < 1 || market > TICK_MARKETS)
+        if (market < 1 || market > TEST_MARKETS)
         {
             return Verdict::INVALID;
         }
@@ -452,9 +455,9 @@ private:
         return Verdict::APPLIED;
     }
 
-    Market m_markets[TICK_MARKETS + 1];
+    Market m_markets[TEST_MARKETS + 1];
     std::vector<Entry> m_journal;
-    std::set<std::int64_t> m_appliedVersions[TICK_MARKETS + 1];
+    std::set<std::int64_t> m_appliedVersions[TEST_MARKETS + 1];
     bool m_duplicateApplied = false;
     std::uint64_t m_applied = 0;
     std::uint64_t m_stale = 0;

@@ -131,6 +131,7 @@ TEST_CASE("ZeroAllocTest.steadyStateDutyCallsAllocateNothing")
         r.correlationId = core.pendingQuery;
         r.meEpoch = EPOCH;
         r.lastAppliedJournalSeq = core.cursor;
+        r.lastComparableSeq = core.cursor;
         core.pendingQuery = 0;
         domain.onReport(r, now);
     };

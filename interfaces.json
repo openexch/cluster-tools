@@ -4,9 +4,9 @@
     "cluster-auth": [2, 2],
     "core-behaviour": [5, 5],
     "match-behaviour": [2, 2],
-    "me-journal": [2, 2],
-    "money-wire": [14, 14],
+    "me-journal": [2, 3],
+    "money-wire": [15, 15],
     "order-journal": [2, 2],
-    "order-wire": [14, 14]
+    "order-wire": [15, 15]
   }
 }

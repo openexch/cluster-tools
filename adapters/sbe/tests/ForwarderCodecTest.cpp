@@ -13,18 +13,14 @@
 #include "cluster_tools/adapters/sbe/FeedPositionCodec.h"
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 
-#include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
-#include "com_match_infrastructure_generated/OrderStatusBatch.h"
-#include "com_match_infrastructure_generated/TradesBatch.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
 #include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
+#include "com_openexchange_core_infrastructure_generated/ExchangeHoldState.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "cluster_tools/domain/forwarder/DispatchRules.h"
 #include "cluster_tools/domain/forwarder/SendRing.h"
 
@@ -36,7 +32,6 @@ using cluster_tools::domain::ORDER_WIRE_LOWEST;
 using namespace cluster_tools::domain::forwarder;
 namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
 namespace money = com::openexchange::core::infrastructure::generated;
-namespace me = com::match::infrastructure::generated;
 
 namespace {
 
@@ -54,7 +49,7 @@ std::vector<Dispatch> decodeBatch(const Bytes &frame)
     std::vector<Dispatch> out;
     const codec::Header h = headerOf(frame);
     REQUIRE(h.schemaId == 2);
-    REQUIRE(h.version == 14);
+    REQUIRE(h.version == 15);
     REQUIRE(codec::decodeDispatchBatch(frame.data(), frame.size(), h,
         [](void *context, const Dispatch &d) { static_cast<std::vector<Dispatch> *>(context)->push_back(d); }, &out));
     return out;
@@ -212,6 +207,18 @@ TEST_CASE("ForwarderCodecTest.pendingEndAdmissionAndRejectsDecode")
     CHECK(a.gateState == 1);
     CHECK(a.gateReasons == ((1u << 9) | (1u << 10) | (1u << 11)));
     CHECK(a.haltedBy == 1);
+    // Every reason bit passes as it is, BOOK_PENDING (12) and the ones no schema names yet included: a reason is never a
+    // cause to refuse the frame that closes a gate.
+    for (unsigned bit = 0; bit < 32; ++bit)
+    {
+        CAPTURE(bit);
+        Bytes one = startCheck;
+        const std::uint32_t reasons = 1u << bit;
+        std::memcpy(one.data() + 8 + 23, &reasons, sizeof(reasons));
+        REQUIRE(codec::decodeAdmission(one.data(), one.size(), headerOf(one), a));
+        CHECK(a.gateReasons == reasons);
+        CHECK(a.gateState == 1);
+    }
 
     codec::OrderRejectView r;
     const Bytes invalid = JAVA_ORDER_REJECT_65_INVALID;
@@ -340,7 +347,7 @@ TEST_CASE("ForwarderCodecTest.heartbeatEpochDecodes")
     const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
     const codec::Header h = headerOf(hb);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 14);
+    CHECK(h.version == 15);
     std::int64_t epoch = 0;
     REQUIRE(codec::decodeHeartbeatEpoch(hb.data(), hb.size(), h, epoch));
     CHECK(epoch == 0x0A1B2C3D4E5F6071LL);
@@ -383,25 +390,15 @@ void exactOnly(const Bytes &golden, Decode decode)
 TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
 {
     // the lists, by id
-    for (const std::uint16_t t : { 12, 22, 13, 24, 21, 112, 113, 110 })
+    for (const std::uint16_t t : { 12, 22, 21, 112, 113, 110, 119, 124 })
     {
         CAPTURE(t);
         CHECK(codec::isIgnoredCoreTemplate(t));
     }
-    for (const std::uint16_t t : { 23, 24, 27 })
-    {
-        CAPTURE(t);
-        CHECK(codec::isIgnoredMeTemplate(t));
-    }
-    for (const std::uint16_t t : { 0, 1, 14, 17, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 120, 255 })
+    for (const std::uint16_t t : { 0, 1, 13, 14, 17, 24, 60, 65, 100, 102, 104, 105, 108, 109, 101, 114, 120, 255 })
     {
         CAPTURE(t);
         CHECK_FALSE(codec::isIgnoredCoreTemplate(t));
-    }
-    for (const std::uint16_t t : { 0, 9, 10, 11, 21, 22, 25, 26, 29, 99 })
-    {
-        CAPTURE(t);
-        CHECK_FALSE(codec::isIgnoredMeTemplate(t));
     }
     // an empty-group frame of each ignored template, at the schema's blocks: exact, one larger, trailing
     struct Shape
@@ -414,18 +411,13 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
         std::uint16_t groupBlock;
     };
     const Shape shapes[] = {
-        { 12, 2, 14, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
-        { 22, 2, 14, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
-        { 13, 2, 14, money::SettlementApplied::sbeBlockLength(), 0, 0 },
-        { 24, 2, 14, money::SettlementAppliedBatch::sbeBlockLength(), 1,
-            money::SettlementAppliedBatch::Settlements::sbeBlockLength() },
-        { 21, 2, 14, money::SettleFault::sbeBlockLength(), 0, 0 },
-        { 112, 2, 14, money::ConfigApplied::sbeBlockLength(), 0, 0 },
-        { 113, 2, 14, money::OrderFault::sbeBlockLength(), 0, 0 },
-        { 110, 2, 14, money::AdminAck::sbeBlockLength(), 0, 0 },
-        { 23, 1, 14, me::TradesBatch::sbeBlockLength(), 1, me::TradesBatch::Trades::sbeBlockLength() },
-        { 24, 1, 14, me::OrderStatusBatch::sbeBlockLength(), 1, me::OrderStatusBatch::Orders::sbeBlockLength() },
-        { 27, 1, 14, me::OpenOrdersSnapshot::sbeBlockLength(), 1, me::OpenOrdersSnapshot::Orders::sbeBlockLength() },
+        { 12, 2, codec::MONEY_VERSION, money::BalanceUpdate::sbeBlockLength(), 0, 0 },
+        { 22, 2, codec::MONEY_VERSION, money::BalanceUpdateBatch::sbeBlockLength(), 1, money::BalanceUpdateBatch::Updates::sbeBlockLength() },
+        { 21, 2, codec::MONEY_VERSION, money::SettleFault::sbeBlockLength(), 0, 0 },
+        { 112, 2, codec::MONEY_VERSION, money::ConfigApplied::sbeBlockLength(), 0, 0 },
+        { 113, 2, codec::MONEY_VERSION, money::OrderFault::sbeBlockLength(), 0, 0 },
+        { 110, 2, codec::MONEY_VERSION, money::AdminAck::sbeBlockLength(), 0, 0 },
+        { 124, 2, codec::MONEY_VERSION, money::ExchangeHoldState::sbeBlockLength(), 0, 0 },
     };
     for (const Shape &shape : shapes)
     {
@@ -445,8 +437,7 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
             f.resize(f.size() + shape.groupBlock, 0);
         }
         const auto exact = [&](const Bytes &b) {
-            return 2 == shape.schemaId ? codec::ignoredCoreFrameExact(b.data(), b.size()) :
-                                         codec::ignoredMeFrameExact(b.data(), b.size());
+            return codec::ignoredCoreFrameExact(b.data(), b.size());
         };
         CHECK(exact(f));
         CHECK_FALSE(exact(rootBlockPlusOne(f)));
@@ -465,9 +456,8 @@ TEST_CASE("ForwarderCodecTest.knownIgnoredTemplatesAreCheckedExactly")
             CHECK_FALSE(codec::adminAckExact(trailingByte(f).data(), f.size() + 1));
         }
     }
-    // the core list is not the ME list
+    // no frame of the ME is in it
     const Bytes hb = JAVA_CLUSTER_HEARTBEAT_V13;
-    CHECK_FALSE(codec::ignoredMeFrameExact(hb.data(), hb.size()));
     CHECK_FALSE(codec::ignoredCoreFrameExact(hb.data(), hb.size()));
 }
 
@@ -579,7 +569,7 @@ using cluster_tools::domain::forwarder::Malformed;
 using cluster_tools::domain::forwarder::TradeFrame;
 using cluster_tools::domain::forwarder::MarketTick;
 
-// little-endian patches on a copy of a golden (the header is 8 bytes; a 22 root block is 44, a 25 root block 52, a 26 root 12)
+// little-endian patches on a copy of a golden (the header is 8 bytes; a 22 root block is 44, a 25 root block 52, a 30 root 44)
 void put16(Bytes &b, std::size_t at, std::uint16_t v) { std::memcpy(b.data() + at, &v, 2); }
 void put32(Bytes &b, std::size_t at, std::int32_t v) { std::memcpy(b.data() + at, &v, 4); }
 void put64(Bytes &b, std::size_t at, std::int64_t v) { std::memcpy(b.data() + at, &v, 8); }
@@ -588,8 +578,6 @@ constexpr std::size_t SNAP_BIDS_HDR = 8 + 44;           // first group header of
 constexpr std::size_t SNAP_ENTRY = 20;
 constexpr std::size_t DELTA_GRP_HDR = 8 + 52;           // the group header of a 25
 constexpr std::size_t DELTA_ENTRY = 22;
-constexpr std::size_t TRADE_GRP_HDR = 8 + 12;           // the group header of a 26
-constexpr std::size_t TRADE_ENTRY = 89;
 
 Malformed snapshotOf(const Bytes &frame, BookFrame *keep = nullptr)
 {
@@ -617,7 +605,7 @@ Malformed tradeOf(const Bytes &frame, TradeFrame *keep = nullptr)
     TradeFrame &f = keep != nullptr ? *keep : local;
     codec::Header h;
     REQUIRE(codec::readHeader(frame.data(), frame.size(), h));
-    codec::decodeTradeBatch(frame.data(), frame.size(), h, f);
+    codec::decodeLastTrade(frame.data(), frame.size(), h, f);
     return f.malformed;
 }
 
@@ -629,7 +617,7 @@ TEST_CASE("ForwarderCodecTest.bookSnapshot20x20DecodesFieldByField")
     const codec::Header h = headerOf(g);
     CHECK(h.templateId == 22);
     CHECK(h.schemaId == 1);
-    CHECK(h.version == 14);
+    CHECK(h.version == 15);
     CHECK(h.blockLength == 44);
     BookFrame f;
     REQUIRE(codec::decodeBookSnapshot(g.data(), g.size(), h, f));
@@ -731,22 +719,35 @@ TEST_CASE("ForwarderCodecTest.rawEnumGoldenIsRefusedWithoutAGeneratedGetter")
     CHECK(f.changes[1].updateType == 3); // verbatim
 }
 
-TEST_CASE("ForwarderCodecTest.tradeBatch3DecodesTheHighestTradeId")
+TEST_CASE("ForwarderCodecTest.lastTradeDecodesFieldByField")
 {
-    const Bytes g = JAVA_TRADE_EXECUTION_BATCH_3; // ids 41, 43, 42: the maximum is not the last
+    const Bytes g = JAVA_LAST_TRADE;
     const codec::Header h = headerOf(g);
-    CHECK(h.templateId == 26);
-    CHECK(h.blockLength == 12);
+    CHECK(h.templateId == 30);
+    CHECK(h.version == 15);
+    CHECK(h.blockLength == 44);
     TradeFrame f;
-    REQUIRE(codec::decodeTradeBatch(g.data(), g.size(), h, f));
+    REQUIRE(codec::decodeLastTrade(g.data(), g.size(), h, f));
     CHECK(f.malformed == Malformed::NONE);
     CHECK(f.marketReadable);
     CHECK(f.marketId == 3);
-    CHECK(f.entryBlockLength == 89);
-    CHECK(f.statedCount == 3);
-    CHECK(f.maxTradeId == 43);
-    CHECK(f.priceAtMax == 1'499'000'010LL); // entry 1 (price + 10 * i)
-    CHECK(g.size() == 8 + 12 + 4 + 3 * 89);
+    CHECK(f.tradeId == 43);
+    CHECK(f.price == 1'499'000'010LL);
+    CHECK(g.size() == 8 + 44);
+}
+
+TEST_CASE("ForwarderCodecTest.theTermAndTheEpochLeadEveryMarketDataFrame")
+{
+    // MarketDataStream.h reads them at these places without a codec
+    for (const Bytes &g : { JAVA_BOOK_SNAPSHOT_20x20, JAVA_BOOK_DELTA_80, JAVA_LAST_TRADE })
+    {
+        std::int64_t term = 0;
+        std::int64_t epoch = 0;
+        std::memcpy(&term, g.data() + 8, 8);
+        std::memcpy(&epoch, g.data() + 16, 8);
+        CHECK(term == 0x4142434445464748LL);
+        CHECK(epoch == 0x5152535455565758LL);
+    }
 }
 
 TEST_CASE("ForwarderCodecTest.marketTickEncodesByteEqualToJava")
@@ -778,7 +779,7 @@ TEST_CASE("ForwarderCodecTest.wrongTemplateIsRefused")
     CHECK_FALSE(codec::decodeBookDelta(snap.data(), snap.size(), headerOf(snap), f));
     CHECK(f.malformed == Malformed::TEMPLATE);
     TradeFrame t;
-    CHECK_FALSE(codec::decodeTradeBatch(snap.data(), snap.size(), headerOf(snap), t));
+    CHECK_FALSE(codec::decodeLastTrade(snap.data(), snap.size(), headerOf(snap), t));
     CHECK(t.malformed == Malformed::TEMPLATE);
 }
 
@@ -790,8 +791,8 @@ TEST_CASE("ForwarderCodecTest.headerBlockLengthBelowTheTemplateIsMalformed")
     put16(snap, 0, 43); // 22: block 44 -> 43
     Bytes delta = JAVA_BOOK_DELTA_RAW_ENUMS;
     put16(delta, 0, 51); // 25: 52 -> 51
-    Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
-    put16(trade, 0, 11); // 26: 12 -> 11
+    Bytes trade = JAVA_LAST_TRADE;
+    put16(trade, 0, 43); // 30: 44 -> 43
     CHECK(snapshotOf(snap) == Malformed::HEADER_BLOCK);
     CHECK(deltaOf(delta) == Malformed::HEADER_BLOCK);
     CHECK(tradeOf(trade) == Malformed::HEADER_BLOCK);
@@ -799,15 +800,13 @@ TEST_CASE("ForwarderCodecTest.headerBlockLengthBelowTheTemplateIsMalformed")
 
 TEST_CASE("ForwarderCodecTest.groupBlockLengthBelowTheEntryIsMalformed")
 {
-    // A group header blockLength below the entry size (20 / 22 / 89); a larger one is skipped by its stated length
+    // A group header blockLength below the entry size (20 / 22); a larger one is skipped by its stated length
     Bytes snap = JAVA_BOOK_SNAPSHOT_20x20;
     put16(snap, SNAP_BIDS_HDR, 19);
     Bytes delta = JAVA_BOOK_DELTA_80;
     put16(delta, DELTA_GRP_HDR, 21);
-    Bytes trade = JAVA_TRADE_EXECUTION_BATCH_BAD_GROUP_BL; // the Java golden states 88
     CHECK(snapshotOf(snap) == Malformed::GROUP_BLOCK);
     CHECK(deltaOf(delta) == Malformed::GROUP_BLOCK);
-    CHECK(tradeOf(trade) == Malformed::GROUP_BLOCK);
     // the asks group of a 22 is a group too
     Bytes asks = JAVA_BOOK_SNAPSHOT_20x20;
     put16(asks, SNAP_BIDS_HDR + 4 + 20 * SNAP_ENTRY, 4);
@@ -840,7 +839,7 @@ TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsMalformed")
     CHECK( snapshotOf(snap, &f) == Malformed::GROUP_BLOCK );
     CHECK(f.nBids == 0); // nothing of it is read
     CHECK(f.nAsks == 0);
-    // one byte larger on a 25 change and a 26 trade entry (every entry padded by one)
+    // one byte larger on a 25 change (every entry padded by one)
     const Bytes delta = JAVA_BOOK_DELTA_80;
     std::uint16_t n = 0;
     std::memcpy(&n, delta.data() + DELTA_GRP_HDR + 2, 2);
@@ -853,19 +852,6 @@ TEST_CASE("ForwarderCodecTest.aLargerGroupBlockLengthIsMalformed")
     }
     put16(wideDelta, DELTA_GRP_HDR, DELTA_ENTRY + 1);
     CHECK(deltaOf(wideDelta) == Malformed::GROUP_BLOCK);
-    const Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
-    std::memcpy(&n, trade.data() + TRADE_GRP_HDR + 2, 2);
-    Bytes wideTrade(trade.begin(), trade.begin() + static_cast<long>(TRADE_GRP_HDR + 4));
-    for (std::uint16_t i = 0; i < n; i++)
-    {
-        const std::size_t at = TRADE_GRP_HDR + 4 + i * TRADE_ENTRY;
-        wideTrade.insert(wideTrade.end(), trade.begin() + static_cast<long>(at), trade.begin() + static_cast<long>(at + TRADE_ENTRY));
-        wideTrade.push_back(0);
-    }
-    put16(wideTrade, TRADE_GRP_HDR, TRADE_ENTRY + 1);
-    TradeFrame t;
-    CHECK(tradeOf(wideTrade, &t) == Malformed::GROUP_BLOCK);
-    CHECK(t.maxTradeId == 0); // dropped whole
 }
 
 TEST_CASE("ForwarderCodecTest.aByteAfterTheLastGroupIsMalformed")
@@ -875,7 +861,7 @@ TEST_CASE("ForwarderCodecTest.aByteAfterTheLastGroupIsMalformed")
     snap.push_back(0);
     Bytes delta = JAVA_BOOK_DELTA_80;
     delta.push_back(0);
-    Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
+    Bytes trade = JAVA_LAST_TRADE;
     trade.push_back(0);
     Bytes empty = JAVA_BOOK_SNAPSHOT_EMPTY;
     empty.push_back(0);
@@ -886,7 +872,7 @@ TEST_CASE("ForwarderCodecTest.aByteAfterTheLastGroupIsMalformed")
     // and the goldens themselves are exact
     CHECK(snapshotOf(JAVA_BOOK_SNAPSHOT_20x20) == Malformed::NONE);
     CHECK(deltaOf(JAVA_BOOK_DELTA_80) == Malformed::NONE);
-    CHECK(tradeOf(JAVA_TRADE_EXECUTION_BATCH_3) == Malformed::NONE);
+    CHECK(tradeOf(JAVA_LAST_TRADE) == Malformed::NONE);
 }
 
 TEST_CASE("ForwarderCodecTest.groupCountAboveTheCapIsMalformed")
@@ -911,8 +897,8 @@ TEST_CASE("ForwarderCodecTest.aFrameShorterThanItsGroupsIsMalformed")
     snap.resize(snap.size() - 1);
     Bytes delta = JAVA_BOOK_DELTA_80;
     delta.resize(delta.size() - 1);
-    Bytes trade = JAVA_TRADE_EXECUTION_BATCH_3;
-    put16(trade, TRADE_GRP_HDR + 2, 4); // a count whose entries do not fit the frame
+    Bytes trade = JAVA_LAST_TRADE;
+    trade.resize(trade.size() - 1);
     Bytes noGroup = JAVA_BOOK_SNAPSHOT_20x20;
     noGroup.resize(8 + 44 + 2); // the group header itself is cut
     CHECK(snapshotOf(snap) == Malformed::LENGTH);
@@ -921,7 +907,7 @@ TEST_CASE("ForwarderCodecTest.aFrameShorterThanItsGroupsIsMalformed")
     CHECK(snapshotOf(noGroup) == Malformed::LENGTH);
     // a frame too short to hold even the market id: malformed and the market is unreadable
     Bytes tiny = JAVA_BOOK_SNAPSHOT_20x20;
-    tiny.resize(8 + 3);
+    tiny.resize(8 + 16 + 3);
     BookFrame f;
     CHECK(snapshotOf(tiny, &f) != Malformed::NONE);
     CHECK_FALSE(f.marketReadable);
@@ -1008,37 +994,22 @@ TEST_CASE("ForwarderCodecTest.nonPositivePricesQuantitiesAndCountsAreMalformed")
     CHECK(deltaOf(good) == Malformed::NONE);
 }
 
-TEST_CASE("ForwarderCodecTest.aTradeEntryWithoutIdOrPriceDropsTheWholeBatch")
+TEST_CASE("ForwarderCodecTest.aLastTradeWithoutIdOrPriceIsDropped")
 {
-    Bytes id0 = JAVA_TRADE_EXECUTION_BATCH_3;
-    put64(id0, TRADE_GRP_HDR + 4 + 2 * TRADE_ENTRY, 0); // entry 2's tradeId
-    Bytes price0 = JAVA_TRADE_EXECUTION_BATCH_3;
-    put64(price0, TRADE_GRP_HDR + 4 + 40, 0); // entry 0's price
+    Bytes id0 = JAVA_LAST_TRADE;
+    put64(id0, 8 + 20, 0);
+    Bytes price0 = JAVA_LAST_TRADE;
+    put64(price0, 8 + 28, 0);
     TradeFrame f;
     CHECK(tradeOf(id0, &f) == Malformed::VALUE);
-    CHECK(f.maxTradeId == 0); // dropped whole: even the valid entries (41, 43) are not used
+    CHECK(f.price == 0); // nothing of it is used
     CHECK(tradeOf(price0, &f) == Malformed::VALUE);
-    CHECK(f.maxTradeId == 0);
-    CHECK(f.priceAtMax == 0);
-    const Bytes good = JAVA_TRADE_EXECUTION_BATCH_3;
-    CHECK(tradeOf(good, &f) == Malformed::NONE);
-    CHECK(f.maxTradeId == 43);
-}
-
-TEST_CASE("ForwarderCodecTest.anEmptyTradeBatchIsWellFormedAndMarksNothing")
-{
-    Bytes empty = JAVA_TRADE_EXECUTION_BATCH_3;
-    empty.resize(8 + 12 + 4);
-    put16(empty, TRADE_GRP_HDR + 2, 0);
-    TradeFrame f;
-    CHECK(tradeOf(empty, &f) == Malformed::NONE);
-    CHECK(f.maxTradeId == 0);
-    CHECK(f.statedCount == 0);
+    CHECK(f.tradeId == 0);
 }
 
 TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
 {
-    // a later schema appending 4 bytes to the 25 root, and one byte on 22 and 26: refused, never read at an offset
+    // a later schema appending 4 bytes to the 25 root, and one byte on 22 and 30: refused, never read at an offset
     const Bytes g = JAVA_BOOK_DELTA_RAW_ENUMS;
     Bytes wide(g.begin(), g.begin() + 8 + 52);
     wide.insert(wide.end(), { 1, 2, 3, 4 });
@@ -1050,12 +1021,13 @@ TEST_CASE("ForwarderCodecTest.aLargerRootBlockIsMalformed")
     CHECK(deltaOf(wide, &f) == Malformed::HEADER_BLOCK);
     CHECK(f.nChanges == 0);
     CHECK(snapshotOf(rootBlockPlusOne(JAVA_BOOK_SNAPSHOT_20x20)) == Malformed::HEADER_BLOCK);
-    CHECK(tradeOf(rootBlockPlusOne(JAVA_TRADE_EXECUTION_BATCH_3)) == Malformed::HEADER_BLOCK);
+    CHECK(tradeOf(rootBlockPlusOne(JAVA_LAST_TRADE)) == Malformed::HEADER_BLOCK);
 }
 
-TEST_CASE("ForwarderCodecTest.referencePriceFramesAreIgnoredAtTheirExactShape")
+TEST_CASE("ForwarderCodecTest.referencePriceAndHoldStateFramesAreIgnoredAtTheirExactShape")
 {
-    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_CONFIG_APPLIED_REFERENCE })
+    for (const Bytes *f : { &JAVA_REFERENCE_PRICE_ACK, &JAVA_CONFIG_APPLIED_REFERENCE, &JAVA_EXCHANGE_HOLD_STATE_OPEN,
+             &JAVA_EXCHANGE_HOLD_STATE_HELD, &JAVA_EXCHANGE_HOLD_STATE_SEALED })
     {
         CAPTURE(static_cast<int>((*f)[2]));
         CHECK(codec::isIgnoredCoreTemplate(static_cast<std::uint16_t>((*f)[2] | ((*f)[3] << 8))));
@@ -1082,13 +1054,14 @@ TEST_CASE("ForwarderCodecTest.startCheckStateYieldsTheNewestCheck")
     REQUIRE(codec::decodeStartCheckState(two.data(), two.size(), headerOf(two), v));
     CHECK(v.checks == 2);
     CHECK(v.newest == CheckName{ 12, 1'700'000'000'000'001LL });
-    CHECK(v.openParts == 0);
+    CHECK(v.openParts == codec::START_CHECK_PART_OPERATOR);
     CHECK_FALSE(v.checksDropped);
     const Bytes behind = JAVA_START_CHECK_STATE_BEHIND;
     REQUIRE(codec::decodeStartCheckState(behind.data(), behind.size(), headerOf(behind), v));
     CHECK(v.checks == 1);
     CHECK(v.newest == CheckName{ 13, 1'700'000'000'000'013LL });
-    CHECK(v.openParts == (codec::START_CHECK_PART_MATCH | codec::START_CHECK_PART_MONEY));
+    CHECK(v.openParts ==
+        (codec::START_CHECK_PART_MATCH | codec::START_CHECK_PART_MONEY | codec::START_CHECK_PART_OPERATOR));
     CHECK(v.olderParts == codec::START_CHECK_PART_MATCH);
     CHECK(v.checksDropped);
     for (const Bytes *f : { &JAVA_START_CHECK_STATE_0, &JAVA_START_CHECK_STATE_2 })
@@ -1166,7 +1139,7 @@ TEST_CASE("ForwarderCodecTest.theFeedPositionQuestionAndItsAnswer")
 {
     Bytes out(64, 0xEE);
     const std::size_t n = codec::encodeQueryFeedPosition(out.data(), out.size(), 0x5152535455565758LL, MONEY_WIRE_LOWEST);
-    CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_QUERY_FEED_POSITION);
+    CHECK(Bytes(out.begin(), out.begin() + static_cast<long>(n)) == JAVA_QUERY_FEED_POSITION_STATES_NOTHING);
     CHECK(codec::encodeQueryFeedPosition(out.data(), n - 1, 1, MONEY_WIRE_LOWEST) == 0);
 
     for (const Bytes &frame : { JAVA_FEED_POSITION_REPORT_V7, JAVA_FEED_POSITION_REPORT_CORE_BEHIND }) // a halted feed answers too

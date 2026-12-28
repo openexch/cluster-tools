@@ -24,6 +24,32 @@ const char *coreLinkName(CoreLink link) noexcept
     return "?";
 }
 
+const char *archiveWaitText(archive::ArchiveWait wait) noexcept
+{
+    using archive::ArchiveWait;
+    switch (wait)
+    {
+        case ArchiveWait::NONE: return "";
+        case ArchiveWait::NEWEST_STOPPED:
+            return "this member's match engine is not writing its journal, and nobody knows before it starts again which of "
+                "its last records stay true; start the member";
+        case ArchiveWait::NAME_MISSING:
+            return "a recording does not say with which record it starts, so nobody knows which older records it replaces; "
+                "it was written by a match engine of another version or by another tool";
+        case ArchiveWait::NAME_UNREADABLE:
+            return "a recording says in an unknown form with which record it starts; the match engine and this bridge are of "
+                "different versions";
+        case ArchiveWait::NAME_CONTRADICTED:
+            return "a recording holds other records than it says; this member's journal is not used until it writes a new "
+                "recording that replaces it";
+        case ArchiveWait::OLDER_STILL_ACTIVE:
+            return "two recordings are being written at the same time; look for a second match engine process on this member";
+        case ArchiveWait::GENESIS_MIXED:
+            return "the archive holds recordings of two exchanges (two genesis runs) that do not replace each other";
+    }
+    return "?";
+}
+
 const char *notReadyBitName(int bit) noexcept
 {
     switch (bit)
@@ -177,15 +203,44 @@ std::string renderHealthJson(const BridgeSnapshot &s, const HttpExtras &x)
         "{\"halted\":%s,\"coreConnected\":%s,\"haltReason\":\"%s\",\"meEpoch\":%" PRId64 ",\"cursor\":%" PRId64
         ",\"status\":\"%s\",\"state\":\"%s\",\"coreHaltReason\":\"%s\",\"expected\":%" PRId64 ",\"last\":%" PRId64
         ",\"attachedSource\":%zu,\"degraded\":%u,\"registered\":%s,\"reportThisTerm\":%s,\"identity\":%" PRId64
-        ",\"ready\":%s,\"relistsSinceHalt\":%llu,\"haltDetail\":\"%s\",\"laneAheadFences\":%llu,\"build\":\"%s\"}",
+        ",\"ready\":%s,\"haltDetail\":\"%s\",\"laneAheadFences\":%llu",
         halted ? "true" : "false", s.coreConnected ? "true" : "false", db::bridgeHaltName(s.view.halt), s.view.syncEpoch,
         s.view.cursor, status, db::stateName(s.view.state), db::haltReasonName(s.view.coreMirror), s.view.expected,
         s.view.last, s.view.attached, s.view.degraded, s.registered ? "true" : "false",
         s.view.reportThisTerm ? "true" : "false", s.identity, 0 == readyBits(s, x) ? "true" : "false",
-        static_cast<unsigned long long>(s.view.relistsSinceHalt),
-        db::haltDetailName(s.view.haltDetail), // (additive): FOREIGN_JOURNAL_HEAD or NONE
-        static_cast<unsigned long long>(s.laneAheadFences), s.build); // The binary's source_sha
-    return body;
+        db::haltDetailName(s.view.haltDetail), // (additive): why more exactly, or NONE
+        static_cast<unsigned long long>(s.laneAheadFences));
+    std::string out = body;
+    // Every journal archive that gives nothing for now, and why
+    out += ",\"waitingArchives\":[";
+    bool first = true;
+    for (std::size_t i = 0; i < s.view.archiveWaits.size() && i < x.sourceCount; ++i)
+    {
+        const archive::ArchiveWait w = s.view.archiveWaits[i];
+        if (archive::ArchiveWait::NONE == w)
+        {
+            continue;
+        }
+        out += std::string(first ? "" : ",") + "{\"archive\":" + std::to_string(i) + ",\"reason\":\"" +
+            archive::archiveWaitName(w) + "\",\"text\":\"" + archiveWaitText(w) + "\"}";
+        first = false;
+    }
+    // The members whose last answer to a replay was that every slot is taken, and for how long that is all of them
+    out += "],\"replaySlotsFull\":[";
+    first = true;
+    for (std::size_t i = 0; i < s.replaySlotsFull.size() && i < x.sourceCount; ++i)
+    {
+        if (s.replaySlotsFull[i])
+        {
+            out += (first ? "" : ",") + std::to_string(i);
+            first = false;
+        }
+    }
+    out += "],\"allReplaySlotsFullMs\":" + std::to_string(s.allReplaySlotsFullMs);
+    out += ",\"build\":\"";
+    out += s.build; // The binary's source_sha
+    out += "\"}";
+    return out;
 }
 
 // ------------------------------------------------------------------ Prometheus
@@ -389,9 +444,7 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     p.gauge("bridge_last_forward_age_ms", "Time since the last forward (-1: none)", s.lastForwardAgeMs);
     p.histogram("bridge_forward_latency_ms", "Journal trade cluster time (ME leader clock, microseconds) to the offer returning OK, ms "
         "(CROSS-HOST clocks: supporting evidence only)", s.forwardLatency);
-    p.histogram("bridge_ack_latency_ms", "Offer returning OK to the SettlementApplied egress for that trade, ms", s.ackLatency);
     p.counter("bridge_clock_anomalies_total", "Forward-latency samples rejected as garbage (negative or > 1 h)", s.app.clockAnomalies);
-    p.counter("bridge_ack_map_skips_total", "Ack-map entries overwritten at the 2^20 bound", s.app.ackMapSkips);
     p.counter("bridge_errors_total", "Session losses plus connect cycles that failed (Java name)",
         s.app.connectCyclesFailed + [&] {
             std::uint64_t t = 0;
@@ -420,7 +473,7 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
 
     // ---- the domain
     p.gauge("bridge_halted", "1 while a halt is recorded (also a kept halt while DOWN)", BridgeMetrics::value(m.halted));
-    p.gauge("bridge_halt_reason", "BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND)",
+    p.gauge("bridge_halt_reason", "BridgeHalt code (0 NONE, 1 GAP, 2 EPOCH_MISMATCH, 3 SOURCE_SCHEMA, 4 CORE_REFUSED, 5 CORE_BEHIND, 6 CORE_COMPARES_NOTHING)",
         BridgeMetrics::value(m.haltReason));
     p.gauge("bridge_core_halt_reason", "The core's haltReason in the last report (6 CORE_BEHIND: only the core sets and clears it)", BridgeMetrics::value(m.coreHaltReason));
     p.gauge("bridge_core_cursor", "The core's lastAppliedJournalSeq in the last report", BridgeMetrics::value(m.coreCursor));
@@ -434,12 +487,36 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     {
         p.labelled("bridge_source_verdicts", label("source", std::to_string(i)), BridgeMetrics::value(m.sourceVerdicts[i]));
     }
-    // The halted re-scan's walks past a holed / bad recording, per source
-    p.family("bridge_halt_relists_total", "counter", "Re-scan walks past a holed or bad recording into later ones (5.1 R1)");
+    p.family("bridge_source_unusable", "gauge", "1 while the source lacks or refuses a record the bridge needed (until it delivers past it)");
     for (std::size_t i = 0; i < n; ++i)
     {
-        p.labelled("bridge_halt_relists_total", label("source", std::to_string(i)), BridgeMetrics::get(m.haltRelists[i]));
+        p.labelled("bridge_source_unusable", label("source", std::to_string(i)), BridgeMetrics::value(m.sourceUnusable[i]));
     }
+    p.family("bridge_journal_wait", "gauge", "1 while the archive gives no journal records at all, by reason");
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const std::uint64_t now = ArchiveMetrics::get(a.archiveWait[i]);
+        for (std::uint64_t w = 1; w <= static_cast<std::uint64_t>(archive::ArchiveWait::GENESIS_MIXED); ++w)
+        {
+            p.labelled("bridge_journal_wait", label("source", std::to_string(i)) + "," +
+                label("reason", archive::archiveWaitName(static_cast<archive::ArchiveWait>(w))), now == w ? 1 : 0);
+        }
+    }
+    p.family("bridge_replay_slots_full", "gauge", "1 while the archive's last answer to a replay is that every slot is taken");
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        p.labelled("bridge_replay_slots_full", label("source", std::to_string(i)), s.replaySlotsFull[i] ? 1 : 0);
+    }
+    p.gauge("bridge_all_replay_slots_full", "1 while every configured archive refuses replays because every slot is taken: the "
+        "core gets nothing", s.allReplaySlotsFullMs >= 0 ? 1 : 0);
+    p.gauge("bridge_core_differing_duplicates", "Records at or below the core's cursor, from any bridge, that were not the "
+        "ones the core applied (the core's count, from its last report)", BridgeMetrics::value(m.coreDiffering));
+    p.counter("bridge_cursor_entry_checks_total", "Records at the core's cursor offered again before another recording was read on",
+        BridgeMetrics::get(m.cursorEntryChecks));
+    p.counter("bridge_cursor_entry_differs_total", "Halts because the journal holds another record at the core's cursor",
+        BridgeMetrics::get(m.cursorEntryDiffers));
+    p.counter("bridge_cursor_entry_absent_total", "Cursors whose record the archive no longer holds (nothing to compare)",
+        BridgeMetrics::get(m.cursorEntryAbsent));
     counters(p, "bridge_forwarded_total", "Frames forwarded by kind", "kind", m.forwarded,
         [](std::size_t i) { return std::string(db::frameKindLabel(static_cast<db::FrameKind>(i))); });
     counters(p, "bridge_forwarded_records_total", "Records forwarded by frame kind", "kind", m.forwardedRecords,
@@ -459,10 +536,8 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     counters(p, "bridge_halt_recovered_total", "Halts left by recovery, by halt", "reason", m.haltRecovered,
         [](std::size_t i) { return std::string(db::bridgeHaltName(static_cast<db::BridgeHalt>(i))); }, 1);
     p.counter("bridge_source_failovers_total", "Failovers to another source", BridgeMetrics::get(m.sourceFailovers));
-    p.counter("bridge_halt_successor_attaches_total", "A halted re-scan forwarded e from a later recording (5.1 R1)",
-        BridgeMetrics::get(m.haltSuccessorAttaches));
-    p.counter("bridge_halt_stepbacks_total", "Memo-free re-reads after a FILL successor (5.1 R2)",
-        BridgeMetrics::get(m.haltStepbacks));
+    p.counter("bridge_scout_opens_total", "Replays opened on another source while the followed one was silent",
+        BridgeMetrics::get(m.scoutOpens));
     p.counter("bridge_staged_dropped_total", "Staged trades dropped by a fence", BridgeMetrics::get(m.stagedDropped));
     p.counter("bridge_hole_verifications_total", "Holes re-read memo-free", BridgeMetrics::get(m.holeVerifications));
     p.counter("bridge_refusal_verifications_total", "Memo-read refusals re-read memo-free", BridgeMetrics::get(m.refusalVerifications));
@@ -474,8 +549,6 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     p.counter("bridge_report_stale_total", "Reports answering another correlation id", BridgeMetrics::get(m.reportStale));
     p.counter("bridge_backpressure_aborts_total", "Back-pressured offers aborted", BridgeMetrics::get(m.backpressureAborts));
     p.counter("bridge_ring_full_pauses_total", "Reads paused at the full ring", BridgeMetrics::get(m.ringFullPauses));
-    p.counter("bridge_recording_start_stepback_total", "Recordings starting below an earlier recording's first seq",
-        BridgeMetrics::get(m.recordingStartStepBack));
     p.counter("bridge_epochs_total", "Syncs started (Java name)", BridgeMetrics::get(m.epochs));
     p.counter("bridge_feed_halt_rejected_total", "FeedHalts the core REJECTED (a bridge bug)", BridgeMetrics::get(m.feedHaltRejected));
     p.counter("bridge_recordings_ended_total", "Recordings that ended under the follower", BridgeMetrics::get(m.recordingsEnded));
@@ -515,14 +588,13 @@ std::string renderPrometheus(const BridgeSnapshot &s, const BridgeMetrics &m, Ar
     p.counter("bridge_recording_successions_total", "Successor recordings followed", ArchiveMetrics::get(a.recordingSuccessions));
     p.counter("bridge_foreign_stream_descriptors_dropped_total", "Recording descriptors of another stream dropped",
         ArchiveMetrics::get(a.foreignStreamDescriptorsDropped));
-    p.gauge("bridge_source_backlog_bytes", "Recorded bytes not yet delivered", a.sourceBacklogBytes.load(std::memory_order_relaxed));
+    const std::size_t followed = std::min(s.view.attached, archive::MAX_SOURCES - 1);
+    p.gauge("bridge_source_backlog_bytes", "Recorded bytes not yet delivered", a.sourceBacklogBytes[followed].load(std::memory_order_relaxed));
     p.gauge("bridge_replay_recording_position", "Recorded position of the followed recording",
-        a.replayRecordingPosition.load(std::memory_order_relaxed));
-    p.gauge("bridge_replay_consumed_position", "Consumed replay position", a.replayConsumedPosition.load(std::memory_order_relaxed));
-    p.gauge("bridge_archive_call_max_ms", "Longest archive control call since the previous scrape",
+        a.replayRecordingPosition[followed].load(std::memory_order_relaxed));
+    p.gauge("bridge_replay_consumed_position", "Consumed replay position", a.replayConsumedPosition[followed].load(std::memory_order_relaxed));
+    p.gauge("bridge_archive_call_max_ms", "Longest wait for an archive answer since the previous scrape",
         static_cast<std::int64_t>(ArchiveMetrics::takeMax(a.archiveCallMaxMs)));
-    p.gauge("bridge_invoker_max_gap_ms", "Longest gap between invoker calls since the previous scrape",
-        static_cast<std::int64_t>(ArchiveMetrics::takeMax(a.invokerMaxGapMs)));
     p.gauge("bridge_duty_iteration_max_us", "Longest duty iteration since the previous scrape",
         static_cast<std::int64_t>(ArchiveMetrics::takeMax(a.dutyIterationMaxUs)));
     return p.take();

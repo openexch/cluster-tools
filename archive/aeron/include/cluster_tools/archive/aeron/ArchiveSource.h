@@ -8,15 +8,13 @@
 // resolved endpoint, then startReplay), the recording probe, stopReplay, the async error poll. The connect
 // request carries ArchiveSourceConfig::credentials (the reader credential of an authenticated archive).
 //
-// Every archive control call is bounded by the message timeout (5 s) and goes through one guard:
-//   - a re-entrancy flag checked BEFORE calling into C (the C client mutex is not recursive): an
-//     archive call made while one is in progress (from the owner's invoker) is a programming error
-//     and ends the process with exit 70;
-//   - the fatal monitor: once it fired, no Aeron object is touched again (FATAL);
-//   - the call duration feeds bridge_archive_call_max_ms.
-// Inside the archive wait loop the wrapper yields, then calls the owner's invoker (the only park on
-// that path); the invoker is wrapped noexcept so an exception never unwinds through the C frames of
-// aeron_archive_context.c, and the frame handler of the controlled poll likewise.
+// No archive call waits. A request (list, startReplay, probe) is sent by the first call and its answer looked for once
+// per call: the result is pending until the answer is there, and TIMEOUT once the message timeout (5 s) passed
+// without one. The replay is polled in between, so an archive that does not answer never holds the frames back. One
+// request is in flight at a time; closing the replay subscription abandons it, and its late answer is dropped.
+// The time from sending a request to its answer feeds bridge_archive_call_max_ms. Once the fatal monitor fired, no
+// Aeron object is touched again (FATAL). The frame handler of the controlled poll is noexcept: an exception never
+// unwinds through C frames.
 
 #include "cluster_tools/archive/ArchiveMetrics.h"
 #include "cluster_tools/archive/Chain.h"
@@ -28,6 +26,7 @@
 #include <Aeron.h>
 #include <client/archive/AeronArchive.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -38,7 +37,6 @@
 
 namespace cluster_tools { namespace archive { namespace aeron_archive {
 
-using Invoker = std::function<void()>;
 using ExitAction = std::function<void(const std::string &message)>;
 using FreeBytesProbe = std::function<std::optional<std::uint64_t>(const std::string &directory)>;
 
@@ -58,6 +56,8 @@ struct ArchiveSourceConfig
     std::int32_t replayStreamId = 0;    // <prefix>REPLAY_STREAM
     std::uint64_t messageTimeoutNs = ARCHIVE_MESSAGE_TIMEOUT_NS;
     bool keyByArchiveId = false;        // list(): the archive id in every recording key (FollowSettings)
+    std::string recordingAlias = ME_JOURNAL.recordingAlias; // list(): how the journal's recordings are named (ChainFollower
+                                                            // takes its profile's)
     // Local v1 key material. The wire carries a six-byte hello and an Archive-specific proof.
     // A credentialed reader lets the subscription close instead of sending a denied
     // StopReplay, so stopReplay() sends nothing and the replay ends when the subscription is closed.
@@ -83,13 +83,14 @@ std::string udpChannel(const std::string &host, const std::string &port);
 FollowSettings sourceFollowSettings(FollowSettings settings, const ArchiveSourceConfig &config);
 // Wipe and clear a credential buffer.
 void wipe(std::vector<std::uint8_t> &bytes) noexcept;
+ArchiveError classifyArchiveCode(int errorCode, std::string message, bool fatal);
 ArchiveError classifyArchiveError(const std::exception &error, bool fatal);
 
 class ArchiveSource
 {
 public:
     ArchiveSource(ArchiveSourceConfig config, std::shared_ptr<::aeron::Aeron> aeron,
-        std::shared_ptr<client::aeron_transport::AeronFatalMonitor> monitor, Invoker invoker, ArchiveMetrics *metrics,
+        std::shared_ptr<client::aeron_transport::AeronFatalMonitor> monitor, ArchiveMetrics *metrics,
         ArchiveSourceSeams seams = {}, ExitAction exit = &client::aeron_transport::AeronFatalMonitor::exitProcess);
     ~ArchiveSource();
 
@@ -132,7 +133,7 @@ public:
                 switch (action)
                 {
                     case SinkAction::CONTINUE:
-                    case SinkAction::CONSUME: // FollowerLoop maps it to CONTINUE first (R1)
+                    case SinkAction::CONSUME: // FollowerLoop answers CONTINUE for it
                         return ::aeron::ControlledPollAction::CONTINUE;
                     case SinkAction::BREAK: return ::aeron::ControlledPollAction::BREAK;
                     case SinkAction::ABORT: return ::aeron::ControlledPollAction::ABORT;
@@ -163,7 +164,7 @@ public:
     }
 
     // ---- state for tests and the owner
-    bool connected() const noexcept { return static_cast<bool>(m_archive); }
+    bool connected() const noexcept;
     const std::string &lastReplayChannel() const noexcept { return m_lastReplayChannel; }
     const std::string &lastError() const noexcept { return m_lastError; }
     // The image session id of the replay this source started ((int32) replaySessionId), if one is open.
@@ -178,18 +179,34 @@ public:
     void setReplayImageSessionForTest(std::optional<std::int32_t> session) noexcept { m_replayImageSession = session; }
     // Test seam: the subscription a test built, as if openSubscription() and pollEndpoint() had run.
     void setSubscriptionForTest(std::shared_ptr<::aeron::Subscription> subscription) { m_subscription = std::move(subscription); }
-    // Test seam (ArchiveSourceTest.reentryFromInvokerExits70): run `body` as if inside an archive
-    // call, so an archive call made from it hits the re-entrancy guard.
-    void runAsArchiveCallForTest(const std::function<void()> &body);
-    // Test seam: the invoker exactly as the archive wait loop calls it.
-    void invokeOwnerForTest() noexcept { invokeOwner(); }
 #endif
 
 private:
-    template<typename F>
-    auto guarded(F &&body) -> decltype(body());
-    void reentryCheck();
-    void invokeOwner() noexcept;
+    struct Connection;
+
+    enum class RequestKind : std::uint8_t { NONE, LIST, START_REPLAY, RECORDING_POSITION, STOP_POSITION };
+    enum class Answer : std::uint8_t { PENDING, OK, FAILED };
+    struct Request
+    {
+        RequestKind kind = RequestKind::NONE;
+        std::int64_t subject = 0; // the recording asked about
+        std::int64_t correlationId = 0;
+        bool sent = false;        // false: back-pressured, offered again by the next call
+        bool answered = false;
+        std::int64_t relevantId = 0;
+        ArchiveError error;
+        std::chrono::steady_clock::time_point startedAt{};
+        std::chrono::steady_clock::time_point deadline{};
+    };
+
+    // Start the request, or carry on with it when it is the one in flight. OK leaves its value in m_answer.
+    template<typename Send>
+    Answer request(RequestKind kind, std::int64_t subject, Send &&send, ArchiveError &error);
+    void abandonRequest() noexcept;
+    void ignoreAnswer(std::int64_t correlationId) noexcept;
+    void pollResponses();
+    std::chrono::nanoseconds messageTimeout() const noexcept;
+    static void onDescriptor(aeron_archive_recording_descriptor_t *descriptor, void *clientd) noexcept;
     void dropOrphans() noexcept;
     std::string replayHost(const std::string &resolved) const;
     std::shared_ptr<::aeron::Image> replayImage() const;
@@ -197,15 +214,18 @@ private:
     ArchiveSourceConfig m_config;
     std::shared_ptr<::aeron::Aeron> m_aeron;
     std::shared_ptr<client::aeron_transport::AeronFatalMonitor> m_monitor;
-    Invoker m_invoker;
     ArchiveMetrics *m_metrics;
     ArchiveSourceSeams m_seams;
     ExitAction m_exit;
 
-    std::unique_ptr<::aeron::archive::client::Context> m_context; // alive as long as the client (3.3)
-    std::shared_ptr<::aeron::archive::client::AeronArchive::AsyncConnect> m_async;
-    std::shared_ptr<::aeron::archive::client::AeronArchive> m_archive;
-    bool m_inCall = false;
+    std::unique_ptr<Connection> m_connection;
+    Request m_request;
+    std::int64_t m_answer = 0;
+    std::vector<Recording> m_listed; // the listing in flight
+    bool m_listingFailed = false;
+    // Requests nobody waits for any more (abandoned, or a StopReplay): their error answers are not the replay's.
+    std::array<std::int64_t, 8> m_ignored{};
+    std::size_t m_nextIgnored = 0;
 
     std::int64_t m_subscriptionRegistration = -1;
     std::shared_ptr<::aeron::Subscription> m_subscription;

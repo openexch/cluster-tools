@@ -23,13 +23,14 @@
 // Phases, in the cut's genesis order (the harness steps snapshot_genesis and start_tap_witness are not tool phases):
 //   me_genesis         ME EngineConfig FRESH; done when the ME epoch equals the plan's genesisId
 //   arm_money_journal  ADMIN SetMoneyJournal on; done when the feed report says journalEnabled
-//   core_genesis       CoreConfig 1 at the selected behaviour on the virgin ledger, then, with the plan's gate
+//   core_genesis       CoreConfig 1 at the selected behaviour on the virgin ledger, then CoreLimitsSet (the core takes no
+//                      deposit and no OPEN before it), then, with the plan's gate
 //                      OPEN_AT_GENESIS, the ADMIN OPEN of the global gate (retried until the bridge's bind of the ME
-//                      epoch is in the log); done at config 1, the selected behaviour, the plan's genesisId and the gate OPEN. With
+//                      epoch is in the log); done at config 1, the selected behaviour, the plan's genesisId, the planned
+//                      limits record and the gate OPEN. With
 //                      HELD_FOR_GO_LIVE nothing opens the gate: done at the same record with the gate held (SUSPENDED
 //                      with exactly the GENESIS reason) or OPEN (opened later by open_gate); any other gate is foreign
-//   configure_risk     a RiskConfigSet per plan row, then CoreLimitsSet; done when every row and the limits record read
-//                      back equal to the plan
+//   configure_risk     a RiskConfigSet per plan row; done when every row reads back equal to the plan
 //   fund               the TOOL deposits; done when the balances equal the funding table exactly and nothing is held
 //   verify_funded      a check, not a state: the funded balances, no hold, no order, the journal armed, the gate OPEN
 //                      (held or OPEN with HELD_FOR_GO_LIVE)
@@ -65,12 +66,14 @@ std::optional<Phase> phaseByName(const std::string &name);
 // GateState / GateReasons of the money schema (bit = GateReason value).
 inline constexpr std::uint8_t GATE_OPEN = 0;
 inline constexpr std::uint8_t GATE_SUSPENDED = 1;
+inline constexpr std::uint32_t GATE_REASON_ADMIN_BIT = 1u << 0;
 inline constexpr std::uint32_t GATE_REASON_GENESIS_BIT = 1u << 5;
 // The core has no forwarder or no bridge registered, 5 s after the genesis or after it lost one. It clears this reason
 // by itself once both are registered; an ADMIN OPEN meanwhile is refused with the reject reason below.
 inline constexpr std::uint32_t GATE_REASON_NO_MATCHING_BIT = 1u << 13;
 inline constexpr std::uint8_t REJECT_ME_LANE_INACTIVE = 41; // no bridge has bound the ME epoch in the core's log yet
 inline constexpr std::uint8_t REJECT_NO_MATCHING = 50;
+inline constexpr std::uint32_t GATE_REASON_BOOK_PENDING_BIT = 1u << 12; // a market whose book the ME has not reported yet
 
 struct MarketReport
 {
@@ -81,6 +84,8 @@ struct MarketReport
     std::int64_t minNotional = 0;
     std::int64_t maxNotional = 0;
     std::uint8_t haltedBy = 0; // raw HaltedBy, 0 = not halted
+    std::uint8_t gateState = GATE_SUSPENDED;
+    std::uint32_t gateReasons = 0;
 };
 
 struct CoreObserved
@@ -96,10 +101,7 @@ struct CoreObserved
     std::uint32_t configVersion = 0;
     std::uint32_t behaviorVersion = 0;
     std::int64_t genesisId = 0;
-    std::uint32_t limitsVersion = 0;
-    std::int64_t requestTtlMs = 0;
-    std::int32_t requestPerUserCap = 0;
-    std::int32_t orderEventRingCapacity = 0;
+    Limits limits;
     std::uint8_t gateState = GATE_SUSPENDED;
     std::uint32_t gateReasons = 0;
     std::vector<MarketReport> markets;
@@ -123,11 +125,21 @@ struct ActivationSeen
     std::string problem; // a record that exists but cannot be read
 };
 
+// The config one ME member has recorded, from its /metrics. Read once the genesis is activated.
+struct MatchObserved
+{
+    std::int32_t memberId = -1;
+    std::string configHash;
+    std::int64_t configVersion = 0;
+    std::string problem; // not empty: not read, and judges nothing
+};
+
 struct Observed
 {
     std::int64_t meEpoch = 0;
     CoreObserved core;
     ActivationSeen activation;
+    std::vector<MatchObserved> match;
 };
 
 enum class PhaseStatus : std::uint8_t
@@ -175,8 +187,34 @@ Assessment assess(const GenesisPlan &plan, const Observed &observed);
 // SHA-256 of every field of each versioned RiskConfigSet, in market id order, bound to this genesis.
 std::string catalogRiskDigest(const GenesisPlan &plan);
 
-// Compare the recorded catalog to the exact, normalized input. Empty means agreement.
+// Compare the recorded catalog to the exact, normalized input. Empty means agreement. For the phases up to activate.
 std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core);
+
+// A running exchange grows: a listing appends one market with its assets, and a CoreConfig or EngineConfig can raise the
+// versions. So after the activation the plan's rows must be the first ones, unchanged; what follows them are listed
+// markets with the next dense ids; the config version is at least the genesis one plus one per listed market; and the
+// behaviour and the wire ceiling are at least the genesis ones. Empty = holds.
+std::string coreGrowthIssue(const GenesisPlan &plan, const CoreObserved &core);
+
+// The same for every ME member that was read: its config hash is that of the plan's rows and the first of the core's
+// listed ones, at a config version that fits. A listed market the ME does not hold yet is one the core still reports as
+// BOOK_PENDING. Empty = holds.
+std::string matchGrowthIssue(const GenesisPlan &plan, const Observed &observed);
+
+// What was changed after the genesis ("markets were added after the genesis: 3 X2-USD"). Empty = the core holds exactly
+// the genesis record. For the verbs that judge or finish only a genesis.
+std::string changedAfterGenesis(const GenesisPlan &plan, const CoreObserved &core);
+
+// The activation record is of this genesis, and both clusters hold it.
+bool activatedGenesis(const GenesisPlan &plan, const Observed &observed);
+
+// The exchange was opened, so its risk rows and limits may be newer than the plan's. The core lists no market before
+// the first OPEN, so a listed market proves it while the gate is suspended.
+bool openedBefore(const GenesisPlan &plan, const CoreObserved &core);
+
+// The markets after the plan's as a JSON array: [{"marketId":3,"symbol":"X2-USD","state":"pending"}]. pending: the core
+// waits for the ME's book; open: orders pass the market's own gate; closed: any other reason holds it.
+std::string listedMarketsJson(const GenesisPlan &plan, const CoreObserved &core);
 
 // The precondition of a verb. Empty = may run. Otherwise the refusal line (it starts with NOT_EMPTY_REFUSAL or
 // NOT_A_PREFIX_REFUSAL) and the recovery line.
@@ -201,6 +239,7 @@ struct MemberBuild
     std::string problem;
     std::string health{};         // capability tokens, read from /health
     std::string meConfigHash{};   // unsigned decimal from the ME's /metrics for a catalog plan
+    std::string metrics{};        // the ME's /metrics body, read with meConfigHash
 };
 
 // The two services without which the core keeps its order entry closed (NO_MATCHING), as every core member's session
@@ -242,6 +281,17 @@ std::string gateRule(const GenesisPlan &plan, const CoreObserved &core);
 // The activation record's gate mode against the input's: empty = the same (or no record); otherwise the reason. A
 // genesis is judged with the mode it ran with, so a recomposed input can never re-judge a held genesis as an open one.
 std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &activation);
+
+// "version 1 orderRequestTtlMs 60000 ... maxOpenOrders 20000": every value of a limits record, in the core's order.
+std::string limitsText(const Limits &limits);
+
+// Every field in which the core's record is not the planned one, with both values (empty = equal).
+std::string limitsDifference(const Limits &recorded, const Limits &planned);
+
+// May a genesis of the plan go on over the core's record? Empty for the planned one, and for a later version that only
+// raises bounds, which is all the core takes before the first opening, while its open orders still fit the plan's ME
+// (openOrdersRule); otherwise the reason.
+std::string limitsRule(const Limits &recorded, const GenesisPlan &plan);
 
 // The check of verify_funded on the observed state (empty = passes).
 std::string fundedCheck(const GenesisPlan &plan, const Observed &observed);

@@ -3,6 +3,7 @@
 #include "cluster_tools/archive/TestSeams.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace cluster_tools { namespace archive {
 
@@ -25,6 +26,157 @@ ChainListing buildChain(std::vector<Recording> listed, std::int32_t journalStrea
     std::stable_sort(listing.recordings.begin(), listing.recordings.end(),
         [](const Recording &a, const Recording &b) { return a.key.recordingId < b.key.recordingId; });
     return listing;
+}
+
+namespace {
+
+// An unsigned decimal without a leading zero that fits an int64; advances `text` past it.
+bool takeNumber(std::string_view &text, std::int64_t &value) noexcept
+{
+    std::size_t digits = 0;
+    std::int64_t v = 0;
+    while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9')
+    {
+        const int d = text[digits] - '0';
+        if (v > (std::numeric_limits<std::int64_t>::max() - d) / 10)
+        {
+            return false;
+        }
+        v = 10 * v + d;
+        ++digits;
+    }
+    if (0 == digits || (digits > 1 && '0' == text[0]))
+    {
+        return false;
+    }
+    text.remove_prefix(digits);
+    value = v;
+    return true;
+}
+
+bool takeText(std::string_view &text, std::string_view expected) noexcept
+{
+    if (!text.starts_with(expected))
+    {
+        return false;
+    }
+    text.remove_prefix(expected.size());
+    return true;
+}
+
+}
+
+RecordingName recordingName(std::string_view originalChannel, std::string_view journal) noexcept
+{
+    RecordingName name;
+    const std::size_t query = originalChannel.find('?');
+    if (std::string_view::npos == query)
+    {
+        return name;
+    }
+    std::string_view rest = originalChannel.substr(query + 1);
+    std::string_view alias;
+    int aliases = 0;
+    for (;;)
+    {
+        const std::size_t bar = rest.find('|');
+        std::string_view param = rest.substr(0, bar);
+        if (takeText(param, "alias="))
+        {
+            alias = param; // by name: the archive writes the parameters back in any order
+            ++aliases;
+        }
+        if (std::string_view::npos == bar)
+        {
+            break;
+        }
+        rest.remove_prefix(bar + 1);
+    }
+    if (0 == aliases)
+    {
+        return name;
+    }
+    name.state = RecordingName::State::UNREADABLE;
+    std::int64_t start = 0, genesis = 0;
+    if (1 != aliases || journal.empty() || !takeText(alias, journal) || !takeText(alias, ".s") || !takeNumber(alias, start) || !takeText(alias, ".g") ||
+        !takeNumber(alias, genesis) || !alias.empty() || start < 1 || start == NO_END_SEQ || (0 == genesis && 1 != start))
+    {
+        return name;
+    }
+    return RecordingName{ RecordingName::State::NAMED, start, genesis };
+}
+
+const char *archiveWaitName(ArchiveWait wait) noexcept
+{
+    switch (wait)
+    {
+        case ArchiveWait::NONE: return "none";
+        case ArchiveWait::NEWEST_STOPPED: return "newest_stopped";
+        case ArchiveWait::NAME_MISSING: return "name_missing";
+        case ArchiveWait::NAME_UNREADABLE: return "name_unreadable";
+        case ArchiveWait::NAME_CONTRADICTED: return "name_contradicted";
+        case ArchiveWait::OLDER_STILL_ACTIVE: return "older_still_active";
+        case ArchiveWait::GENESIS_MIXED: return "genesis_mixed";
+    }
+    return "?";
+}
+
+AuthoritativeChain authoritativeChain(const std::vector<Recording> &chain, const std::vector<RecordingKey> &contradicted)
+{
+    AuthoritativeChain out;
+    std::int64_t end = NO_END_SEQ;
+    std::int64_t genesis = 0;
+    for (std::size_t i = chain.size(); i-- > 0;)
+    {
+        Recording r = chain[i];
+        const bool newest = i + 1 == chain.size();
+        const auto refuse = [&](ArchiveWait why) {
+            out.wait = why;
+            out.key = r.key;
+            out.recordings.clear();
+            return out;
+        };
+        if (newest && !r.active() && !disabled(Rule::AUTHORITY_NEWEST_MUST_RUN))
+        {
+            return refuse(ArchiveWait::NEWEST_STOPPED);
+        }
+        if (!r.name.named())
+        {
+            return refuse(RecordingName::State::MISSING == r.name.state ? ArchiveWait::NAME_MISSING
+                                                                        : ArchiveWait::NAME_UNREADABLE);
+        }
+        if (disabled(Rule::AUTHORITY_END_SEQ))
+        {
+            out.recordings.push_back(r); // RED shape: every recording is read to its end
+            continue;
+        }
+        if (r.name.start >= end)
+        {
+            continue; // a newer recording starts at or before this one: nothing is left to it
+        }
+        if (std::find(contradicted.begin(), contradicted.end(), r.key) != contradicted.end())
+        {
+            return refuse(ArchiveWait::NAME_CONTRADICTED);
+        }
+        if (!newest && r.active())
+        {
+            return refuse(ArchiveWait::OLDER_STILL_ACTIVE);
+        }
+        if (0 != genesis && 0 != r.name.genesis && genesis != r.name.genesis)
+        {
+            return refuse(ArchiveWait::GENESIS_MIXED);
+        }
+        genesis = 0 != genesis ? genesis : r.name.genesis;
+        r.endSeq = end;
+        end = r.name.start;
+        out.recordings.push_back(r);
+        if (1 == end)
+        {
+            break; // nothing older can speak any more, whatever it is
+        }
+    }
+    std::reverse(out.recordings.begin(), out.recordings.end());
+    return out;
 }
 
 const char *recordingVerdictName(RecordingVerdict verdict) noexcept

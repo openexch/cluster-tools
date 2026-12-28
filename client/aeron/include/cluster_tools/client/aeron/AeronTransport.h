@@ -1,6 +1,7 @@
 #ifndef CLUSTER_TOOLS_CLIENT_AERON_AERON_TRANSPORT_H
 #define CLUSTER_TOOLS_CLIENT_AERON_AERON_TRANSPORT_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <FragmentAssembler.h>
 
 #include "cluster_tools/client/Protocol.h"
+#include "cluster_tools/client/TestSeams.h"
 #include "cluster_tools/client/Transport.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
 
@@ -87,71 +89,34 @@ public:
 
     // ---------------------------------------------------------------- egress
 
-    bool addEgressSubscription(const std::string &channel, std::int32_t streamId)
+    // The market data subscription gets the same channel string. A fixed port ties the two together by itself. With port 0
+    // the driver ties them only through a channel tag, and without one the second subscription fails. Every process on
+    // the host can use the same driver, and two sessions with one tag would read each other's frames, so the tag is new
+    // for every session and comes from the driver's own sequence of ids.
+    bool addEgressSubscription(const std::string &channel, std::int32_t streamId, bool sharable)
     {
         closeEgressSubscription();
-        m_subscriptionChannel = channel;
-        m_subscriptionStreamId = streamId;
-        try
+        m_channel = withoutTags(channel);
+        if (sharable && hasPortZero(m_channel))
         {
-            m_subscriptionRegistration = m_aeron->addSubscription(channel, streamId);
-            m_subscriptionStatus = Registration::PENDING;
-            return true;
+            const std::int64_t tag = test_seams::disabled(test_seams::STREAM_SESSION_TAG) ? 7 : nextCorrelationId();
+            m_channel += "|tags=" + std::to_string(tag);
         }
-        catch (const std::exception &e)
-        {
-            m_error = std::string("addSubscription(") + channel + "): " + e.what();
-            m_subscriptionStatus = Registration::FAILED;
-            return false;
-        }
+        return start(m_egress, m_channel, streamId, "egress subscription");
     }
 
-    Registration egressSubscriptionStatus()
-    {
-        if (Registration::PENDING == m_subscriptionStatus)
-        {
-            try
-            {
-                m_subscription = m_aeron->findSubscription(m_subscriptionRegistration);
-                if (m_subscription)
-                {
-                    m_subscriptionStatus = Registration::READY;
-                    m_subscriptionRegistration = -1;
-                }
-            }
-            catch (const std::exception &e)
-            {
-                m_error = std::string("egress subscription: ") + e.what();
-                m_subscriptionRegistration = -1;
-                m_subscriptionStatus = Registration::FAILED;
-                if (isTransientRegistrationError(e))
-                {
-                    // Re-issue; the client's connect deadline bounds the retries.
-                    try
-                    {
-                        m_subscriptionRegistration = m_aeron->addSubscription(m_subscriptionChannel, m_subscriptionStreamId);
-                        m_subscriptionStatus = Registration::PENDING;
-                        m_transientRetries++;
-                    }
-                    catch (const std::exception &again)
-                    {
-                        m_error = std::string("egress subscription retry: ") + again.what();
-                    }
-                }
-            }
-        }
-        return m_subscriptionStatus;
-    }
+    Registration egressSubscriptionStatus() { return advance(m_egress); }
 
+    // Without the tag: a publisher that took it over from this channel would be found by it in its own driver.
     std::string resolvedEgressChannel() const
     {
-        if (!m_subscription)
+        if (!m_egress.subscription)
         {
             return {};
         }
         try
         {
-            return m_subscription->tryResolveChannelEndpointPort();
+            return withoutTags(m_egress.subscription->tryResolveChannelEndpointPort());
         }
         catch (const std::exception &)
         {
@@ -161,22 +126,17 @@ public:
 
     void closeEgressSubscription()
     {
-        if (m_subscriptionRegistration >= 0)
-        {
-            m_abandonedSubscriptions.push_back(m_subscriptionRegistration);
-            m_subscriptionRegistration = -1;
-        }
+        close(m_marketData);
+        close(m_egress);
         m_boundImage.reset();
         m_boundImageSessionId = 0;
-        m_subscription.reset();
-        m_subscriptionStatus = Registration::FAILED;
         makeAssembler();
     }
 
     template<typename Handler>
     int pollEgress(Handler &&handler, int fragmentLimit)
     {
-        if (!m_subscription)
+        if (!m_egress.subscription)
         {
             return 0;
         }
@@ -195,7 +155,7 @@ public:
             }
         } reset{ *this };
         m_inPoll = true;
-        return m_subscription->poll(m_pollHandler, fragmentLimit);
+        return m_egress.subscription->poll(m_pollHandler, fragmentLimit);
     }
 
     // Drops every partial reassembly, effective for the NEXT fragment, also when called from
@@ -208,13 +168,13 @@ public:
 
     bool isEgressImageClosed(std::int32_t imageSessionId)
     {
-        if (!m_subscription)
+        if (!m_egress.subscription)
         {
             return true;
         }
         if (!m_boundImage || m_boundImageSessionId != imageSessionId)
         {
-            m_boundImage = m_subscription->imageBySessionId(imageSessionId);
+            m_boundImage = m_egress.subscription->imageBySessionId(imageSessionId);
             m_boundImageSessionId = imageSessionId;
             if (!m_boundImage)
             {
@@ -222,6 +182,87 @@ public:
             }
         }
         return m_boundImage->isClosed();
+    }
+
+    // ---------------------------------------------------------------- market data
+
+    // The assembler keeps one buffer per image and lives as long as the subscription. A buffer grows to the largest
+    // message once. A message starts only at its first fragment, which discards what an earlier one left behind.
+    bool addMarketDataSubscription(std::int32_t streamId)
+    {
+        close(m_marketData);
+        m_marketDataAssembler = std::make_unique<::aeron::FragmentAssembler>(
+            [this](::aeron::concurrent::AtomicBuffer &buffer, ::aeron::util::index_t offset,
+                ::aeron::util::index_t length, ::aeron::concurrent::logbuffer::Header &header)
+            {
+                if (nullptr != m_marketDataSink)
+                {
+                    m_marketDataSink(m_marketDataContext, EgressFragment{
+                        buffer.buffer() + offset, static_cast<std::size_t>(length), header.sessionId() });
+                }
+            });
+        m_marketDataHandler = m_marketDataAssembler->handler();
+        return start(m_marketData, m_channel, streamId, "market data subscription");
+    }
+
+    Registration marketDataSubscriptionStatus() { return advance(m_marketData); }
+
+    // The subscription is never closed from inside the handler: ClusterClient defers a close to the end of the poll.
+    template<typename Handler>
+    int pollMarketData(Handler &&handler, int fragmentLimit)
+    {
+        if (!m_marketData.subscription)
+        {
+            return 0;
+        }
+        using H = std::remove_reference_t<Handler>;
+        m_marketDataContext = const_cast<void *>(static_cast<const void *>(&handler));
+        m_marketDataSink = [](void *context, const EgressFragment &fragment) { (*static_cast<H *>(context))(fragment); };
+        struct Reset
+        {
+            AeronTransport &t;
+            ~Reset()
+            {
+                t.m_marketDataSink = nullptr;
+                t.m_marketDataContext = nullptr;
+            }
+        } reset{ *this };
+        return m_marketData.subscription->poll(m_marketDataHandler, fragmentLimit);
+    }
+
+    bool isMarketDataConnected() const
+    {
+        return m_marketData.subscription && m_marketData.subscription->isConnected();
+    }
+
+    static bool hasPortZero(const std::string &channel)
+    {
+        const std::size_t at = channel.find("endpoint=");
+        return std::string::npos != at && channel.substr(at, channel.find('|', at) - at).ends_with(":0");
+    }
+
+    // "aeron:udp?endpoint=h:1|tags=7" -> "aeron:udp?endpoint=h:1"
+    static std::string withoutTags(const std::string &channel)
+    {
+        const std::size_t query = channel.find('?');
+        if (std::string::npos == query)
+        {
+            return channel;
+        }
+        std::string out = channel.substr(0, query);
+        char separator = '?';
+        for (std::size_t from = query + 1; from <= channel.size();)
+        {
+            const std::size_t to = std::min(channel.find('|', from), channel.size());
+            const std::string param = channel.substr(from, to - from);
+            if (!param.starts_with("tags="))
+            {
+                out += separator + param;
+                separator = '|';
+            }
+            from = to + 1;
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------- ingress
@@ -353,6 +394,83 @@ public:
     std::uint64_t transientRetries() const { return m_transientRetries; }
 
 private:
+    struct AsyncSubscription
+    {
+        std::string channel;
+        std::int32_t streamId = 0;
+        const char *name = "";
+        std::int64_t registration = -1;
+        Registration status = Registration::FAILED;
+        std::shared_ptr<::aeron::Subscription> subscription;
+    };
+
+    bool start(AsyncSubscription &s, const std::string &channel, std::int32_t streamId, const char *name)
+    {
+        s.channel = channel;
+        s.streamId = streamId;
+        s.name = name;
+        try
+        {
+            s.registration = m_aeron->addSubscription(channel, streamId);
+            s.status = Registration::PENDING;
+            return true;
+        }
+        catch (const std::exception &e)
+        {
+            m_error = std::string("addSubscription(") + channel + "): " + e.what();
+            s.status = Registration::FAILED;
+            return false;
+        }
+    }
+
+    Registration advance(AsyncSubscription &s)
+    {
+        if (Registration::PENDING == s.status)
+        {
+            try
+            {
+                s.subscription = m_aeron->findSubscription(s.registration);
+                if (s.subscription)
+                {
+                    s.status = Registration::READY;
+                    s.registration = -1;
+                }
+            }
+            catch (const std::exception &e)
+            {
+                m_error = std::string(s.name) + ": " + e.what();
+                s.registration = -1;
+                s.status = Registration::FAILED;
+                if (isTransientRegistrationError(e))
+                {
+                    // Re-issue; the client's connect deadline bounds the retries.
+                    try
+                    {
+                        s.registration = m_aeron->addSubscription(s.channel, s.streamId);
+                        s.status = Registration::PENDING;
+                        m_transientRetries++;
+                    }
+                    catch (const std::exception &again)
+                    {
+                        m_error = std::string(s.name) + " retry: " + again.what();
+                    }
+                }
+            }
+        }
+        return s.status;
+    }
+
+    void close(AsyncSubscription &s)
+    {
+        if (s.registration >= 0)
+        {
+            m_abandonedSubscriptions.push_back(s.registration);
+            s.registration = -1;
+        }
+        s.subscription.reset();
+        s.status = Registration::FAILED;
+    }
+
     struct Slot
     {
         std::int64_t registration = -1;
@@ -443,11 +561,9 @@ private:
     std::int64_t m_fallbackCorrelation = 1LL << 62;
 
     std::uint64_t m_transientRetries = 0;
-    std::string m_subscriptionChannel;
-    std::int32_t m_subscriptionStreamId = 0;
-    std::int64_t m_subscriptionRegistration = -1;
-    Registration m_subscriptionStatus = Registration::FAILED;
-    std::shared_ptr<::aeron::Subscription> m_subscription;
+    AsyncSubscription m_egress;
+    AsyncSubscription m_marketData;
+    std::string m_channel; // of both subscriptions
     std::shared_ptr<::aeron::Image> m_boundImage;
     std::int32_t m_boundImageSessionId = 0;
 
@@ -457,6 +573,11 @@ private:
     bool m_inPoll = false;
     void (*m_sink)(void *, const EgressFragment &) = nullptr;
     void *m_sinkContext = nullptr;
+
+    std::unique_ptr<::aeron::FragmentAssembler> m_marketDataAssembler;
+    ::aeron::fragment_handler_t m_marketDataHandler;
+    void (*m_marketDataSink)(void *, const EgressFragment &) = nullptr;
+    void *m_marketDataContext = nullptr;
 
     std::vector<Slot> m_publications;
     std::vector<std::int64_t> m_abandonedPublications;

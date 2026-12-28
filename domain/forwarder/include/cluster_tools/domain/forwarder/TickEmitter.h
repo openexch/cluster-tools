@@ -20,6 +20,9 @@
 //   E9 the candidate is validated before the offer; a failure breaks the ladder and counts refused
 //   E10 at most one offer per T_cap per market except retries and re-offers
 //   E11 pending age: the age of a change the emitter may send and has not; 0 while BROKEN, EMPTY or gated
+//   E12 a market without a snapshot for SNAPSHOT_OVERDUE_NS has a closed gate of its own: whatever asks for an offer
+//      (a change, a retry, a due edge, the E7 re-offer) is held, counted once per episode (suppressed{snapshot_overdue}),
+//      until the next accepted snapshot. The core takes any version above its own, so an old book must not reach it
 // 6.0: every slot field's set / reset event is in the contract table; lastOffered and windowEnd are never reset
 // in-process by design (versions are log positions and grow across ME restarts and failovers).
 
@@ -40,6 +43,7 @@ enum class TickSuppressed : std::uint8_t
     UNBOUND,
     UNREGISTERED,
     VERSION_NOT_ABOVE,
+    SNAPSHOT_OVERDUE,
     COUNT
 };
 
@@ -129,6 +133,7 @@ private:
         bool pending = false;               // E11: firstUnofferedNs is meaningful (a clock value of 0 is legal)
         std::int64_t firstUnofferedNs = 0;
         bool episode[2] = { false, false }; // suppressedEpisode{unregistered, unbound}
+        bool overdueEpisode = false;        // E12
         TickCandidate trailingSet;          // RED shape TICK_TRAILING_NEWEST only: the state that set the flag
         TickSlotCounters counters;
     };

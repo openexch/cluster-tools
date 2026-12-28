@@ -112,9 +112,9 @@ TEST_CASE("IdleModeTest.backoffIsTheProcessPolicyUnchanged")
 {
     CHECK(idlePolicyFor(IdleMode::BACKOFF, FORWARDER_IDLE) == FORWARDER_IDLE);
     CHECK(idlePolicyFor(IdleMode::BACKOFF, BRIDGE_IDLE) == BRIDGE_IDLE);
-    // today's two policies, pinned (the default must change nothing)
+    // the two policies, pinned: a fill waits at most one park on the bridge, as an order does on the forwarder
     CHECK(FORWARDER_IDLE == IdlePolicy{ 100, 100, 100'000L, false });
-    CHECK(BRIDGE_IDLE == IdlePolicy{ 0, 10, 1'000'000L, false });
+    CHECK(BRIDGE_IDLE == IdlePolicy{ 100, 100, 100'000L, false });
     // sleep: no spin, no yield, 1 ms park, whatever the process; busy_spin: never yields or parks
     for (const IdlePolicy own : { FORWARDER_IDLE, BRIDGE_IDLE })
     {

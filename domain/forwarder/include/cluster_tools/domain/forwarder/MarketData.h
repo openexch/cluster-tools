@@ -5,7 +5,7 @@
 #include <cstdint>
 
 // MarketData - the value types of the MarketTick producer and the one definition of
-// "malformed" for the ME book egress (C7). Pure: no SBE, no Aeron, no allocation.
+// "malformed" for the ME market data stream (C7). Pure: no SBE, no Aeron, no allocation.
 //
 // The codec (adapters/sbe ForwarderCodec) fills a BookFrame / TradeFrame from the wire with RAW reads: every enum
 // is a raw byte, the group block lengths and counts are the STATED ones, and `lengthOk` says whether the stated
@@ -15,12 +15,14 @@
 
 namespace cluster_tools { namespace domain { namespace forwarder {
 
-inline constexpr int TICK_MARKETS = 5;               // default for the original five-market deployment
-inline constexpr int MAX_TICK_MARKETS = 64;         // behaviour 5 catalog capacity, dense IDs 1..N
+inline constexpr int MAX_TICK_MARKETS = 64;         // behaviour 5 catalog capacity, dense IDs 1..64
 inline constexpr int LADDER_LEVELS = 20;             // MarketPublisher TOP_LEVELS (MP:34)
 inline constexpr int LADDER_SLOTS = 40;              // 4.1 rule 2: NEW before DELETE holds 21+ levels mid frame
 inline constexpr int DELTA_MAX_CHANGES = 80;         // MAX_BOOK_LEVELS * 4 (MP:835)
 inline constexpr std::int64_t T_CAP_NS = 100'000'000; // leading plus trailing edge per market
+// The ME sends a full book of every listed market every 10 s, traded or not. Three missed ones: the market's book is
+// not trusted any more, no tick is made from it and the tick readiness names the market.
+inline constexpr std::int64_t SNAPSHOT_OVERDUE_NS = 30'000'000'000;
 
 // order-schema enums, RAW (OS:21-24, OS:37-41)
 inline constexpr std::uint8_t BOOK_SIDE_BID = 0;
@@ -31,15 +33,14 @@ inline constexpr std::uint8_t BOOK_UPDATE_UPDATE = 1;
 inline constexpr std::uint8_t BOOK_UPDATE_DELETE = 2;
 inline constexpr std::uint8_t BOOK_UPDATE_MAX = 2;   // a raw updateType above this is malformed
 
-// The exact stated sizes of order schema v14 (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated
+// The exact stated sizes of order schema v15 (pinned by CodecLayoutTest and ForwarderCodec.cpp against the generated
 // codecs): a frame stating any other root or entry block is malformed, larger ones included (no extension skipping).
-// Order schema v13 ends both book roots with clusterTimeUs (int64): 36 -> 44 and 44 -> 52.
+// Every root starts with the leadership term and the epoch of the sender (int64 each).
 inline constexpr std::uint16_t SNAPSHOT_BLOCK_LENGTH = 44;
 inline constexpr std::uint16_t DELTA_BLOCK_LENGTH = 52;
-inline constexpr std::uint16_t TRADE_BATCH_BLOCK_LENGTH = 12;
+inline constexpr std::uint16_t LAST_TRADE_BLOCK_LENGTH = 44;
 inline constexpr std::uint16_t SNAPSHOT_ENTRY_LENGTH = 20;
 inline constexpr std::uint16_t DELTA_ENTRY_LENGTH = 22;
-inline constexpr std::uint16_t TRADE_BATCH_ENTRY_LENGTH = 89;
 
 enum class Malformed : std::uint8_t
 {
@@ -94,19 +95,16 @@ struct BookFrame
     BookChange changes[DELTA_MAX_CHANGES];
 };
 
-// A decoded 26 TradeExecutionBatch reduced to what the tick producer needs: the highest tradeId and its price.
+// A decoded 30 LastTrade: the newest trade of one market.
 struct TradeFrame
 {
     bool marketReadable = false;
-    bool lengthOk = false;
-    bool entryInvalid = false;             // some entry has tradeId <= 0 or price <= 0
+    bool lengthOk = false;                 // header + block, and nothing after it
     Malformed malformed = Malformed::NONE;
     std::int32_t marketId = 0;
     std::uint16_t headerBlockLength = 0;
-    std::uint16_t entryBlockLength = 0;
-    std::uint16_t statedCount = 0;
-    std::int64_t maxTradeId = 0;           // 0 when the batch holds no trade
-    std::int64_t priceAtMax = 0;
+    std::int64_t tradeId = 0;
+    std::int64_t price = 0;
 };
 
 // MarketTick 60 (money-schema), the fields of the wire frame.
@@ -124,7 +122,7 @@ struct MarketTick
 // The one rule of 4.2. NONE = well formed. A 22 with bookVersion 0 and two empty groups is well formed here (rule U is
 // the ladder's decision); with a non-empty group it is VERSION.
 Malformed validateBookFrame(const BookFrame &frame) noexcept;
-// 26: a malformed batch is dropped whole (nothing of it is used).
+// 30: a malformed frame is dropped whole (nothing of it is used).
 Malformed validateTradeFrame(const TradeFrame &frame) noexcept;
 
 }}}

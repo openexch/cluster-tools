@@ -64,7 +64,7 @@ struct ForwarderCounters
     std::uint64_t coreFutureTerm = 0;
     std::uint64_t coreMalformed = 0;
     std::uint64_t dispatchSeqBelowOne = 0; // 104/105 frames refused for an entry with dispatchSeq < 1
-    std::uint64_t unknownTemplate[2][TEMPLATE_BUCKETS] = {}; // the frame that halted the agent (F11_UNKNOWN_FRAME), or a 101 naming another request
+    std::uint64_t unknownTemplate[2][TEMPLATE_BUCKETS] = {}; // the frame that halted the agent (F11_UNKNOWN_FRAME), a market data frame it cannot read, or a 101 naming another request
     std::uint64_t coreControlFrames = 0; // OrderFault / ConfigApplied on CH_CONTROL: counted, dropped
     std::uint64_t coreKnownIgnored = 0;  // 12 / 22 / 13 / 24 / 21 before the channel mask applies, an AdminAck not ours
 
@@ -77,8 +77,6 @@ struct ForwarderCounters
     std::uint64_t pendingEnds = 0;
 
     // The agent's own book / tick counters (the ladders and the emitter keep theirs)
-    std::uint64_t meStaleTerm = 0;          // forwarder_me_stale_term_total: 22 / 25 / 26 of an ended ME term
-    std::uint64_t meKnownIgnored[3] = {};   // forwarder_me_frames_total{template="23|24|27"}
     std::uint64_t tickRejected[3] = {};     // forwarder_tick_rejected_total{reason="unregistered|unauthorized|other"} (7.3)
 
     // The start check (StartCheck.h)

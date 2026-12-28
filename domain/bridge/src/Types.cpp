@@ -27,9 +27,11 @@ const char *fenceTriggerName(FenceTrigger trigger) noexcept
         case FenceTrigger::SETTLE_REJECTED_GAP: return "settle_rejected_gap";
         case FenceTrigger::SETTLE_REJECTED_UNBOUND: return "settle_rejected_unbound";
         case FenceTrigger::SETTLE_REJECTED_EPOCH: return "settle_rejected_epoch";
+        case FenceTrigger::SETTLE_REJECTED_DIFFERS: return "settle_rejected_differs";
         case FenceTrigger::REPORT_LOSS: return "report_loss";
         case FenceTrigger::REPORT_EPOCH_CHANGED: return "report_epoch_changed";
         case FenceTrigger::REPORT_CURSOR_REGRESSED: return "report_cursor_regressed";
+        case FenceTrigger::REPORT_DIFFERS: return "report_differs";
         case FenceTrigger::LANE_AHEAD: return "lane_ahead";
         case FenceTrigger::COUNT: break;
     }
@@ -59,6 +61,7 @@ const char *bridgeHaltName(BridgeHalt halt) noexcept
         case BridgeHalt::SOURCE_SCHEMA: return "SOURCE_SCHEMA";
         case BridgeHalt::CORE_REFUSED: return "CORE_REFUSED";
         case BridgeHalt::CORE_BEHIND: return "CORE_BEHIND";
+        case BridgeHalt::CORE_COMPARES_NOTHING: return "CORE_COMPARES_NOTHING";
     }
     return "?";
 }
@@ -107,6 +110,7 @@ const char *badReasonLabel(BadReason reason) noexcept
         case BadReason::MALFORMED_EXTENT: return "malformed_extent";
         case BadReason::STALE_EPOCH_PREFIX: return "stale_epoch_prefix";
         case BadReason::FOREIGN_JOURNAL_HEAD: return "foreign_journal_head";
+        case BadReason::OTHER_HISTORY: return "other_history";
         case BadReason::COUNT: break;
     }
     return "?";
@@ -118,6 +122,7 @@ const char *haltDetailName(HaltDetail detail) noexcept
     {
         case HaltDetail::NONE: return "NONE";
         case HaltDetail::FOREIGN_JOURNAL_HEAD: return "FOREIGN_JOURNAL_HEAD";
+        case HaltDetail::CURSOR_ENTRY_DIFFERS: return "CURSOR_ENTRY_DIFFERS";
     }
     return "?";
 }
@@ -132,6 +137,7 @@ const char *frameKindLabel(FrameKind kind) noexcept
         case FrameKind::K64: return "64";
         case FrameKind::K67: return "67";
         case FrameKind::K68: return "68";
+        case FrameKind::K69: return "69";
         case FrameKind::COUNT: break;
     }
     return "?";
@@ -147,6 +153,7 @@ FrameKind frameKindOf(std::uint16_t moneyTemplate) noexcept
         case 64: return FrameKind::K64;
         case 67: return FrameKind::K67;
         case 68: return FrameKind::K68;
+        case 69: return FrameKind::K69;
         default: return FrameKind::COUNT;
     }
 }
@@ -161,6 +168,7 @@ const char *deferReasonLabel(DeferReason reason) noexcept
         case DeferReason::RING_FULL: return "ring_full";
         case DeferReason::KEYTABLE_FULL: return "keytable_full";
         case DeferReason::CLOSED: return "closed";
+        case DeferReason::CURSOR_ENTRY: return "cursor_entry";
         case DeferReason::COUNT: break;
     }
     return "?";

@@ -97,14 +97,17 @@ Admission admitFrame(const JournalProfile &profile, std::uint8_t flags, const st
     const std::uint16_t templateId = readLe16(bytes + 2);
     const std::uint16_t schemaId = readLe16(bytes + 4);
     const std::uint16_t version = readLe16(bytes + 6);
-    // Row 3: the profile's schema and version only (ME: schema 3 or 1 is loud).
-    if ((profile.schemaId != schemaId || profile.schemaVersion != version) && !disabled(Rule::PEEK_SCHEMA))
+    // Row 3: the profile's schema and its versions only (ME: schema 3 or 1 is loud).
+    if ((profile.schemaId != schemaId || version < profile.schemaVersionMin || version > profile.schemaVersion) &&
+        !disabled(Rule::PEEK_SCHEMA))
     {
         result.refusal = Refusal::SCHEMA;
         return result;
     }
-    // Row 4: the profile's templates (ME: 1..5).
-    if ((templateId < 1 || templateId > profile.templateCount) && !disabled(Rule::PEEK_TEMPLATE))
+    // Row 4: the profile's templates at the frame's version (ME: 1..5, and 6 from version 3).
+    const bool known = disabled(Rule::PEEK_TEMPLATE_SINCE) ? 0 != profile.blockFor(templateId)
+                                                           : profile.hasTemplate(templateId, version);
+    if (!known && !disabled(Rule::PEEK_TEMPLATE))
     {
         result.refusal = Refusal::TEMPLATE;
         return result;

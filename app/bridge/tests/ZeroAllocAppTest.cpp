@@ -101,9 +101,6 @@ TEST_CASE("ZeroAllocAppTest.zeroAllocDutyIteration")
     std::vector<std::uint8_t> real62(8192);
     const std::size_t n62 = codec.encodeTradeBatch(staged.data(), staged.size(), real62.data(), real62.size(), MONEY_WIRE_LOWEST);
     REQUIRE(n62 > 0);
-    std::int64_t tradeId = 0;
-    std::memcpy(&tradeId, trade.data() + 8 + 24, 8); // Trade.tradeId (schema 4: journalSeq, meEpoch, egressSeq first)
-    const Bytes ack = settlementAppliedFrame(tradeId);
     for (int i = 0; i < 10'000; ++i)
     {
         if (0 == i % 50 && written < 200 + 10'000)
@@ -129,10 +126,6 @@ TEST_CASE("ZeroAllocAppTest.zeroAllocDutyIteration")
         }
         g_count.store(false);
         allocations += g_allocations.load();
-        if (5 == i % 10)
-        {
-            r.inject(ack, r.term); // SettlementApplied for the in-flight trade id (harness work)
-        }
         r.collectOffers();
         r.core.commit();
     }

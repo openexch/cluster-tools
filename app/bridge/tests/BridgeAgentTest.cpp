@@ -181,36 +181,6 @@ TEST_CASE("BridgeAgentTest.twoLeaderChangesAndTwoSessionLossesInOneRun")
     CHECK(r.core.gapRejects == 0);
 }
 
-TEST_CASE("BridgeAgentTest.stateChangeInsideTheInvokerOnlyRecords")
-{
-    AppRig r(1);
-    SimRecording &rec = r.journal(0, 1, 10);
-    r.bringUp();
-    REQUIRE(r.runUntil([&] { return r.core.cursor == 10; }));
-    r.loseImage();
-    r.step();
-    REQUIRE(r.client->state() == cl::ClientState::AWAIT_NEW_LEADER);
-    const std::uint64_t downsBefore = r.agent->counters().sessionDowns;
-    // a blocked archive call: the invoker runs while the client's NEW_LEADER_TIMEOUT expires
-    r.sources.duringDoWork = [&] {
-        for (int i = 0; i < 600; ++i)
-        {
-            r.t.now += 10 * MS;
-            r.agent->invoke();
-        }
-    };
-    r.step();
-    CHECK(r.client->state() == cl::ClientState::CLOSED);
-    const bool noDomainCallInInvoker = 0 == r.agent->domainCallsInsideInvoker();
-    CHECK(noDomainCallInInvoker); // LINK_MACHINE_IN_CALLBACK RED: "domain call inside the invoker"
-    CHECK(r.agent->counters().sessionDowns == downsBefore);
-    r.step();
-    CHECK(r.agent->counters().sessionDowns == downsBefore + 1); // delivered in step 2 of the next iteration
-    CHECK(r.agent->invokes() == 600);
-    appendJournal(r.archive(0), rec, 11, 20);
-    REQUIRE(r.runUntil([&] { return r.core.cursor == 20; }));
-}
-
 TEST_CASE("BridgeAgentTest.delayedAdminAckStillRegisters")
 {
     AppRig r(1);
@@ -355,7 +325,7 @@ TEST_CASE("BridgeAgentTest.stampsTheVersionTheCoreWrites")
     // build's version, so the frame is one the agent counts, not one it halts on.
     const std::size_t before = r.frames.size();
     r.holdEgress = true;
-    Bytes next = settlementAppliedFrame(1);
+    Bytes next = orderRejectFrame(61, 18);
     next[6]++;
     r.inject(next, r.term);
     appendJournal(r.archive(0), recording, 6, 9);
@@ -416,6 +386,27 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityRetriesUntilTheOldSessionTimesOut")
     CHECK(r.agent->counters().sessionUps == 1);
 }
 
+TEST_CASE("BridgeAgentTest.theIdentityIsTakenSoonAfterItIsFree")
+{
+    // Nothing is fed from the end of the old session to the registration of the new one
+    for (bool coreCloses : { false, true })
+    {
+        for (int heldMs = 10'000; heldMs <= 18'000; heldMs += 700)
+        {
+            CAPTURE(coreCloses);
+            CAPTURE(heldMs);
+            AppRig r(1);
+            r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
+            r.closeOnDuplicate = coreCloses;
+            r.duplicateUntilNs = r.t.now + heldMs * MS;
+            r.journal(0, 1, 5);
+            r.agent->start();
+            REQUIRE(r.runUntil([&] { return app::CoreLink::C3_REGISTERED == r.agent->link(); }, 45 * SECOND));
+            CHECK(r.t.now - r.duplicateUntilNs <= 1'500 * MS);
+        }
+    }
+}
+
 TEST_CASE("BridgeAgentTest.duplicateIdentityPastTheBoundExits78")
 {
     // a genuine duplicate BRIDGE_INSTANCE_ID: the identity stays held; after the 60 s bound (2 x the 10 s core session
@@ -432,6 +423,37 @@ TEST_CASE("BridgeAgentTest.duplicateIdentityPastTheBoundExits78")
     CHECK(78 == r.agent->stopReason().exitCode);
     CHECK(std::string(r.agent->stopReason().code) == "F8_DUPLICATE_IDENTITY");
     CHECK(r.agent->counters().sessionUps == 0);
+}
+
+TEST_CASE("BridgeAgentTest.aDuplicateIdentityTheCoreClosesEachTimeExits78")
+{
+    // The core closes the session right behind its refusal: next to no connected time adds up, and yet the core is there
+    AppRig r(1);
+    r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
+    r.closeOnDuplicate = true;
+    r.duplicateUntilNs = r.t.now + 3600 * SECOND;
+    r.journal(0, 1, 5);
+    r.agent->start();
+    r.runFor(45 * SECOND);
+    CHECK_FALSE(r.agent->stopped());
+    r.runFor(45 * SECOND);
+    const bool duplicateExits78 = r.agent->stopped() && 78 == r.agent->stopReason().exitCode &&
+        std::string(r.agent->stopReason().code) == "F8_DUPLICATE_IDENTITY";
+    CHECK(duplicateExits78);
+    CHECK(r.agent->counters().sessionUps == 0);
+}
+
+TEST_CASE("BridgeAgentTest.aShortOverlapTheCoreClosesEachTimeRegisters")
+{
+    // The previous process's session lives up to 10 s after a crash, and an election starts that time anew
+    AppRig r(1);
+    r.reg = AppRig::Reg::DUPLICATE_IDENTITY;
+    r.closeOnDuplicate = true;
+    r.duplicateUntilNs = r.t.now + 25 * SECOND;
+    r.journal(0, 1, 5);
+    r.agent->start();
+    CHECK(r.runUntil([&] { return r.core.cursor == 5; }, 60 * SECOND));
+    CHECK_FALSE(r.agent->stopped());
 }
 
 TEST_CASE("BridgeAgentTest.duplicateIdentitySurvivesALongCoreOutage")
@@ -643,7 +665,7 @@ TEST_CASE("BridgeAgentTest.malformedEgressIsCountedNotRelabelled")
     CHECK(BridgeMetrics::get(r.agent->metrics().reportInvalid) == invalidBefore + 1);
 }
 
-TEST_CASE("BridgeAgentTest.sessionLossReconnectsWithBackoff")
+TEST_CASE("BridgeAgentTest.sessionLossReconnectsAtAConstantPace")
 {
     AppRig r(1);
     SimRecording &rec = r.journal(0, 1, 10);
@@ -664,14 +686,14 @@ TEST_CASE("BridgeAgentTest.sessionLossReconnectsWithBackoff")
     REQUIRE(cycleStarts.size() >= 4);
     const bool sessionDownOnce = 1 == r.agent->counters().sessionDowns;
     CHECK(sessionDownOnce); // RECONNECT_WITHOUT_SESSION_DOWN RED: the domain keeps its query
-    // the waits between cycles grow (1, 2, 4 s backoff after each exhausted cycle)
+    // one connect cycle is the same every time (the client's own attempts); the wait after it does not grow
     std::vector<std::int64_t> gaps;
     for (std::size_t i = 1; i < cycleStarts.size(); ++i)
     {
         gaps.push_back(cycleStarts[i] - cycleStarts[i - 1]);
     }
-    CHECK(gaps[1] - gaps[0] >= 900 * MS);
-    CHECK(gaps[2] - gaps[1] >= 1900 * MS);
+    CHECK(std::abs(gaps[1] - gaps[0]) <= 200 * MS);
+    CHECK(std::abs(gaps[2] - gaps[1]) <= 200 * MS);
     r.answerConnects = true;
     appendJournal(r.archive(0), rec, 11, 20);
     REQUIRE(r.runUntil([&] { return r.core.cursor == 20; }, 120 * SECOND));
@@ -769,13 +791,11 @@ TEST_CASE("BridgeAgentTest.egressDispatchOrder")
     const std::uint64_t ignoredAcks = r.agent->registrar().counters().acksIgnored;
     r.inject(adminAckFrame(424242, 80, 0), r.term);      // a RegisterSession ack of another round: the registrar's
     r.inject(adminAckFrame(1, 66, 1), r.term);           // a FeedHalt ack: the domain's (no FeedHalt outstanding)
-    r.inject(settlementAppliedFrame(99), r.term);        // 13: the ack map (unknown trade)
     r.inject(orderRejectFrame(1, 9), r.term);            // an OrderReject naming a money command: ignored
     r.inject(orderRejectFrame(61, 18), r.term);          // naming a feed template, another reason: counted
     r.inject(balanceUpdateFrame(), r.term);              // 12 at its exact shape: a pre-mask broadcast, known-ignored
     r.step();
     CHECK(r.agent->registrar().counters().acksIgnored == ignoredAcks + 1);
-    CHECK(r.agent->ackMap().unknown() == 1);
     CHECK(r.agent->counters().egressIgnored[101] == 1);
     CHECK(r.agent->counters().orderReject[18] == 1);
     CHECK(r.agent->counters().egressIgnored[12] == 1);
@@ -798,6 +818,38 @@ void requireUnknownFrameHalt(AppRig &r, const char *needle)
     CHECK(detail.find("cluster time ") != std::string::npos);
 }
 
+}
+
+TEST_CASE("BridgeAgentTest.aPausedCoreIsFedToTheEnd")
+{
+    AppRig r(1);
+    SimRecording &rec = r.journal(0, 1, 5);
+    r.bringUp();
+    REQUIRE(r.runUntil([&] { return r.core.cursor == 5; }));
+    r.inject(JAVA_EXCHANGE_HOLD_STATE_HELD, r.term);
+    r.inject(JAVA_ADMISSION_STATE_EXCHANGE_HELD, r.term);
+    appendJournal(r.archive(0), rec, 6, 9);
+    CHECK(r.runUntil([&] { return r.core.cursor == 9; }));
+    CHECK(r.agent->counters().egressIgnored[124] == 1);
+    r.inject(JAVA_EXCHANGE_HOLD_STATE_SEALED, r.term);
+    r.runFor(60 * SECOND);
+    CHECK_FALSE(r.agent->stopped());
+    CHECK(BridgeHalt::NONE == r.agent->domain().view().halt);
+}
+
+TEST_CASE("BridgeAgentTest.aClosedCoreThatRefusesAFeedHaltEndsTheBridgeOnce")
+{
+    AppRig r(1);
+    SimRecording &rec = r.journal(0, 1, 10);
+    r.bringUp();
+    REQUIRE(r.runUntil([&] { return r.core.cursor == 10; }));
+    r.coreClosed = true;
+    appendJournal(r.archive(0), rec, 12, 20); // seq 11 is missing on the only source: GAP
+    REQUIRE(r.runUntil([&] { return r.agent->stopped(); }, 120 * SECOND));
+    const bool closedEnds78 = 78 == r.agent->stopReason().exitCode;
+    CHECK(closedEnds78); // CLOSED_CORE_IS_A_BUG RED: 70, which a supervisor restarts without end
+    CHECK(std::string(r.agent->stopReason().code) == "F12_CORE_CLOSED");
+    CHECK(std::string(r.agent->stopReason().detail).find("reason 53 EXCHANGE_SEALED") != std::string::npos);
 }
 
 TEST_CASE("BridgeAgentTest.anUnknownEgressFrameHaltsNamingIt")
@@ -891,16 +943,16 @@ TEST_CASE("BridgeAgentTest.readyConfirmFenceAdvancesTheSyncCursor")
     const std::size_t offered0 = r.core.applied.size();
     for (int i = 0; i < 350; ++i) // 35 s: the confirming report is late
     {
-        r.archiveMetrics.sourceBacklogBytes.store(1'000'000);
+        r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000);
         r.step(100 * MS);
     }
     r.holdEgress = false;
     bool readyAfterTheFence = true;
     for (int i = 0; i < 150; ++i) // 15 s after the fence
     {
-        r.archiveMetrics.sourceBacklogBytes.store(1'000'000);
+        r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000);
         r.step(100 * MS);
-        r.archiveMetrics.sourceBacklogBytes.store(1'000'000);
+        r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000);
         if (i > 10)
         {
             readyAfterTheFence = readyAfterTheFence && 0 == (r.agent->notReadyMask() & BACKLOG_WITHOUT_PROGRESS);
@@ -911,7 +963,7 @@ TEST_CASE("BridgeAgentTest.readyConfirmFenceAdvancesTheSyncCursor")
     CHECK(r.agent->domain().view().syncCursor == 12);
     CHECK(r.core.applied.size() == offered0); // this lane forwarded nothing after 10
     CHECK(BridgeHalt::NONE == r.agent->domain().view().halt);
-    CHECK(readyAfterTheFence); // READY_IGNORES_SYNC_CURSOR RED: backlog_without_progress_30s
+    CHECK(readyAfterTheFence);
     (void)rec;
 }
 
@@ -925,12 +977,12 @@ TEST_CASE("BridgeAgentTest.readySkipWalkIsProgress")
     r.core.cursor = 1500;
     r.journal(0, 1, 2000);
     r.bringUp();
-    r.archiveMetrics.sourceBacklogBytes.store(1'000'000);
+    r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000);
     bool readyDuringWalk = true;
     for (int i = 0; i < 40; ++i) // 40 s at 1 s per iteration: 32 skips per iteration, no forward before seq 1501
     {
         r.step(SECOND);
-        r.archiveMetrics.sourceBacklogBytes.store(1'000'000);
+        r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000);
         if (i > 31 && r.core.cursor == 1500)
         {
             readyDuringWalk = readyDuringWalk && 0 == (r.agent->notReadyMask() & BACKLOG_WITHOUT_PROGRESS);
@@ -940,7 +992,7 @@ TEST_CASE("BridgeAgentTest.readySkipWalkIsProgress")
     REQUIRE(r.runUntil([&] { return r.core.cursor == 2000; }, 60 * SECOND));
     r.runFor(31 * SECOND, 500 * MS); // nothing moves for 31 s
     r.step();
-    r.archiveMetrics.sourceBacklogBytes.store(1'000'000); // while a backlog is claimed
+    r.archiveMetrics.sourceBacklogBytes[0].store(1'000'000); // while a backlog is claimed
     CHECK(0 != (r.agent->notReadyMask() & BACKLOG_WITHOUT_PROGRESS));
 }
 
@@ -982,6 +1034,65 @@ TEST_CASE("BridgeAgentTest.everyFaultKindIsCounted")
     tap.onAttached(info);
     CHECK_FALSE(tap.sourceIsDead(0));
     CHECK(spy.attaches == 1);
+}
+
+TEST_CASE("BridgeAgentTest.manyRefusedReplaysGiveTwoLines")
+{
+    AppRig r(2);
+    SimRecording &first = r.journal(0, 1, 5), &second = r.journal(1, 1, 5);
+    r.archive(0).startError = ArchiveErrorKind::MAX_REPLAYS;
+    std::vector<std::string> lines, all;
+    const auto drain = [&] {
+        runtime::LogRecord record;
+        while (r.log.pop(record))
+        {
+            if (std::strstr(record.text, "no journal archive opens") || std::strstr(record.text, "replay slot of all members"))
+            {
+                all.emplace_back(record.text);
+            }
+            else if (std::strstr(record.text, "max_replays") != nullptr)
+            {
+                lines.emplace_back(record.text);
+            }
+        }
+    };
+    const auto refused = [&] { return r.archiveMetrics.openFailures(OpenFailure::MAX_REPLAYS); };
+    r.agent->start();
+    REQUIRE(r.runUntil([&] { drain(); return refused() >= 2; }, 30 * SECOND));
+    app::BridgeSnapshot s;
+    r.agent->fillSnapshot(s);
+    CHECK(s.replaySlotsFull[0]);
+    CHECK(-1 == s.allReplaySlotsFullMs);
+    CHECK(all.empty()); // the other member may help
+    r.archive(1).startError = ArchiveErrorKind::MAX_REPLAYS; // nor can the bridge read from the other one again
+    r.archive(1).dropImageNow = true;
+    // a member that refused is asked again after BridgeSettings::unreachableRetry (10 s): that is the pace of this wait
+    REQUIRE(r.runUntil([&] { drain(); return refused() >= 12; }, 300 * SECOND));
+    REQUIRE(lines.size() == 2); // one for each archive
+    CHECK(lines[0] == "journal archive 0 opens no replay (max_replays): injected. All replay slots of this Match member are taken; "
+                      "it answers, so it is not the network");
+    CHECK(lines[1].rfind("journal archive 1 opens no replay (max_replays): injected.", 0) == 0);
+    REQUIRE(all.size() == 1);
+    CHECK(all[0].find("all 2 Match members have every replay slot taken") != std::string::npos);
+    CHECK(all[0].find("Restart the Match member that names full replay slots") == all[0].size() - 53);
+    r.agent->fillSnapshot(s);
+    CHECK(s.replaySlotsFull[1]);
+    CHECK(s.allReplaySlotsFullMs > 0);
+    CHECK_FALSE(r.agent->stopped());
+    appendJournal(r.archive(0), first, 6, 9);
+    appendJournal(r.archive(1), second, 6, 9);
+    r.archive(0).startError.reset();
+    r.archive(1).startError.reset();
+    REQUIRE(r.runUntil([&] { drain(); return r.core.cursor == 9; }, 60 * SECOND));
+    CHECK(lines.size() == 2); // not at once: it may refuse again
+    r.runFor(15 * SECOND, 100 * MS);
+    drain();
+    REQUIRE(lines.size() >= 3);
+    CHECK(lines[2].find("opens replays again (max_replays): ") != std::string::npos);
+    CHECK(lines.size() <= 4); // an archive that is not read stays open
+    CHECK(all.size() == 2);
+    r.agent->fillSnapshot(s);
+    CHECK(-1 == s.allReplaySlotsFullMs);
 }
 
 TEST_CASE("BridgeAgentTest.mtuRefusedEverywhereExits78")
@@ -1201,10 +1312,9 @@ TEST_CASE("BridgeAgentTest.noEpochControlSkipsAForeignSeqAtOrBelowTheCursor")
 
 TEST_CASE("BridgeAgentTest.foreignJournalHeadHealthDetail")
 {
-    // A foreign journal head: the only source's chain starts with a journal of another schema (schema 3 from its first
-    // byte; the ME's own journal follows in a later recording). /health is 503 with "haltDetail":"FOREIGN_JOURNAL_HEAD"
-    // and relistsSinceHalt 0 across two re-scans; the WARN "foreign journal at the chain head" is logged once, naming both
-    // schema ids and the build check before any wipe
+    // A foreign journal head: the only source writes a journal of another schema (schema 3 from its first byte). /health is
+    // 503 with "haltDetail":"FOREIGN_JOURNAL_HEAD" across two re-scans; the WARN "foreign journal at the chain head" is
+    // logged once, naming both schema ids and the build check before any wipe
     AppRig r(1);
     SimRecording &old = r.archive(0).record();
     for (std::int64_t s = 1; s <= 4; ++s)
@@ -1213,8 +1323,6 @@ TEST_CASE("BridgeAgentTest.foreignJournalHeadHealthDetail")
         ct_archive_test::putLe16(f, 4, 3);
         r.archive(0).append(old, f);
     }
-    r.archive(0).stop(old);
-    r.journal(0, 1, 10);
     r.bringUp();
     int warns = 0;
     bool warnNamesSchemas = false, warnBuildFirst = false, warnNoBareWipe = true;
@@ -1237,10 +1345,8 @@ TEST_CASE("BridgeAgentTest.foreignJournalHeadHealthDetail")
         drain();
         return BridgeHalt::SOURCE_SCHEMA == r.agent->domain().view().halt;
     }, 120 * SECOND));
-    std::uint64_t relists = 0;
     r.runUntil([&] {
         drain();
-        relists = std::max<std::uint64_t>(relists, r.agent->domain().view().relistsSinceHalt);
         return false;
     }, 130 * SECOND);
     drain();
@@ -1252,11 +1358,9 @@ TEST_CASE("BridgeAgentTest.foreignJournalHeadHealthDetail")
     CHECK(app::healthStatus(s, x) == 503);
     CHECK(body.find("\"haltReason\":\"SOURCE_SCHEMA\"") != std::string::npos);
     CHECK(body.find("\"haltDetail\":\"FOREIGN_JOURNAL_HEAD\"") != std::string::npos);
-    CHECK(body.find("\"relistsSinceHalt\":0,") != std::string::npos);
-    CHECK(relists == 0);
     CHECK(warns == 1);
     CHECK(warnNamesSchemas);
     CHECK(warnBuildFirst);
     CHECK(warnNoBareWipe);
-    CHECK(r.core.cursor == 0); // nothing of the later recording reached the core
+    CHECK(r.core.cursor == 0); // nothing of it reached the core
 }

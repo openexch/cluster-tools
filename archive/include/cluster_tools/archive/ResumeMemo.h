@@ -33,6 +33,7 @@ struct Proof
     std::int64_t seq = 0;
     std::int64_t epoch = 0;
     std::int64_t endPosition = 0;
+    std::int64_t startPosition = NULL_POSITION; // where the frame of s begins; NULL_POSITION = not known (a seed)
     bool seeded = false; // handed over by the owner and not yet advanced by a read of this process
 
     bool operator==(const Proof &) const = default;
@@ -58,8 +59,8 @@ struct ResumePoint
     std::size_t index = 0;     // chain index read first; == chain size: nothing left to read
     std::int64_t position = 0; // replay start on that recording
     bool fromProof = false;    // started at (K, proof[K].p): the resume belt applies (4.5 row 4)
-    std::int64_t proofSeq = 0; // proof[K].seq when fromProof; the first accepted frame must be proofSeq + 1
-    bool memoFree = true;      // chain index 0 at its startPosition: holes seen on this read are believed
+    std::int64_t nextSeq = 0;  // when fromProof: the seq the first accepted frame must carry
+    bool memoFree = true;      // a cold read, from no proof: holes seen on this read are believed
     bool seeded = false;       // the proof came from the owner's seed (the belt applies like to any proof)
 };
 
@@ -82,6 +83,13 @@ public:
 
     std::size_t sourceCount() const noexcept { return m_sources.size(); }
 
+    // From now on a resume starts AT the proven record, not behind it, for an owner that compares the record at its
+    // cursor with what it applied before it goes on (the bridge).
+    void resumeAtProvenRecord() noexcept { m_atProvenRecord = true; }
+
+    // A cold read that began at `key` would begin at a later recording now (the core's cursor was not known then).
+    bool coldStartMoved(std::size_t source, const RecordingKey &key) const;
+
     // 5.4 step 2: every FeedPositionReport (5.3 rows 1-2), or the owner's cursor. E = 0 is unbound.
     void onReport(std::int64_t epoch, std::int64_t lastAppliedJournalSeq);
     std::int64_t epoch() const noexcept { return m_epoch; }
@@ -91,17 +99,21 @@ public:
     // 5.3 rows 3-5, evaluated on every listing of `source` (incl. the 4.3 step 6 re-list).
     ListingOutcome onListing(std::size_t source, const std::vector<Recording> &chain);
     const std::vector<Recording> &chain(std::size_t source) const;
+    // The recordings of the last listing that are read (authoritativeChain): what resume() indexes. Proofs of the
+    // others are dropped. Without this call it is the whole listing.
+    void setReadable(std::size_t source, const std::vector<Recording> &chain);
 
     // 5.2 rule 3 against the last listing. Counts bridge_memo_resumes_total{kind}.
     ResumePoint resume(std::size_t source);
 
     // 5.2 rule 1: an accepted frame with epoch == E != 0 and journalSeq <= C read on `key` of
-    // `source` at frame end position `endPosition`. Returns true when a proof was recorded.
-    bool proveFromSkip(std::size_t source, const RecordingKey &key, const Peek &peek, std::int64_t endPosition);
+    // `source` at frame end position `endPosition`; `startPosition` is where that frame begins, when known. Returns true when a proof was recorded.
+    bool proveFromSkip(std::size_t source, const RecordingKey &key, const Peek &peek, std::int64_t endPosition,
+        std::int64_t startPosition = NULL_POSITION);
 
     // 5.2 rule 2: a ring proof after a report raised the cursor; applied to `source` only.
     bool prove(std::size_t source, const RecordingKey &key, std::int64_t seq, std::int64_t epoch,
-        std::int64_t endPosition);
+        std::int64_t endPosition, std::int64_t startPosition = NULL_POSITION);
 
     // The memo seed: the owner's stored proof (recording key with its archive id, end position, sequence) for
     // `source`, handed over at start after onReport. Refused (false) without a report, for another epoch, for
@@ -139,6 +151,8 @@ private:
     struct SourceMemo
     {
         std::vector<Recording> chain;
+        std::vector<Recording> readable; // the part of `chain` that is read
+        bool byName = false;             // `readable` follows from the recordings' names
         bool listed = false;
         std::vector<std::pair<RecordingKey, Proof>> proofs;
         std::vector<std::pair<RecordingKey, Proof>> seeds;  // accepted seeds waiting for the next listing
@@ -157,9 +171,12 @@ private:
 
     std::vector<SourceMemo> m_sources;
     ArchiveMetrics *m_metrics;
+    static std::size_t coldStart(const SourceMemo &memo, std::int64_t cursor) noexcept;
+
     std::int64_t m_epoch = 0;
     std::int64_t m_cursor = 0;
     std::int64_t m_maxProven = 0;
+    bool m_atProvenRecord = false;
 };
 
 }}

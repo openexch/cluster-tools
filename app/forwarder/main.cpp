@@ -83,9 +83,9 @@ using runtime::stderrLine;
 
 fwd::NonBlockingLogWriter g_stderr(2); // Main's log drain never blocks on stderr
 
-void writeRecord(const fwd::LogRecord &r)
+bool writeRecord(const fwd::LogRecord &r)
 {
-    g_stderr(r);
+    return g_stderr(r);
 }
 
 #if defined(CT_FORWARDER_TC_CONDUCTORSTALL)
@@ -270,7 +270,6 @@ int main(int argc, char **argv)
 
     fwd::AgentSettings agentSettings;
     agentSettings.identity = identity;
-    agentSettings.marketCount = c.marketCount;
     agentSettings.coreCredentialClass = c.coreCredentials.sessionClass;
     agentSettings.version = CT_FORWARDER_VERSION;
     agentSettings.build = CT_BUILD_SOURCE_SHA;
@@ -306,6 +305,7 @@ int main(int argc, char **argv)
     tc.detach();
 #endif
 
+    supervisor.setBeforeLastLine([&monitor] { monitor->printOpenCounts(); });
     const int code = supervisor.run(
         [&] {
             return fwd::runDuty(agent, supervisor, board, [&monitor] { return monitor->errorCount(); },
@@ -320,7 +320,7 @@ int main(int argc, char **argv)
             reason.exitCode, reason.detail);
         if (n > 0)
         {
-            g_stderr.write(0 == reason.exitCode ? Priority::INFO : Priority::ERROR, line,
+            g_stderr.writeLast(0 == reason.exitCode ? Priority::INFO : Priority::ERROR, line,
                 static_cast<std::size_t>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1));
         }
     }
@@ -329,7 +329,7 @@ int main(int argc, char **argv)
     if (driver && !driver->close(2'000))
     {
         static const char slow[] = "ct-forwarder: the embedded driver did not close within 2 s (exit 70)\n";
-        g_stderr.write(Priority::ERROR, slow, sizeof(slow) - 1);
+        g_stderr.writeLast(Priority::ERROR, slow, sizeof(slow) - 1);
         exitCode = 70;
     }
     std::_Exit(exitCode); // no destructor may hold a half-alive process

@@ -79,15 +79,15 @@ using runtime::stderrLine;
 
 runtime::NonBlockingLogWriter g_stderr(2); // main's log drain never blocks on stderr
 
-void writeRecord(const runtime::LogRecord &r)
+bool writeRecord(const runtime::LogRecord &r)
 {
-    g_stderr(r);
+    return g_stderr(r);
 }
 
 [[noreturn]] void onTerminate() noexcept
 {
     static const char line[] = "ct-bridge: std::terminate (an exception escaped a noexcept boundary), exit 70\n";
-    g_stderr.write(Priority::ERROR, line, sizeof(line) - 1);
+    g_stderr.writeLast(Priority::ERROR, line, sizeof(line) - 1);
     std::_Exit(70);
 }
 
@@ -97,7 +97,7 @@ void line(const char *format, const std::string &a)
     const int n = std::snprintf(text, sizeof(text), format, a.c_str());
     if (n > 0)
     {
-        g_stderr.write(Priority::ERROR, text,
+        g_stderr.writeLast(Priority::ERROR, text,
             static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
     }
 }
@@ -237,15 +237,14 @@ int run()
     // 3.3 step 6: the objects
     br::ObserverTap tap;
     arc::ArchiveMetrics archiveMetrics;
-    const arc::FollowSettings follow; // the one object: probeInterval for both the sources and the domain
-    std::function<void()> invokeAgent;
-    aa::Invoker invoker = [&invokeAgent]() {
-        if (invokeAgent)
-        {
-            invokeAgent();
-        }
-    };
-    aa::SourceSet sources(c.archive, aeron, monitor, invoker, archiveMetrics, &tap, aa::ArchiveSourceSeams{}, follow);
+    // The one object: probeInterval for both the sources and the domain. An older recording speaks only for the records
+    // below the start of the newer one: what a member wrote and then lost never happened.
+    const arc::FollowSettings follow = [] {
+        arc::FollowSettings f;
+        f.authoritative = true;
+        return f;
+    }();
+    aa::SourceSet sources(c.archive, aeron, monitor, archiveMetrics, &tap, aa::ArchiveSourceSeams{}, follow);
     at::AeronTransport transport(aeron);
     br::LinkObserver observer;
     using Client = cl::ClusterClient<at::AeronTransport, br::LinkObserver>;
@@ -260,11 +259,9 @@ int run()
     agentSettings.version = CT_BRIDGE_VERSION;
     agentSettings.build = CT_BUILD_SOURCE_SHA;
     agentSettings.driverMode = static_cast<std::uint8_t>(c.driverMode);
-    agentSettings.park = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
     br::BridgeAgent<Client, aa::SourceSet> agent(client, sources, tap, sources.memo(), archiveMetrics, codec, agentSettings,
-        &log, &board);
+        &log);
     observer.target = &agent;
-    invokeAgent = [&agent] { agent.invoke(); };
 
     runtime::ConductorWatch watch(aeron, c.driverTimeoutMs, {},
         !br::app_seams::disabled(br::app_seams::Rule::CONDUCTOR_REVALIDATE_OFF)); // re-validated every check
@@ -312,6 +309,7 @@ int run()
 
     // 3.3 steps 7-8
     agent.start();
+    supervisor.setBeforeLastLine([&monitor] { monitor->printOpenCounts(); });
     const int code = supervisor.run(
         [&] { return br::runBridgeDuty(agent, supervisor, board, [&monitor] { return monitor->errorCount(); },
             br::bridgeIdlePolicy(c)); }, &http);
@@ -323,7 +321,7 @@ int run()
             reason.exitCode, reason.detail);
         if (n > 0)
         {
-            g_stderr.write(0 == reason.exitCode ? Priority::INFO : Priority::ERROR, text,
+            g_stderr.writeLast(0 == reason.exitCode ? Priority::INFO : Priority::ERROR, text,
                 static_cast<std::size_t>(n < static_cast<int>(sizeof(text)) ? n : static_cast<int>(sizeof(text)) - 1));
         }
     }
@@ -332,7 +330,7 @@ int run()
     if (driver && !driver->close(2'000))
     {
         static const char slow[] = "ct-bridge: the embedded driver did not close within 2 s (exit 70)\n";
-        g_stderr.write(Priority::ERROR, slow, sizeof(slow) - 1);
+        g_stderr.writeLast(Priority::ERROR, slow, sizeof(slow) - 1);
         exitCode = 70;
     }
     std::_Exit(exitCode); // no destructor may hold a half-alive process
@@ -360,7 +358,7 @@ int main(int argc, char **argv)
     catch (...)
     {
         static const char unknown[] = "ct-bridge: fatal: unknown exception, exit 70\n";
-        g_stderr.write(Priority::ERROR, unknown, sizeof(unknown) - 1);
+        g_stderr.writeLast(Priority::ERROR, unknown, sizeof(unknown) - 1);
     }
     std::_Exit(70);
 }

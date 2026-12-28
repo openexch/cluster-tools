@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -75,6 +76,60 @@ TEST_CASE("the monitor runs its action exactly once and keeps the first message"
     REQUIRE(fired.size() == 1);
     CHECK(fired[0].find("driver has been inactive") != std::string::npos);
     CHECK(monitor.errorCount() == 3);
+}
+
+namespace {
+
+// What `body` writes to stderr.
+std::string stderrOf(const std::function<void()> &body)
+{
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    std::FILE *file = std::tmpfile();
+    ::dup2(::fileno(file), STDERR_FILENO);
+    body();
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::string out(static_cast<std::size_t>(::lseek(::fileno(file), 0, SEEK_END)), '\0');
+    CHECK(::pread(::fileno(file), out.data(), out.size(), 0) == static_cast<ssize_t>(out.size()));
+    std::fclose(file);
+    return out;
+}
+
+}
+
+TEST_CASE("a flood of one error is a few lines, the count is exact, and the fatal reason comes last")
+{
+    std::uint64_t counted = 0;
+    const std::string out = stderrOf([&] {
+        AeronFatalMonitor monitor([](const std::string &m) { std::fprintf(stderr, "FATAL %s\n", m.c_str()); });
+        for (int i = 0; i < 100'000; i++)
+        {
+            monitor.onError(IllegalStateException("(-1) error\n[aeron_publication, pub.c:" + std::to_string(i) + "] id " +
+                std::to_string(i), SOURCEINFO, 0));
+        }
+        monitor.onError(DriverTimeoutException("driver has been inactive", SOURCEINFO, 0));
+        counted = monitor.errorCount();
+    });
+    CHECK(counted == 100'001);
+    CHECK(out.size() < 2'000);
+    CHECK(out.find("aeron client error (non-fatal): (-1) error") == 0);
+    const std::size_t count = out.find("the same error 99999 more time(s)");
+    CHECK(count != std::string::npos);
+    CHECK(out.find("FATAL driver has been inactive\n") > count);
+    CHECK(out.find("FATAL driver has been inactive\n") + 31 == out.size());
+}
+
+TEST_CASE("a deliberate close tells the open counts")
+{
+    const std::string out = stderrOf([] {
+        AeronFatalMonitor monitor([](const std::string &) {});
+        monitor.onError(std::runtime_error("no 1"));
+        monitor.onError(std::runtime_error("no 2"));
+        monitor.beginDeliberateClose();
+    });
+    CHECK(out.find("the same error 1 more time(s)") != std::string::npos);
 }
 
 TEST_CASE("an unexpected client close is fatal; a deliberate one is not")

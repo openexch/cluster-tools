@@ -5,8 +5,9 @@
 # text the failure output must carry: the RED fails for the stated reason, not any.
 FramePeekTest.refusesEveryRow|PEEK_FLAGS|flags 0x80 and 0x40 frames pass row 1|CHECK_FALSE( a.accepted() )
 FramePeekTest.refusesEveryRow|PEEK_LENGTH|1113 B passes row 2 (refused later for the wrong reason)|CHECK( a.refusal == row.expected )
-FramePeekTest.refusesEveryRow|PEEK_SCHEMA|schema 3 v1, schema 4 v2 and schema 1 frames pass row 3|CHECK_FALSE( a.accepted() )
-FramePeekTest.refusesEveryRow|PEEK_TEMPLATE|template 6 and 0 pass row 4|CHECK( a.refusal == row.expected )
+FramePeekTest.refusesEveryRow|PEEK_SCHEMA|schema 3 v1, schema 4 v1 and v4 and schema 1 frames pass row 3|CHECK_FALSE( a.accepted() )
+FramePeekTest.refusesEveryRow|PEEK_TEMPLATE|template 7 and 0 pass row 4|CHECK( a.refusal == row.expected )
+FramePeekTest.refusesEveryRow|PEEK_TEMPLATE_SINCE|a record 6 of a version 2 writer passes row 4|CHECK_FALSE( a.accepted() )
 FramePeekTest.refusesEveryRow|PEEK_BLOCK|block 108 and 110 pass row 5|CHECK( a.refusal == row.expected )
 FramePeekTest.refusesEveryRow|PEEK_FRAME_LENGTH|a 49-entry header, a 55 B record 4, group block 21 pass row 6|CHECK_FALSE( a.accepted() )
 FramePeekTest.refusesEveryRow|PEEK_HEAD|journalSeq 0, meEpoch 0 and -1 pass row 7 (the silent skip)|CHECK_FALSE( a.accepted() )
@@ -22,6 +23,8 @@ ChainModelTest.emptyOrDrainedNeverRefusesForMtu|CHAIN_MTU_FIRST|MTU row before r
 ChainModelTest.drainedStoppedRecordingOpensNoZeroLengthReplay|CHAIN_DRAINED_ROW|row 3 off: a zero-length bounded replay is opened|CHECK( classifyRecording(stopped(0, 0, 320), 320, MTU) == RecordingVerdict::DRAINED )
 ChainModelTest.foreignStreamDescriptorDropped|CHAIN_STREAM_FILTER|stream filter off: a foreign descriptor joins the chain|REQUIRE( listing.recordings.size() == 3 )
 FollowPolicyTest.imageEndOnLiveFollowProbesAtOnce|FOLLOW_ROW7A_IMAGE_END_PROBE|row 7a off: IMAGE_LOST on a clean stop|REQUIRE( h.runUntil([&] { return h.observer.ended == 1; }, 100) )
+FollowPolicyTest.framesFlowWhileTheArchiveDoesNotAnswer|FOLLOW_READ_WHILE_AWAITING|the read stops while the archive owes an answer: the feed freezes for up to 5 s|CHECK( deliveredWhileAwaiting )
+FollowPolicyTest.aProbeSentBeforeTheImageEndedDoesNotDecideAboutIt|FOLLOW_STALE_PROBE_ANSWER|an answer from before the image ended is believed: IMAGE_LOST on a clean stop|CHECK( noFalseLoss )
 FollowPolicyTest.neverConnected15s|FOLLOW_ROW8_NEVER_CONNECTED|row 8 off: the follower waits silently|REQUIRE( h.observer.sawFault(FaultKind::NEVER_CONNECTED) )
 FollowPolicyTest.probeThrowsWhenArchiveGone|FOLLOW_ROW9_ARCHIVE_GONE|row 9 off: a dead archive is followed silently|REQUIRE( h.observer.sawFault(FaultKind::ARCHIVE_GONE) )
 FollowPolicyTest.probeUnknownRecordingRelists|FOLLOW_ROW9A_UNKNOWN_RELIST|row 9a off: a deleted recording reports the live archive gone (disconnect, UNREACHABLE)|CHECK_FALSE( h.observer.sawFault(FaultKind::ARCHIVE_GONE) )
@@ -63,8 +66,16 @@ ChainWalkPropertyTest.forwardedSeqsAreDenseAndHolesAreRealAcrossRandomChains|MEM
 FollowPolicyTest.successorListedLateContinuesTheRead|FOLLOW_CONTINUATION|Seam off: the chain is re-replayed until the successor is listed|CHECK( h.archive.requests.size() == 2 )
 FollowPolicyTest.sinkAbortBackPressureIsNotAStall|FOLLOW_ABORT_IS_PAUSE|Seam off: owner back-pressure via ABORT is a false STALL|CHECK( h.observer.faults.empty() )
 FollowPolicyTest.stopAfterPaddingIsDrainedNotEarlyEof|FOLLOW_PADDING_REACHED|Seam off: a stop after padding is EARLY_EOF on every attach|CHECK_FALSE( h.observer.sawFault(FaultKind::EARLY_EOF) )
+FollowPolicyTest.aConsumedRecordProvesNothingUntilTheOwnerSaysSo|FOLLOW_CONSUMED_PROVES_NOTHING|a record the owner has not verified yet is skipped by the next read|a record the owner has not verified became a proof
 ResumeMemoTest.secondPurgeRaceAfterAFaultStillTrims|FOLLOW_RELIST_RESET|Seam off: a second purge race invalidates the memo|CHECK( h.metrics.invalidations(MemoReason::POSITION_REJECTED) == 0 )
 ResumeMemoTest.believedHoleIsVerifiedAndStopsForcingColdWalks|MEMO_VERIFIED_MARKER|Seam off: a believed hole forces cold walks for the sync|CHECK_FALSE( memo.holeVerificationPending(0) )
 StallVerdictsTest.aStuckReplayIsNotCleanUntilALaterCheckPasses|FOLLOW_VERDICT_EVERY_POLL|every poll a check: the re-attached stuck follower reads clean|CHECK_FALSE( everClean )
 StallVerdictsTest.aStuckReplayIsNotCleanUntilALaterCheckPasses|FOLLOW_ROW12_STALL|row 12 off: no stall verdict on the stuck replay|sawFault(FaultKind::STALL)
 StallVerdictsTest.aPausedFollowerPassesOnlyWhenCaughtUp|FOLLOW_VERDICT_EVERY_POLL|every poll a check: a paused follower with a backlog reads clean|CHECK_FALSE( clean(h) )
+AuthorityTest.nothingIsReadBeforeTheNextStartIsKnown|AUTHORITY_NEWEST_MUST_RUN|a stopped newest recording is read: nobody knows yet what the next one takes back|ArchiveWait::NEWEST_STOPPED
+AuthorityTest.waitsForTheNextRecordingAndGoesOnWithIt|AUTHORITY_NEWEST_MUST_RUN|the reader never waits for the next recording|ArchiveWait::NEWEST_STOPPED
+AuthorityTest.theLostTailIsNeverRead|AUTHORITY_END_SEQ|the old recording is read to its end: records of a history that no longer exists|CHECK( r.sink.seqs == want )
+AuthorityTest.anEmptyRecordingNamedTooLowLeavesAHole|AUTHORITY_END_SEQ|the old recording answers for a seq a newer one took over|CHECK( r.sink.seqs == want )
+AuthorityTest.aRecordingThatDoesNotFitItsNameStopsTheArchive|AUTHORITY_NAME_CHECK|a recording that contradicts its name is read|ArchiveWait::NAME_CONTRADICTED
+AuthorityTest.theReaderComesBackAtTheRecordItLastProved|MEMO_RESUME_AT_FRAME|the reader comes back behind the record at the cursor|CHECK( r.sink.seqs == range(10, 12) )
+AuthorityTest.aColdReadStartsAtTheRecordingOfTheCursor|MEMO_COLD_FROM_FIRST|a damaged record that nobody needs any more stops the source at every cold read|CHECK( r.sink.seqs == range(11, 30) )

@@ -52,7 +52,7 @@ public:
     std::int64_t nanoTime() const { return now; }
     std::int64_t nextCorrelationId() { return ++correlation; }
 
-    bool addEgressSubscription(const std::string &channel, std::int32_t streamId)
+    bool addEgressSubscription(const std::string &channel, std::int32_t streamId, bool sharable)
     {
         subscriptionAdds++;
         if (refuseSubscription)
@@ -62,6 +62,7 @@ public:
         }
         egressChannel = channel;
         egressStreamId = streamId;
+        egressSharable = sharable;
         subscriptionOpen = true;
         return true;
     }
@@ -70,6 +71,11 @@ public:
     void closeEgressSubscription()
     {
         subscriptionOpen = false;
+        marketDataOpen = false;
+        if (!marketDataFixedPort)
+        {
+            marketData.clear();
+        }
         subscriptionCloses++;
         if (inPoll)
         {
@@ -102,6 +108,43 @@ public:
     {
         return closedImages.count(imageSessionId) > 0;
     }
+
+    bool addMarketDataSubscription(std::int32_t streamId)
+    {
+        marketDataAdds++;
+        if (marketDataOpen && !marketDataFixedPort)
+        {
+            marketData.clear(); // what the closed subscription had not handed over is lost
+        }
+        marketDataOpen = false;
+        offersAtMarketDataAdd = offerCalls;
+        if (refuseMarketData)
+        {
+            error = "market data refused";
+            return false;
+        }
+        marketDataStreamId = streamId;
+        marketDataOpen = true;
+        return true;
+    }
+    Registration marketDataSubscriptionStatus() const { return marketDataStatus; }
+    template<typename Handler>
+    int pollMarketData(Handler &&handler, int fragmentLimit)
+    {
+        int count = 0;
+        inPoll = true;
+        while (marketDataOpen && count < fragmentLimit && !marketData.empty())
+        {
+            QueuedFragment fragment = std::move(marketData.front());
+            marketData.pop_front();
+            handler(EgressFragment{ fragment.bytes.data(), fragment.bytes.size(), fragment.imageSessionId });
+            count++;
+        }
+        inPoll = false;
+        maxMarketDataPerPoll = count > maxMarketDataPerPoll ? count : maxMarketDataPerPoll;
+        return count;
+    }
+    bool isMarketDataConnected() const { return marketDataOpen && marketDataConnected; }
 
     PublicationId addIngressPublication(const std::string &channel, std::int32_t streamId)
     {
@@ -146,6 +189,7 @@ public:
             }
         }
         p.position += static_cast<std::int64_t>(headerLength + bodyLength);
+        marketDataLeftAtOffer = static_cast<std::int64_t>(marketData.size());
         if (!recordOffers)
         {
             offersNotRecorded++; // an allocation-free fake for allocation counting (zeroAllocDutyCycle)
@@ -288,6 +332,19 @@ public:
     int subscriptionAdds = 0;
     int subscriptionCloses = 0;
     bool inPoll = false;
+    bool egressSharable = false;
+
+    bool refuseMarketData = false;
+    bool marketDataOpen = false;
+    bool marketDataConnected = true;
+    Registration marketDataStatus = Registration::READY;
+    std::int32_t marketDataStreamId = 0;
+    int marketDataAdds = 0;
+    int offersAtMarketDataAdd = -1; // offers made before the market data subscription was added
+    int maxMarketDataPerPoll = 0;
+    std::int64_t marketDataLeftAtOffer = -1; // unread market data when the last offer went out
+    bool marketDataFixedPort = false; // frames of an old publisher reach the next subscription
+    std::deque<QueuedFragment> marketData;
     bool closedSubscriptionInsidePoll = false;
 
     bool autoReady = true;

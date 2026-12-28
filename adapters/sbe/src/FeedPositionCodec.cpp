@@ -25,7 +25,9 @@ std::size_t encodeQueryFeedPosition(std::uint8_t *out, std::size_t capacity, std
     try
     {
         money::QueryFeedPosition e;
-        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version).correlationId(correlationId);
+        domain::wrapFrame(e, reinterpret_cast<char *>(out), capacity, version)
+            .correlationId(correlationId)
+            .differingDuplicatesSeen(DIFFERING_SEEN_STATES_NOTHING);
         return MESSAGE_HEADER_LENGTH + e.encodedLength();
     }
     catch (const std::exception &)

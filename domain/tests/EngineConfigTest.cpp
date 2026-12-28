@@ -4,11 +4,13 @@
 #include <climits>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "cluster_tools/domain/EngineConfig.h"
 
 // The validation matrix for the engine-creation config: one case per rule (each rule
-// violated once), a valid config of each impl, and the normalization contract. The
+// violated once), a valid config, and the normalization contract. The
 // rules mirror match's EngineConfigState.invalidReason (engine side), plus the ONE
 // deliberately tool-side rule (configVersion) — see the header for why.
 
@@ -17,6 +19,7 @@ using cluster_tools::domain::EngineImpl;
 using cluster_tools::domain::MarketDef;
 using cluster_tools::domain::implName;
 using cluster_tools::domain::invalidReason;
+using cluster_tools::domain::listingRefusal;
 using cluster_tools::domain::normalized;
 
 namespace
@@ -44,33 +47,16 @@ EngineConfig validArray()
     config.behaviorVersion = 2;
     config.commandLedgerCapacity = 100000;
     config.genesisId = 0x0102030405060708LL;
-    config.maxWireVersion = 14;
+    config.maxWireVersion = 15;
     config.markets = { btc(), eth() };
     return config;
 }
 
-EngineConfig validDirect()
-{
-    EngineConfig config;
-    config.configVersion = 7;
-    config.impl = EngineImpl::DIRECT;
-    config.bookCapacity = 0;
-    config.maxMatchesPerOrder = 10000;
-    config.maxOrdersPerLevel = 64;
-    config.behaviorVersion = 2;
-    config.commandLedgerCapacity = 1;
-    config.genesisId = 1; // the lower bound of [1, 2^63-1]
-    config.maxWireVersion = 14;
-    config.markets = { btc() };
-    return config;
 }
 
-}
-
-TEST_CASE("a valid config of each impl has no invalid reason")
+TEST_CASE("a valid config has no invalid reason")
 {
     CHECK(invalidReason(validArray()) == "");
-    CHECK(invalidReason(validDirect()) == "");
 }
 
 TEST_CASE("configVersion must be a positive uint32 (tool-side rule)")
@@ -141,23 +127,23 @@ TEST_CASE("genesisId must be at least 1 and at most 2^63-1 (tool-side since 2026
     CHECK(invalidReason(config).find("genesisId=-9223372036854775808 must be in [1, 2^63-1]") == 0);
 }
 
-TEST_CASE("maxWireVersion must be exactly 14 (tool-side)")
+TEST_CASE("maxWireVersion must be exactly 15 (tool-side)")
 {
     EngineConfig config = validArray();
-    config.maxWireVersion = 14;
+    config.maxWireVersion = 15;
     CHECK(invalidReason(config) == "");
-    for (const std::int64_t v : { 0LL, 12LL, 13LL, 15LL, 65534LL })
+    for (const std::int64_t v : { 0LL, 12LL, 13LL, 14LL, 16LL, 65534LL })
     {
         config.maxWireVersion = v;
-        CHECK(invalidReason(config).find("maxWireVersion=" + std::to_string(v) + " must be 14") == 0);
+        CHECK(invalidReason(config).find("maxWireVersion=" + std::to_string(v) + " must be 15") == 0);
     }
 }
 
-TEST_CASE("impl must be array or direct")
+TEST_CASE("impl must be array")
 {
     EngineConfig config = validArray();
     config.impl = EngineImpl::UNKNOWN;
-    CHECK(invalidReason(config) == "impl is missing or unknown (must be array or direct)");
+    CHECK(invalidReason(config) == "impl is missing or unknown (must be array)");
 }
 
 TEST_CASE("maxMatchesPerOrder must be in [1, INT32_MAX]")
@@ -174,7 +160,7 @@ TEST_CASE("maxMatchesPerOrder must be in [1, INT32_MAX]")
     CHECK(invalidReason(config) == "");
 }
 
-TEST_CASE("impl=array wants bookCapacity in [1, INT32_MAX] and maxOrdersPerLevel == 0")
+TEST_CASE("bookCapacity in [1, INT32_MAX] and maxOrdersPerLevel is 0")
 {
     EngineConfig config = validArray();
 
@@ -186,23 +172,7 @@ TEST_CASE("impl=array wants bookCapacity in [1, INT32_MAX] and maxOrdersPerLevel
 
     config = validArray();
     config.maxOrdersPerLevel = 64; // a per-level cap on the array book is a mistake
-    CHECK(invalidReason(config).find("maxOrdersPerLevel=64 must be 0 for impl=array") == 0);
-}
-
-TEST_CASE("impl=direct wants bookCapacity == 0 and maxOrdersPerLevel in [1, INT32_MAX]")
-{
-    EngineConfig config = validDirect();
-
-    config.bookCapacity = 131072; // a book-wide capacity on the direct book is a mistake
-    CHECK(invalidReason(config).find("bookCapacity=131072 must be 0 for impl=direct") == 0);
-
-    config = validDirect();
-    config.maxOrdersPerLevel = 0;
-    CHECK(invalidReason(config).find("maxOrdersPerLevel=0") == 0);
-
-    config = validDirect();
-    config.maxOrdersPerLevel = static_cast<std::int64_t>(INT32_MAX) + 1;
-    CHECK_FALSE(invalidReason(config).empty());
+    CHECK(invalidReason(config).find("maxOrdersPerLevel=64 must be 0") == 0);
 }
 
 TEST_CASE("at least one market is required")
@@ -298,6 +268,93 @@ TEST_CASE("normalized sorts markets ascending by marketId and validation is orde
 TEST_CASE("implName names every impl")
 {
     CHECK(std::string(implName(EngineImpl::ARRAY)) == "array");
-    CHECK(std::string(implName(EngineImpl::DIRECT)) == "direct");
     CHECK(std::string(implName(EngineImpl::UNKNOWN)) == "unknown");
+}
+
+// ---- a market added to a running engine: every rule at its limit. The same examples as match ListingRefusalTest: a row
+// that this tool lets through and the engine refuses would hold its market id for good.
+namespace
+{
+
+MarketDef listed(std::int32_t id, std::string symbol)
+{
+    return { id, std::move(symbol), 10, 100, 1 };
+}
+
+EngineConfig running(std::vector<MarketDef> markets)
+{
+    EngineConfig config = validArray();
+    config.bookCapacity = 80;
+    config.maxMatchesPerOrder = 10;
+    config.markets = std::move(markets);
+    return config;
+}
+
+EngineConfig ofSize(int n)
+{
+    std::vector<MarketDef> markets;
+    for (int i = 1; i <= n; ++i)
+    {
+        markets.push_back(listed(i, "M" + std::to_string(i)));
+    }
+    return running(markets);
+}
+
+bool refused(const char *why, const EngineConfig &config, const MarketDef &market)
+{
+    const std::string refusal = listingRefusal(config, market);
+    INFO(refusal);
+    CHECK(refusal.find(why) != std::string::npos);
+    return !refusal.empty();
+}
+
+}
+
+TEST_CASE("a listed market has the next dense id")
+{
+    CHECK(listingRefusal(ofSize(3), listed(4, "NEW")) == "");
+    for (std::int32_t id : { INT_MIN, -1, 0, 1, 3, 5, INT_MAX })
+    {
+        CHECK(refused("not the next one", ofSize(3), listed(id, "NEW")));
+    }
+    // a genesis with holes takes no listing: 3 is count + 1 and below 7 and 42, 43 is above them and not count + 1
+    const EngineConfig holes = running({ listed(7, "A"), listed(42, "B") });
+    CHECK(refused("not the next one", holes, listed(3, "NEW")));
+    CHECK(refused("not the next one", holes, listed(43, "NEW")));
+}
+
+TEST_CASE("sixty-four markets are the limit of a listing")
+{
+    CHECK(listingRefusal(ofSize(63), listed(64, "NEW")) == "");
+    CHECK(refused("the limit is 64", ofSize(64), listed(65, "NEW")));
+}
+
+TEST_CASE("a listed market has a free symbol")
+{
+    CHECK(refused("symbol M2 is market 2", ofSize(3), listed(4, "M2")));
+    CHECK(listingRefusal(ofSize(3), listed(4, "m2")) == ""); // another case is another symbol
+}
+
+TEST_CASE("a listed row obeys the genesis rules")
+{
+    const EngineConfig one = ofSize(1);
+    CHECK(refused("symbol must be", one, listed(2, "")));
+    CHECK(refused("symbol must be", one, listed(2, "SEVENTEEN-CHARS-X")));
+    CHECK(listingRefusal(one, listed(2, "SIXTEEN-CHARS-OK")) == "");
+    CHECK(refused("non-printable", one, listed(2, "A B")));
+    CHECK(refused("tickSize", one, { 2, "NEW", 10, 100, 0 }));
+    CHECK(refused("minPrice", one, { 2, "NEW", 0, 100, 1 }));
+    CHECK(refused("must exceed", one, { 2, "NEW", 100, 100, 1 }));
+    CHECK(refused("does not fit an int", one, { 2, "NEW", 1, INT_MAX + 1LL, 1 }));
+    CHECK(listingRefusal(one, { 2, "NEW", 1, INT_MAX, 1 }) == "");
+    CHECK(listingRefusal(one, { 2, "NEW", 11, 100, 7 }) == ""); // bounds off the grid, as in a genesis
+}
+
+TEST_CASE("a listing needs a next configVersion")
+{
+    EngineConfig config = ofSize(1);
+    config.configVersion = 4294967293LL;
+    CHECK(listingRefusal(config, listed(2, "NEW")) == "");
+    config.configVersion = 4294967294LL;
+    CHECK(refused("configVersion", config, listed(2, "NEW")));
 }

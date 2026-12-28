@@ -5,6 +5,7 @@
 # status 1, never a crash) whose output carries the line's expected text.
 #
 # Table line: test | rule | why | expected text in the failure output
+# rule is one name, or A+B where two rules guard the same thing and either alone is enough
 # Usage: run-negative-controls.sh <ct_archive_tests binary> <negative-controls.txt> [<filter regex> [<exclude regex>]]
 # A row matching the exclude regex is not run and is named on a SKIP line (a build without the binary it needs).
 set -uo pipefail
@@ -28,7 +29,9 @@ while IFS='|' read -r test rule why expected; do
         echo "SKIP $test with $rule off: excluded by this build ($EXCLUDE)"
         continue
     fi
-    env "CT_TEST_DISABLE_${rule}=1" "$BIN" --test-case="$test" --no-colors=true > "$OUT" 2>&1
+    off=()
+    for r in ${rule//+/ }; do off+=("CT_TEST_DISABLE_${r}=1"); done
+    env "${off[@]}" "$BIN" --test-case="$test" --no-colors=true > "$OUT" 2>&1
     status=$?
     if [ "$status" -eq 0 ]; then
         echo "FAIL $test with $rule off: still passes (expected: $why)"

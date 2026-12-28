@@ -34,9 +34,9 @@ namespace
 // (match EngineConfigState.java:61 UINT32_MAX_VALUE = 4294967294, applied to configVersion at :175).
 constexpr std::int64_t CONFIG_VERSION_MAX = 4294967294LL;
 constexpr std::int64_t INT32_MAX_VALUE = INT32_MAX;
-// The one ingress wire version this tool can name as a ceiling: order schema 14, the wire floor of the clean
+// The one ingress wire version this tool can name as a ceiling: order schema 15, the wire floor of the clean
 // genesis (the ME drops every earlier header) and the version this build is generated from.
-constexpr std::int64_t WIRE_VERSION = 14;
+constexpr std::int64_t WIRE_VERSION = 15;
 // The one behaviour the ME runs: behaviour 1 is retired and no behaviour above 2 exists.
 constexpr std::int64_t BEHAVIOR_VERSION = 2;
 
@@ -94,45 +94,28 @@ std::string invalidReason(const EngineConfig &config)
     if (WIRE_VERSION != config.maxWireVersion)
     {
         return "maxWireVersion=" + std::to_string(config.maxWireVersion) + " must be " +
-            std::to_string(WIRE_VERSION) + " (order schema 14: the wire floor of the genesis and of this build)";
+            std::to_string(WIRE_VERSION) + " (order schema 15: the wire floor of the genesis and of this build)";
     }
 
     // From here on: the engine's own rules, in the engine's order.
-    if (EngineImpl::ARRAY != config.impl && EngineImpl::DIRECT != config.impl)
+    if (EngineImpl::ARRAY != config.impl)
     {
-        return "impl is missing or unknown (must be array or direct)";
+        return "impl is missing or unknown (must be array)";
     }
     if (config.maxMatchesPerOrder < 1 || config.maxMatchesPerOrder > INT32_MAX_VALUE)
     {
         return "maxMatchesPerOrder=" + std::to_string(config.maxMatchesPerOrder) +
             " must be in [1, " + std::to_string(INT32_MAX_VALUE) + "]";
     }
-    if (EngineImpl::ARRAY == config.impl)
+    if (config.bookCapacity < 1 || config.bookCapacity > INT32_MAX_VALUE)
     {
-        if (config.bookCapacity < 1 || config.bookCapacity > INT32_MAX_VALUE)
-        {
-            return "bookCapacity=" + std::to_string(config.bookCapacity) +
-                " must be in [1, " + std::to_string(INT32_MAX_VALUE) +
-                "] for impl=array (its single capacity bound)";
-        }
-        if (0 != config.maxOrdersPerLevel)
-        {
-            return "maxOrdersPerLevel=" + std::to_string(config.maxOrdersPerLevel) +
-                " must be 0 for impl=array (the array book has no per-level cap)";
-        }
+        return "bookCapacity=" + std::to_string(config.bookCapacity) +
+            " must be in [1, " + std::to_string(INT32_MAX_VALUE) + "]";
     }
-    else // direct
+    if (0 != config.maxOrdersPerLevel)
     {
-        if (0 != config.bookCapacity)
-        {
-            return "bookCapacity=" + std::to_string(config.bookCapacity) +
-                " must be 0 for impl=direct (the direct book has no book-wide capacity knob)";
-        }
-        if (config.maxOrdersPerLevel < 1 || config.maxOrdersPerLevel > INT32_MAX_VALUE)
-        {
-            return "maxOrdersPerLevel=" + std::to_string(config.maxOrdersPerLevel) +
-                " must be in [1, " + std::to_string(INT32_MAX_VALUE) + "] for impl=direct";
-        }
+        return "maxOrdersPerLevel=" + std::to_string(config.maxOrdersPerLevel) +
+            " must be 0 (the array book has no per-level cap)";
     }
     if (config.markets.empty())
     {
@@ -195,12 +178,39 @@ std::string invalidReason(const EngineConfig &config)
     return std::string();
 }
 
+std::string listingRefusal(const EngineConfig &config, const MarketDef &market)
+{
+    const EngineConfig recorded = normalized(config);
+    const std::size_t count = recorded.markets.size();
+    if (count >= MAX_LISTED_MARKETS)
+    {
+        return "the engine holds " + std::to_string(count) + " markets (the limit is " +
+            std::to_string(MAX_LISTED_MARKETS) + ")";
+    }
+    const std::int32_t highest = recorded.markets.empty() ? 0 : recorded.markets.back().marketId;
+    if (market.marketId != static_cast<std::int64_t>(count) + 1 || market.marketId <= highest)
+    {
+        return "marketId=" + std::to_string(market.marketId) + " is not the next one (" + std::to_string(count) +
+            " markets, highest id " + std::to_string(highest) + ")";
+    }
+    for (const MarketDef &live : recorded.markets)
+    {
+        if (live.symbol == market.symbol)
+        {
+            return "symbol " + market.symbol + " is market " + std::to_string(live.marketId);
+        }
+    }
+    EngineConfig appended = recorded;
+    appended.configVersion++;
+    appended.markets.push_back(market);
+    return invalidReason(appended);
+}
+
 const char *implName(EngineImpl impl) noexcept
 {
     switch (impl)
     {
         case EngineImpl::ARRAY: return "array";
-        case EngineImpl::DIRECT: return "direct";
         case EngineImpl::UNKNOWN: return "unknown";
     }
     return "?";

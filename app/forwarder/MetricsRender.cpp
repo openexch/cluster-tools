@@ -87,10 +87,10 @@ static_assert(static_cast<unsigned>(fd::TickEdge::COUNT) == 4, "edgeLabel covers
 
 const char *suppressedLabel(unsigned reason)
 {
-    static const char *labels[] = { "broken", "unbound", "unregistered", "version_not_above" };
-    return reason < 4 ? labels[reason] : "?";
+    static const char *labels[] = { "broken", "unbound", "unregistered", "version_not_above", "snapshot_overdue" };
+    return reason < 5 ? labels[reason] : "?";
 }
-static_assert(static_cast<unsigned>(fd::TickSuppressed::COUNT) == 4, "suppressedLabel covers every TickSuppressed");
+static_assert(static_cast<unsigned>(fd::TickSuppressed::COUNT) == 5, "suppressedLabel covers every TickSuppressed");
 
 const char *bookStateLabel(std::uint8_t state)
 {
@@ -100,7 +100,7 @@ const char *bookStateLabel(std::uint8_t state)
 void perMarketGauge(std::string &out, const char *name, const ForwarderSnapshot &s, std::int64_t (*value)(const BookView &))
 {
     type(out, name, "gauge");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         line(out, "%s{market=\"%d\"} %" PRId64, name, m, value(s.books[m - 1]));
     }
@@ -109,26 +109,26 @@ void perMarketGauge(std::string &out, const char *name, const ForwarderSnapshot 
 void perMarketCounter(std::string &out, const char *name, const ForwarderSnapshot &s, std::uint64_t (*value)(const BookView &))
 {
     type(out, name, "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         line(out, "%s{market=\"%d\"} %" PRIu64, name, m, value(s.books[m - 1]));
     }
 }
 
-// Every series is a family over markets 1..marketCount (render on fwd-http from the snapshot)
+// Every series is a family over markets 1..highestMarket (render on fwd-http from the snapshot)
 void renderBooks(std::string &out, const ForwarderSnapshot &s)
 {
     perMarketGauge(out, "forwarder_book_state", s, [](const BookView &b) { return static_cast<std::int64_t>(b.state); });
     perMarketGauge(out, "forwarder_book_version", s, [](const BookView &b) { return b.version; });
     type(out, "forwarder_book_frames_total", "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         line(out, "forwarder_book_frames_total{market=\"%d\",template=\"22\"} %" PRIu64, m, s.books[m - 1].ladder.snapshots);
         line(out, "forwarder_book_frames_total{market=\"%d\",template=\"25\"} %" PRIu64, m, s.books[m - 1].ladder.deltas);
     }
     perMarketCounter(out, "forwarder_book_frames_ignored_total", s, [](const BookView &b) { return b.ladder.ignored; });
     type(out, "forwarder_book_chain_breaks_total", "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         for (unsigned c = 1; c < static_cast<unsigned>(fd::BreakCause::COUNT); c++)
         {
@@ -139,23 +139,34 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
     perMarketCounter(out, "forwarder_book_recoveries_total", s, [](const BookView &b) { return b.ladder.recoveries; });
     perMarketGauge(out, "forwarder_book_broken_age_ms", s, [](const BookView &b) { return b.brokenAgeMs; });
     perMarketGauge(out, "forwarder_book_snapshot_age_ms", s, [](const BookView &b) { return b.snapshotAgeMs; });
-    perMarketCounter(out, "forwarder_book_version_regressions_total", s,
-        [](const BookView &b) { return b.ladder.versionRegressions; });
+    perMarketCounter(out, "forwarder_book_old_frames_total", s, [](const BookView &b) { return b.ladder.old; });
     counter(out, "forwarder_book_malformed_total", s.bookMalformedNoMarket);
     perMarketCounter(out, "forwarder_book_unversioned_total", s, [](const BookView &b) { return b.ladder.unversioned; });
     counter(out, "forwarder_book_foreign_market_total", s.bookForeignMarket);
     type(out, "forwarder_book_broken_seconds_total", "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         const std::int64_t ns = s.books[m - 1].brokenNsTotal;
         line(out, "forwarder_book_broken_seconds_total{market=\"%d\"} %" PRId64 ".%03" PRId64, m,
             static_cast<std::int64_t>(ns / 1'000'000'000), static_cast<std::int64_t>((ns % 1'000'000'000) / 1'000'000));
     }
     perMarketCounter(out, "forwarder_trade_malformed_total", s, [](const BookView &b) { return b.tradeMalformed; });
-    counter(out, "forwarder_me_stale_term_total", s.counters.meStaleTerm);
+    perMarketCounter(out, "forwarder_trade_old_total", s, [](const BookView &b) { return b.tradeOld; });
+    gauge(out, "forwarder_market_data_connected", s.marketData.connected ? 1 : 0);
+    gauge(out, "forwarder_market_data_live", s.marketData.live ? 1 : 0);
+    gauge(out, "forwarder_market_data_silent_ms", s.marketData.silentMs);
+    counter(out, "forwarder_market_data_frames_total", s.marketData.frames);
+    counter(out, "forwarder_market_data_stale_term_total", s.marketData.staleTerm);
+    counter(out, "forwarder_market_data_foreign_epoch_total", s.marketData.foreignEpoch);
+    counter(out, "forwarder_market_data_sessions_behind_total", s.marketData.sessionsBehind);
+    counter(out, "forwarder_market_data_reconnects_total", s.marketData.reconnects);
+    counter(out, "forwarder_market_data_renewals_total", s.marketData.renewals);
+    counter(out, "forwarder_market_data_subscription_failures_total", s.marketData.subscriptionFailures);
+    gauge(out, "forwarder_market_data_unreadable", s.marketData.unreadable ? 1 : 0);
+    counter(out, "forwarder_market_data_unreadable_frames_total", s.marketData.unreadableFrames);
     perMarketGauge(out, "forwarder_trade_last_id", s, [](const BookView &b) { return b.lastTradeId; });
     type(out, "forwarder_tick_offered_total", "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         for (unsigned e = 0; e < static_cast<unsigned>(fd::TickEdge::COUNT); e++)
         {
@@ -164,7 +175,7 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
         }
     }
     type(out, "forwarder_tick_suppressed_total", "counter");
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         for (unsigned r = 0; r < static_cast<unsigned>(fd::TickSuppressed::COUNT); r++)
         {
@@ -179,12 +190,9 @@ void renderBooks(std::string &out, const ForwarderSnapshot &s)
     line(out, "forwarder_tick_rejected_total{reason=\"unauthorized\"} %" PRIu64, s.counters.tickRejected[1]);
     line(out, "forwarder_tick_rejected_total{reason=\"other\"} %" PRIu64, s.counters.tickRejected[2]);
     gauge(out, "forwarder_ticks_ready", s.ticksReady ? 1 : 0);
+    gauge(out, "forwarder_ticks_unknown", ticks_not_ready::NO_MARKET_NAMED == s.ticksNotReadyCondition ? 1 : 0);
     perMarketGauge(out, "forwarder_tick_last_offered_version", s, [](const BookView &b) { return b.lastOfferedVersion; });
     perMarketGauge(out, "forwarder_tick_pending_age_ms", s, [](const BookView &b) { return b.pendingAgeMs; });
-    type(out, "forwarder_me_frames_total", "counter");
-    line(out, "forwarder_me_frames_total{template=\"23\"} %" PRIu64, s.counters.meKnownIgnored[0]);
-    line(out, "forwarder_me_frames_total{template=\"24\"} %" PRIu64, s.counters.meKnownIgnored[1]);
-    line(out, "forwarder_me_frames_total{template=\"27\"} %" PRIu64, s.counters.meKnownIgnored[2]);
 }
 
 }
@@ -338,12 +346,12 @@ std::string renderHealthJson(const ForwarderSnapshot &s, bool stalled)
         s.meEpoch, modeName(s.mode), s.cursor, s.lastSentSeq, s.coreHead, resyncs, s.lastResyncEndSeq, s.ringDepth,
         s.counters.invalid.total(), s.identity, driverModeLabel(s.driverMode), s.ready ? "true" : "false",
         s.build); // The binary's source_sha, additive
-    // The configured books and the tick readiness (BOOK_STALE is not a /ready conjunct), appended inside
+    // The books of the markets seen so far and the tick readiness (BOOK_STALE is not a /ready conjunct), appended inside
     // the object so the earlier fields keep their order
     out.pop_back(); // the newline line() added
     out.pop_back(); // the closing brace
     out += ",\"books\":[";
-    for (int m = 1; m <= s.marketCount; m++)
+    for (int m = 1; m <= s.highestMarket; m++)
     {
         const BookView &b = s.books[m - 1];
         char buf[320];

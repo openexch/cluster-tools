@@ -11,3 +11,5 @@ JournalProfileTest.memoSeedIsUsedOnlyThroughTheBelt|MEMO_SEED_BELT|belt skipped 
 JournalProfileTest.expectedEpochFilter|FOLLOW_EPOCH_FILTER|filter off: the previous genesis is walked|recording of another epoch walked
 JournalProfileTest.successorWhileTheOldRecordingStillReadsActive|FOLLOW_TIMED_RELIST|timed re-list off: the follower waits on the ACTIVE recording|successor not found while the old recording is active
 JournalProfileTest.checkpointAfterASourceSwitch|MEMO_CHECKPOINT_SOURCE|the best proof of any source: the old source's position is reported|checkpoint position from another source
+JournalProfileTest.eventsTheCoreWroteAgainAreReadFromTheNewerRecordingOnly|AUTHORITY_END_SEQ|the old recording is read to its end|an event the core wrote again was read twice or from the older recording
+JournalProfileTest.eventsTheCoreWroteAgainAreReadFromTheNewerRecordingOnly|AUTHORITY_NEWEST_MUST_RUN|a stopped newest recording is read|read while nobody knows where the next recording starts

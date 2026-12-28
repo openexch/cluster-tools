@@ -18,7 +18,7 @@
 //   OK -> OK; BACK_PRESSURED, NOT_CONNECTED, NOT_READY -> RETRY (counted bridge_offer_retry_total{status});
 //   CLOSED, MAX_POSITION_EXCEEDED -> CLOSED (the domain pauses reads until onSessionDown / onSessionUp);
 //   TRANSPORT_ERROR -> REFUSED (the domain sets Fatal::OFFER_REFUSED: exit 70, a bridge bug).
-// After an OK offer the observer sees the frame bytes (O3 / O4: the codec's trade getter, metrics only).
+// After an OK offer the observer sees the frame bytes (O3: the codec's trade getter, metrics only).
 
 namespace cluster_tools { namespace app { namespace bridge {
 

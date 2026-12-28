@@ -74,10 +74,19 @@ namespace ticks_not_ready {
 inline constexpr std::uint8_t NONE = 0;
 inline constexpr std::uint8_t BROKEN_30S = 1;        // a ladder BROKEN for >= 30 s
 inline constexpr std::uint8_t PENDING_5S = 2;        // E11 pending age >= 5 s (a stuck emitter)
-inline constexpr std::uint8_t SNAPSHOT_AGE_30S = 3;  // an OK ladder without a snapshot for >= 30 s while the ME is BOUND
+inline constexpr std::uint8_t SNAPSHOT_AGE_30S = 3;  // the market's snapshots stopped (SNAPSHOT_OVERDUE_NS): its ticks are held
+inline constexpr std::uint8_t MARKET_DATA_SILENT_30S = 4; // no market data frame for >= 30 s while a market is known (market 0)
+inline constexpr std::uint8_t MARKET_DATA_DOWN_30S = 5;   // no market data publication of the ME leader for >= 30 s (market 0)
+// The ME sends a full book of every listed market when a leader or a session starts: none since then for SNAPSHOT_OVERDUE_NS
+inline constexpr std::uint8_t SNAPSHOT_MISSING_30S = 6;
+inline constexpr std::uint8_t MARKET_DATA_UNREADABLE = 7; // frames this binary cannot read, until 30 s pass without one (market 0)
+// Neither a frame of the ME nor an order of the core has named a market: a new exchange without one, or a stream that has
+// been mute from the start. Nothing here can tell the two apart, so it is unknown, never ready (market 0). An own gauge,
+// forwarder_ticks_unknown, keeps it apart from a known fault.
+inline constexpr std::uint8_t NO_MARKET_NAMED = 8;
+inline constexpr std::int64_t MARKET_DATA_CONNECT_NS = 30'000'000'000LL;
 inline constexpr std::int64_t BROKEN_NS = 30'000'000'000LL;
 inline constexpr std::int64_t PENDING_NS = 5'000'000'000LL;
-inline constexpr std::int64_t SNAPSHOT_AGE_NS = 30'000'000'000LL;
 }
 
 inline const char *ticksNotReadyName(std::uint8_t condition) noexcept
@@ -88,6 +97,11 @@ inline const char *ticksNotReadyName(std::uint8_t condition) noexcept
         case ticks_not_ready::BROKEN_30S: return "book_stale_broken_30s";
         case ticks_not_ready::PENDING_5S: return "book_stale_tick_pending_5s";
         case ticks_not_ready::SNAPSHOT_AGE_30S: return "book_stale_snapshot_age_30s";
+        case ticks_not_ready::SNAPSHOT_MISSING_30S: return "no_snapshot_since_leader_change_30s";
+        case ticks_not_ready::MARKET_DATA_SILENT_30S: return "market_data_silent_30s";
+        case ticks_not_ready::MARKET_DATA_UNREADABLE: return "market_data_unreadable";
+        case ticks_not_ready::MARKET_DATA_DOWN_30S: return "market_data_not_connected_30s";
+        case ticks_not_ready::NO_MARKET_NAMED: return "unknown_no_market_named";
     }
     return "?";
 }
@@ -104,8 +118,26 @@ struct BookView
     std::int64_t pendingAgeMs = 0;       // E11
     std::int64_t lastTradeId = 0;
     std::uint64_t tradeMalformed = 0;
+    std::uint64_t tradeOld = 0;
     domain::forwarder::LadderCounters ladder;
     domain::forwarder::TickSlotCounters tick;
+};
+
+// The ME market data stream (client/MarketDataStream.h).
+struct MarketDataView
+{
+    bool connected = false;           // the leader's publication reaches this forwarder
+    bool live = false;                // the ladders of this session may be used
+    std::int64_t silentMs = 0;        // since the last accepted frame
+    std::uint64_t frames = 0;
+    std::uint64_t staleTerm = 0;
+    std::uint64_t foreignEpoch = 0;
+    std::uint64_t sessionsBehind = 0; // sessions a leader of an ended term opened
+    std::uint64_t reconnects = 0;     // of such sessions
+    std::uint64_t renewals = 0;       // new subscriptions because the stream was silent; the session stayed
+    bool unreadable = false;
+    std::uint64_t unreadableFrames = 0;
+    std::uint64_t subscriptionFailures = 0;
 };
 
 struct ClusterStats
@@ -185,13 +217,15 @@ struct ForwarderSnapshot
     // Seconds an ingress publication has been refused for storage space (closed episodes + the current one)
     std::uint64_t storageStarvedSeconds = 0;
 
-    // The configured ladders / emitter slots, the stitcher's frame-level counters and the tick readiness
-    int marketCount = domain::forwarder::TICK_MARKETS;
+    // The ladders / emitter slots of markets 1..highestMarket (0 before the first ME market frame), the stitcher's
+    // frame-level counters and the tick readiness
+    int highestMarket = 0;
     BookView books[domain::forwarder::MAX_TICK_MARKETS];
     std::uint64_t bookForeignMarket = 0;
     std::uint64_t bookMalformedNoMarket = 0;
+    MarketDataView marketData;
     bool ticksReady = true;
-    std::int32_t ticksNotReadyMarket = 0;   // the first market that cleared it (0 none)
+    std::int32_t ticksNotReadyMarket = 0;   // the first market that cleared it (0: none, or the whole stream)
     std::uint8_t ticksNotReadyCondition = 0; // ticks_not_ready::*
 };
 

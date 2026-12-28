@@ -223,12 +223,12 @@ forwarder_book_snapshot_age_ms{market="2"} 26000
 forwarder_book_snapshot_age_ms{market="3"} -1
 forwarder_book_snapshot_age_ms{market="4"} -1
 forwarder_book_snapshot_age_ms{market="5"} -1
-# TYPE forwarder_book_version_regressions_total counter
-forwarder_book_version_regressions_total{market="1"} 1
-forwarder_book_version_regressions_total{market="2"} 0
-forwarder_book_version_regressions_total{market="3"} 0
-forwarder_book_version_regressions_total{market="4"} 0
-forwarder_book_version_regressions_total{market="5"} 0
+# TYPE forwarder_book_old_frames_total counter
+forwarder_book_old_frames_total{market="1"} 1
+forwarder_book_old_frames_total{market="2"} 0
+forwarder_book_old_frames_total{market="3"} 0
+forwarder_book_old_frames_total{market="4"} 0
+forwarder_book_old_frames_total{market="5"} 0
 # TYPE forwarder_book_malformed_total counter
 forwarder_book_malformed_total 2
 # TYPE forwarder_book_unversioned_total counter
@@ -251,8 +251,36 @@ forwarder_trade_malformed_total{market="2"} 1
 forwarder_trade_malformed_total{market="3"} 0
 forwarder_trade_malformed_total{market="4"} 0
 forwarder_trade_malformed_total{market="5"} 0
-# TYPE forwarder_me_stale_term_total counter
-forwarder_me_stale_term_total 9
+# TYPE forwarder_trade_old_total counter
+forwarder_trade_old_total{market="1"} 6
+forwarder_trade_old_total{market="2"} 0
+forwarder_trade_old_total{market="3"} 0
+forwarder_trade_old_total{market="4"} 0
+forwarder_trade_old_total{market="5"} 0
+# TYPE forwarder_market_data_connected gauge
+forwarder_market_data_connected 1
+# TYPE forwarder_market_data_live gauge
+forwarder_market_data_live 1
+# TYPE forwarder_market_data_silent_ms gauge
+forwarder_market_data_silent_ms 250
+# TYPE forwarder_market_data_frames_total counter
+forwarder_market_data_frames_total 912
+# TYPE forwarder_market_data_stale_term_total counter
+forwarder_market_data_stale_term_total 9
+# TYPE forwarder_market_data_foreign_epoch_total counter
+forwarder_market_data_foreign_epoch_total 4
+# TYPE forwarder_market_data_sessions_behind_total counter
+forwarder_market_data_sessions_behind_total 1
+# TYPE forwarder_market_data_reconnects_total counter
+forwarder_market_data_reconnects_total 2
+# TYPE forwarder_market_data_renewals_total counter
+forwarder_market_data_renewals_total 3
+# TYPE forwarder_market_data_subscription_failures_total counter
+forwarder_market_data_subscription_failures_total 5
+# TYPE forwarder_market_data_unreadable gauge
+forwarder_market_data_unreadable 1
+# TYPE forwarder_market_data_unreadable_frames_total counter
+forwarder_market_data_unreadable_frames_total 6
 # TYPE forwarder_trade_last_id gauge
 forwarder_trade_last_id{market="1"} 812
 forwarder_trade_last_id{market="2"} 0
@@ -285,22 +313,27 @@ forwarder_tick_suppressed_total{market="1",reason="broken"} 0
 forwarder_tick_suppressed_total{market="1",reason="unbound"} 0
 forwarder_tick_suppressed_total{market="1",reason="unregistered"} 0
 forwarder_tick_suppressed_total{market="1",reason="version_not_above"} 3
+forwarder_tick_suppressed_total{market="1",reason="snapshot_overdue"} 2
 forwarder_tick_suppressed_total{market="2",reason="broken"} 4
 forwarder_tick_suppressed_total{market="2",reason="unbound"} 0
 forwarder_tick_suppressed_total{market="2",reason="unregistered"} 0
 forwarder_tick_suppressed_total{market="2",reason="version_not_above"} 0
+forwarder_tick_suppressed_total{market="2",reason="snapshot_overdue"} 0
 forwarder_tick_suppressed_total{market="3",reason="broken"} 0
 forwarder_tick_suppressed_total{market="3",reason="unbound"} 0
 forwarder_tick_suppressed_total{market="3",reason="unregistered"} 0
 forwarder_tick_suppressed_total{market="3",reason="version_not_above"} 0
+forwarder_tick_suppressed_total{market="3",reason="snapshot_overdue"} 0
 forwarder_tick_suppressed_total{market="4",reason="broken"} 0
 forwarder_tick_suppressed_total{market="4",reason="unbound"} 0
 forwarder_tick_suppressed_total{market="4",reason="unregistered"} 0
 forwarder_tick_suppressed_total{market="4",reason="version_not_above"} 0
+forwarder_tick_suppressed_total{market="4",reason="snapshot_overdue"} 0
 forwarder_tick_suppressed_total{market="5",reason="broken"} 0
 forwarder_tick_suppressed_total{market="5",reason="unbound"} 0
 forwarder_tick_suppressed_total{market="5",reason="unregistered"} 0
 forwarder_tick_suppressed_total{market="5",reason="version_not_above"} 0
+forwarder_tick_suppressed_total{market="5",reason="snapshot_overdue"} 0
 # TYPE forwarder_tick_offer_failures_total counter
 forwarder_tick_offer_failures_total{market="1"} 1
 forwarder_tick_offer_failures_total{market="2"} 0
@@ -319,6 +352,8 @@ forwarder_tick_rejected_total{reason="unauthorized"} 0
 forwarder_tick_rejected_total{reason="other"} 0
 # TYPE forwarder_ticks_ready gauge
 forwarder_ticks_ready 0
+# TYPE forwarder_ticks_unknown gauge
+forwarder_ticks_unknown 0
 # TYPE forwarder_tick_last_offered_version gauge
 forwarder_tick_last_offered_version{market="1"} 4240
 forwarder_tick_last_offered_version{market="2"} 0
@@ -331,7 +366,3 @@ forwarder_tick_pending_age_ms{market="2"} 0
 forwarder_tick_pending_age_ms{market="3"} 0
 forwarder_tick_pending_age_ms{market="4"} 0
 forwarder_tick_pending_age_ms{market="5"} 0
-# TYPE forwarder_me_frames_total counter
-forwarder_me_frames_total{template="23"} 11
-forwarder_me_frames_total{template="24"} 0
-forwarder_me_frames_total{template="27"} 1

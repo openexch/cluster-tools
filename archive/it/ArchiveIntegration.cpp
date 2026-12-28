@@ -427,6 +427,14 @@ struct Observer : FollowObserver
         endedAt = Steady::now();
     }
     void onSourceRefused(std::size_t, const Recording &) noexcept override { ++refusedSources; }
+    std::vector<ArchiveWait> waits;
+    void onArchiveWait(std::size_t source, ArchiveWait wait, const RecordingKey &key) noexcept override
+    {
+        waits.push_back(wait);
+        std::printf("  wait source=%zu %s recording=%lld\n", source, archiveWaitName(wait),
+            static_cast<long long>(key.recordingId));
+        std::fflush(stdout);
+    }
     const SourceFault *find(FaultKind kind) const
     {
         for (const auto &f : faults)
@@ -499,13 +507,10 @@ struct Bridge
         return s;
     }
 
-    void create(const std::vector<std::string> &endpoints, const std::string &localHost = "127.0.0.1")
+    void create(const std::vector<std::string> &endpoints, const std::string &localHost = "127.0.0.1",
+        FollowSettings follow = {})
     {
-        Invoker invoker = [this]() {
-            keepalive.tick(); // client.doWork() in the bridge: the keepalive stays alive inside a blocked call
-            std::this_thread::sleep_for(1ms);
-        };
-        set = std::make_unique<SourceSet>(settings(endpoints, localHost), aeron, monitor, invoker, metrics, &observer, seams);
+        set = std::make_unique<SourceSet>(settings(endpoints, localHost), aeron, monitor, metrics, &observer, seams, follow);
     }
 
     template<typename Pred>
@@ -700,6 +705,77 @@ void chainFollowAcrossRecordingsAndSuccessor()
     require(ArchiveMetrics::get(b.metrics.recordingSuccessions) == 1, "successions != 1");
 }
 
+std::string named(std::int64_t start, std::int64_t genesis)
+{
+    return "RECORD aeron:ipc?term-length=64k|alias=mej.v1.s" + std::to_string(start) + ".g" + std::to_string(genesis);
+}
+
+std::vector<std::int64_t> upTo(std::int64_t last)
+{
+    std::vector<std::int64_t> v;
+    for (std::int64_t s = 1; s <= last; ++s)
+    {
+        v.push_back(s);
+    }
+    return v;
+}
+
+// The name a writer gives its recording, through the archive's catalog and the C client: the old recording is read only
+// below the start of the newer one, and nothing is read while the next start is not known.
+void theLostTailIsNotRead()
+{
+    Fixture fx(g.portBase);
+    fx.cmd(named(1, 0));
+    fx.cmd("SYNTH 1 100 9");
+    fx.cmd("STOP");
+    Bridge b;
+    FollowSettings follow;
+    follow.authoritative = true;
+    b.create({ fx.endpoint() }, "127.0.0.1", follow);
+    b.set->start(Steady::now());
+    require(b.runUntil([&] { return !b.observer.waits.empty(); }, 30s), "a stopped newest recording is not waited for");
+    b.runUntil([] { return false; }, 2500ms);
+    require(b.observer.waits.back() == ArchiveWait::NEWEST_STOPPED, "the wait names another reason");
+    require(b.sink.frames.empty(), "records were read before the next start was known");
+    fx.cmd(named(91, 9)); // still empty: its name says that the old one is true up to 90
+    require(b.runUntil([&] { return b.sink.frames.size() >= 90; }, 30s), "the old recording was not read below the new start");
+    b.runUntil([] { return false; }, 1500ms);
+    require(b.seqs() == upTo(90), "the old recording was read past the new start");
+    fx.cmd("SYNTH 91 20 9");
+    require(b.runUntil([&] { return b.sink.frames.size() >= 110; }, 30s), "the new recording was not followed");
+    require(b.seqs() == upTo(110), "seqs out of order across the two recordings");
+    for (const Frame &f : b.sink.frames)
+    {
+        require((f.seq >= 91) == (f.recording == 1), "seq " + std::to_string(f.seq) + " came from the wrong recording");
+    }
+    require(b.observer.faults.empty(), "a source fault was raised");
+}
+
+// A member restored from a copied snapshot: its folders are new, its journal starts behind the snapshot it was made from,
+// under the old genesis or, after a new genesis, at 1. The first start has one recording, still empty.
+void aRestoredMemberIsReadFromItsFirstStart()
+{
+    Fixture same(g.portBase);
+    same.cmd(named(5834, 9));
+    Bridge b;
+    FollowSettings follow;
+    follow.authoritative = true;
+    Fixture fresh(g.portBase + 1, 20, "b");
+    fresh.cmd(named(1, 0));
+    b.create({ same.endpoint(), fresh.endpoint() }, "127.0.0.1", follow);
+    b.set->start(Steady::now());
+    b.runUntil([] { return false; }, 1500ms);
+    require(b.observer.waits.empty(), "an empty first recording is no reason to wait");
+    same.cmd("SYNTH 5834 5 9");
+    require(b.runUntil([&] { return b.sink.frames.size() >= 5; }, 30s), "the restored journal was not read");
+    require(b.sink.frames.front().seq == 5834 && b.sink.frames.back().seq == 5838, "the restored journal starts elsewhere");
+    b.set->switchTo(1, Steady::now());
+    fresh.cmd("SYNTH 1 5 12");
+    require(b.runUntil([&] { return b.sink.frames.size() >= 10; }, 30s), "the journal of the new genesis was not read");
+    require(b.sink.frames[5].seq == 1 && b.sink.frames.back().seq == 5, "the new genesis starts elsewhere");
+    require(b.observer.waits.empty() && b.observer.faults.empty(), "a wait or a fault was raised");
+}
+
 void chainFollowWithLateSuccessor()
 {
     // The ME writer is down for seconds between the stop and the successor (the normal
@@ -845,7 +921,7 @@ void imageLostMidFollowEndsSync()
     fx.reset();
 }
 
-void invokerRunsWhileArchiveCallBlocks()
+void dutyNeverWaitsForTheArchive()
 {
     auto fx = std::make_unique<Fixture>(g.portBase);
     fx->cmd("RECORD");
@@ -856,6 +932,7 @@ void invokerRunsWhileArchiveCallBlocks()
     require(b.runUntil([&] { return b.sink.frames.size() >= 3; }, 30s), "no frames");
     b.runUntil([] { return false; }, 200ms);
     b.keepalive.reset();
+    b.maxIterationUs = 0;
     ::kill(fx->jvm->pid, SIGSTOP);
     const auto stoppedAt = Steady::now();
     b.set->follower(0).policy().forceProbe(); // before the image liveness timeout
@@ -866,6 +943,7 @@ void invokerRunsWhileArchiveCallBlocks()
         std::to_string(ArchiveMetrics::get(b.metrics.archiveCallMaxMs)) + " ms");
     ::kill(fx->jvm->pid, SIGCONT);
     require(took <= 6.0, "the probe took longer than the message timeout + 1 s");
+    require(b.maxIterationUs < 50'000, "an iteration waited " + std::to_string(b.maxIterationUs) + " us");
     require(b.keepalive.maxGapMs < 50, "the keepalive gap reached " + std::to_string(b.keepalive.maxGapMs) + " ms");
     fx.reset();
 }
@@ -916,7 +994,8 @@ void rejectedRememberedPositionClearsProofs()
 
 void capacityRejectionKeepsProofs()
 {
-    // the stop before HOLD_REPLAY must free the only slot at once: StopReplay, so no authenticator
+    // the stop before HOLD_REPLAY must free the only slot soon: StopReplay, so no authenticator. It is sent, not awaited,
+    // and HOLD_REPLAY comes from another client: it is asked again until the archive has executed the stop.
     Fixture fx(g.portBase, 1, "a", false);
     fx.cmd("RECORD");
     fx.cmd("SYNTH 1 3 9");
@@ -929,7 +1008,22 @@ void capacityRejectionKeepsProofs()
     const RecordingKey key = b.set->memo().chain(0).front().key;
     require(b.set->memo().proof(0, key) && b.set->memo().proof(0, key)->endPosition == 160, "no proof at 160");
     b.stopAndIdle();
-    fx.cmd("HOLD_REPLAY"); // the only replay slot
+    for (const auto deadline = Steady::now() + 2s;;) // the only replay slot
+    {
+        try
+        {
+            fx.cmd("HOLD_REPLAY");
+            break;
+        }
+        catch (const std::exception &)
+        {
+            if (Steady::now() >= deadline)
+            {
+                throw;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+    }
     b.set->start(Steady::now());
     require(b.runUntil([&] { return b.metrics.openFailures(OpenFailure::MAX_REPLAYS) >= 1; }, 15s), "no REPLAY_OPEN{max_replays}");
     require(b.set->memo().proof(0, key) && b.set->memo().proof(0, key)->endPosition == 160, "the capacity rejection cleared the proof");
@@ -1411,11 +1505,13 @@ const std::map<std::string, std::function<void()>> SCENARIOS = {
     { "fixturesRoundTripThroughARealArchive", fixturesRoundTripThroughARealArchive },
     { "chainFollowAcrossRecordingsAndSuccessor", chainFollowAcrossRecordingsAndSuccessor },
     { "chainFollowWithLateSuccessor", chainFollowWithLateSuccessor },
+    { "theLostTailIsNotRead", theLostTailIsNotRead },
+    { "aRestoredMemberIsReadFromItsFirstStart", aRestoredMemberIsReadFromItsFirstStart },
     { "replayToEphemeralPortResolvesBeforeStartReplay", replayToEphemeralPortResolvesBeforeStartReplay },
     { "cHelperSendsPortZeroUnresolved", cHelperSendsPortZeroUnresolved },
     { "neverConnected15s", neverConnected15s },
     { "imageLostMidFollowEndsSync", imageLostMidFollowEndsSync },
-    { "invokerRunsWhileArchiveCallBlocks", invokerRunsWhileArchiveCallBlocks },
+    { "dutyNeverWaitsForTheArchive", dutyNeverWaitsForTheArchive },
     { "detachStopsReplayFreeingTheSlot", detachStopsReplayFreeingTheSlot },
     { "rejectedRememberedPositionClearsProofs", rejectedRememberedPositionClearsProofs },
     { "capacityRejectionKeepsProofs", capacityRejectionKeepsProofs },

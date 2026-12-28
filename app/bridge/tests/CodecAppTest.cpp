@@ -34,7 +34,6 @@ TEST_CASE("CodecAppTest.forwardLatencyAndAckLatency")
     d.wrapForDecode(reinterpret_cast<char *>(const_cast<std::uint8_t *>(trade.data())), 8, jr::Trade::sbeBlockLength(), 2,
         trade.size());
     const std::int64_t ts = d.clusterTimeUs(); // the money 61 carries it verbatim (meTimestampUs)
-    const std::int64_t tradeId = d.tradeId();
     AppRig r(1);
     r.journal(0, 1, 3);
     r.bringUp();
@@ -47,12 +46,6 @@ TEST_CASE("CodecAppTest.forwardLatencyAndAckLatency")
     r.agent->onOfferOk(frame, n61);
     CHECK(r.agent->forwardLatency().count == 1);
     CHECK(r.agent->forwardLatency().sumMs == 25);
-    // its SettlementApplied 7 ms later
-    r.t.now += 7 * MS;
-    r.inject(settlementAppliedFrame(tradeId), r.term);
-    r.step(0);
-    CHECK(r.agent->ackLatency().count == 1);
-    CHECK(r.agent->ackLatency().sumMs == 7);
     // a cap-64 62: 64 observations (the 62 entries)
     std::vector<StagedTrade> staged(64);
     for (std::size_t i = 0; i < staged.size(); ++i)
@@ -71,16 +64,4 @@ TEST_CASE("CodecAppTest.forwardLatencyAndAckLatency")
     app::BridgeSnapshot s;
     r.agent->fillSnapshot(s);
     CHECK(s.app.clockAnomalies == 1);
-    // an ack for a trade this process never offered is a skip (counted, nothing recorded)
-    r.inject(settlementAppliedFrame(tradeId + 1'000'000), r.term);
-    r.step(0);
-    CHECK(r.agent->ackLatency().count == 1);
-    CHECK(r.agent->ackMap().unknown() >= 1);
-    // a session loss clears the in-flight map (the Java P4 rule)
-    r.agent->onOfferOk(frame, n61);
-    REQUIRE(r.agent->ackMap().size() >= 1);
-    r.closeSession();
-    r.step();
-    r.step();
-    CHECK(r.agent->ackMap().size() == 0);
 }

@@ -86,6 +86,7 @@ ForwarderSnapshot fixed()
     s.aeronErrors = 0;
     s.dutyMaxCycleUs = 85;
     s.driverMode = 2; // External
+    s.highestMarket = 5;
     // Market 1 OK and ticking, 2 BROKEN, 3 EMPTY (rule U), 4 / 5 never seen
     BookView &b1 = s.books[0];
     b1.state = 1;
@@ -98,12 +99,14 @@ ForwarderSnapshot fixed()
     b1.ladder.deltas = 900;
     b1.ladder.chainBreaks[static_cast<unsigned>(fd::BreakCause::FROM_MISMATCH)] = 2;
     b1.ladder.recoveries = 2;
-    b1.ladder.versionRegressions = 1;
+    b1.ladder.old = 1;
+    b1.tradeOld = 6;
     b1.brokenNsTotal = 1'250'000'000;
     b1.tick.offered[static_cast<unsigned>(fd::TickEdge::LEADING)] = 30;
     b1.tick.offered[static_cast<unsigned>(fd::TickEdge::TRAILING)] = 12;
     b1.tick.offered[static_cast<unsigned>(fd::TickEdge::REOFFER)] = 1;
     b1.tick.suppressed[static_cast<unsigned>(fd::TickSuppressed::VERSION_NOT_ABOVE)] = 3;
+    b1.tick.suppressed[static_cast<unsigned>(fd::TickSuppressed::SNAPSHOT_OVERDUE)] = 2;
     b1.tick.offerFailures = 1;
     BookView &b2 = s.books[1];
     b2.state = 2;
@@ -118,9 +121,18 @@ ForwarderSnapshot fixed()
     s.books[2].ladder.unversioned = 3;
     s.bookForeignMarket = 1;
     s.bookMalformedNoMarket = 2;
-    s.counters.meStaleTerm = 9;
-    s.counters.meKnownIgnored[0] = 11;
-    s.counters.meKnownIgnored[2] = 1;
+    s.marketData.connected = true;
+    s.marketData.live = true;
+    s.marketData.silentMs = 250;
+    s.marketData.frames = 912;
+    s.marketData.staleTerm = 9;
+    s.marketData.foreignEpoch = 4;
+    s.marketData.sessionsBehind = 1;
+    s.marketData.reconnects = 2;
+    s.marketData.renewals = 3;
+    s.marketData.subscriptionFailures = 5;
+    s.marketData.unreadable = true;
+    s.marketData.unreadableFrames = 6;
     s.counters.tickRejected[0] = 1;
     s.ticksReady = false;
     s.ticksNotReadyMarket = 2;
@@ -214,8 +226,9 @@ TEST_CASE("MetricsRenderTest.bookAndTickSeries")
     CHECK(text.find("forwarder_tick_suppressed_total{market=\"1\",reason=\"version_not_above\"} 3\n") != std::string::npos);
     CHECK(text.find("forwarder_tick_rejected_total{reason=\"unregistered\"} 1\n") != std::string::npos);
     CHECK(text.find("forwarder_ticks_ready 0\n") != std::string::npos);
-    CHECK(text.find("forwarder_me_frames_total{template=\"23\"} 11\n") != std::string::npos);
-    CHECK(text.find("forwarder_me_stale_term_total 9\n") != std::string::npos);
+    CHECK(text.find("forwarder_ticks_unknown 0\n") != std::string::npos);
+    CHECK(text.find("forwarder_market_data_frames_total 912\n") != std::string::npos);
+    CHECK(text.find("forwarder_market_data_stale_term_total 9\n") != std::string::npos);
     const std::string health = renderHealthJson(s, false);
     CHECK(health.find("{\"market\":2,\"state\":\"BROKEN\",\"version\":77,\"brokenAgeMs\":16000") != std::string::npos);
     CHECK(health.find("\"ticksReady\":{\"ready\":false,\"market\":2,\"condition\":\"book_stale_broken_30s\"}}\n") !=

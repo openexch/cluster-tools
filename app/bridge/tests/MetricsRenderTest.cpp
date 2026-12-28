@@ -60,7 +60,6 @@ BridgeSnapshot fixed()
     s.app.clockAnomalies = 1;
     s.forwardLatency.record(3);
     s.forwardLatency.record(70);
-    s.ackLatency.record(1);
     s.logDropped = 0;
     s.aeronErrors = 0;
     return s;
@@ -151,10 +150,33 @@ TEST_CASE("MetricsRenderTest.foreignHeadHaltDetail")
     const std::string body = renderHealthJson(s, extras());
     CHECK(healthStatus(s, extras()) == 503);
     CHECK(body.find("\"haltReason\":\"SOURCE_SCHEMA\"") != std::string::npos);
-    CHECK(body.find(",\"relistsSinceHalt\":0,\"haltDetail\":\"FOREIGN_JOURNAL_HEAD\",") != std::string::npos);
+    CHECK(body.find(",\"haltDetail\":\"FOREIGN_JOURNAL_HEAD\",") != std::string::npos);
     CHECK(body.find(",\"build\":\"0123456789abcdef0123456789abcdef01234567\"}") != std::string::npos);
     s.view.haltDetail = db::HaltDetail::NONE;
     CHECK(renderHealthJson(s, extras()).find("\"haltDetail\":\"NONE\"") != std::string::npos);
+}
+
+TEST_CASE("MetricsRenderTest.healthNamesEveryArchiveThatGivesNothingAndWhy")
+{
+    BridgeSnapshot s = fixed();
+    HttpExtras x = extras();
+    x.sourceCount = 3;
+    CHECK(renderHealthJson(s, x).find(",\"waitingArchives\":[],\"replaySlotsFull\":[],\"allReplaySlotsFullMs\":-1,\"build\":") != std::string::npos);
+    s.replaySlotsFull[0] = s.replaySlotsFull[1] = true;
+    s.allReplaySlotsFullMs = 1'500;
+    CHECK(renderHealthJson(s, x).find("\"replaySlotsFull\":[0,1],\"allReplaySlotsFullMs\":1500,") != std::string::npos);
+    s.view.archiveWaits[0] = arc::ArchiveWait::NEWEST_STOPPED;
+    s.view.archiveWaits[2] = arc::ArchiveWait::NAME_MISSING;
+    const std::string body = renderHealthJson(s, x);
+    CHECK(body.find("\"waitingArchives\":[{\"archive\":0,\"reason\":\"newest_stopped\",\"text\":\"this member's match engine is "
+        "not writing its journal") != std::string::npos);
+    CHECK(body.find("{\"archive\":2,\"reason\":\"name_missing\",\"text\":\"a recording does not say with which record it "
+        "starts") != std::string::npos);
+    CHECK(body.find("\"archive\":1") == std::string::npos);
+    for (int w = 1; w <= static_cast<int>(arc::ArchiveWait::GENESIS_MIXED); ++w)
+    {
+        CHECK(std::string(archiveWaitText(static_cast<arc::ArchiveWait>(w))).size() > 40);
+    }
 }
 
 TEST_CASE("MetricsRenderTest.readyTextPerBit")
@@ -190,7 +212,7 @@ TEST_CASE("MetricsRenderTest.prometheusGolden")
     archive.openFailure(arc::OpenFailure::STORAGE);
     archive.memoResumed(arc::ResumeKind::COLD);
     archive.stall(arc::StallReason::IMAGE_LOST);
-    arc::ArchiveMetrics::raiseMax(archive.invokerMaxGapMs, 12);
+    arc::ArchiveMetrics::raiseMax(archive.archiveCallMaxMs, 12);
     const std::string text = renderPrometheus(fixed(), domain, archive, extras());
     CHECK(text == golden("metrics.prom", text));
     CHECK(text.find("bridge_info{identity=\"7\",version=\"s9c-test\",me_epoch=\"169552957\"} 1\n") != std::string::npos);
@@ -213,12 +235,12 @@ TEST_CASE("MetricsRenderTest.prometheusGolden")
     CHECK(text.find("bridge_forward_latency_ms_bucket{le=\"100\"} 2\n") != std::string::npos);
     CHECK(text.find("bridge_forward_latency_ms_bucket{le=\"+Inf\"} 2\n") != std::string::npos);
     CHECK(text.find("bridge_forward_latency_ms_count 2\n") != std::string::npos);
-    CHECK(text.find("bridge_invoker_max_gap_ms 12\n") != std::string::npos);
+    CHECK(text.find("bridge_archive_call_max_ms 12\n") != std::string::npos);
     CHECK(text.find("bridge_conductor_heartbeat_age_ms 250\n") != std::string::npos);
     CHECK(text.find("bridge_sighup_ignored_total 2\n") != std::string::npos);
     CHECK(text.find("bridge_ready 1\n") != std::string::npos);
     // the max gauges are "max since the previous scrape"
-    CHECK(renderPrometheus(fixed(), domain, archive, extras()).find("bridge_invoker_max_gap_ms 0\n") != std::string::npos);
+    CHECK(renderPrometheus(fixed(), domain, archive, extras()).find("bridge_archive_call_max_ms 0\n") != std::string::npos);
 }
 
 TEST_CASE("MetricsRenderTest.everyAlertedSeriesIsExported")

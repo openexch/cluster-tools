@@ -42,10 +42,11 @@ TEST_CASE("CursorTableTest.skipBelowLastNeverOffers")
     {
         CHECK(d.rec(1 == s ? TEMPLATE_CONFIG : TEMPLATE_TRADE, s) == SinkAction::CONTINUE);
     }
+    d.tick(); // the core compared its 10
     // the record after a missing 11 is a hole, never a forward
     CHECK(d.rec(TEMPLATE_TRADE, 12) == SinkAction::ABORT);
     d.poll(0);
-    const int feed = d.core.feedOffers();
+    const int feed = static_cast<int>(d.core.offeredSeqs().size()); // without the check of the entry at the cursor
     CHECK(feed == 0);
     CHECK(BridgeMetrics::get(d.metrics.skipped[0]) == 9);
 }
@@ -58,8 +59,10 @@ TEST_CASE("CursorTableTest.terminalBelowCursorNeverForwarded")
     // the Java bridge's inclusive terminal boundary re-offered a 63 at the cursor
     CHECK(d.rec(TEMPLATE_TERMINAL, 10) == SinkAction::CONTINUE);
     CHECK(d.rec(TEMPLATE_TERMINAL, 9) == SinkAction::CONTINUE);
-    const int feed = d.core.feedOffers();
+    const int feed = static_cast<int>(d.core.offeredSeqs().size());
     CHECK(feed == 0);
+    CHECK(d.rec(TEMPLATE_TERMINAL, 11) == SinkAction::ABORT); // first the core compares its 10
+    d.tick();
     CHECK(d.rec(TEMPLATE_TERMINAL, 11) == SinkAction::CONTINUE);
     CHECK(d.core.offeredSeqs() == std::vector<std::int64_t>{ 11 });
 }
@@ -89,6 +92,67 @@ TEST_CASE("CursorTableTest.bridgeRestart3xSendsNothingBelowCursor")
         }
         CHECK(rig.domain->view().halt == BridgeHalt::NONE);
     }
+}
+
+namespace {
+
+// 1..5 as the older engine wrote them, 6..12 as the updated one does, with a market added at 8
+void appendAcrossTheUpdate(SimArchive &a, SimRecording &rec, std::uint16_t marketAddedVersion = 3)
+{
+    for (std::int64_t s = 1; s <= 12; ++s)
+    {
+        const std::uint16_t t = 1 == s ? TEMPLATE_CONFIG : 8 == s ? TEMPLATE_MARKET_ADDED : TEMPLATE_TRADE;
+        a.append(rec, makeFrame(t, s, EPOCH, 64 * s, 8 == s ? marketAddedVersion : s <= 5 ? 2 : 3));
+    }
+}
+
+}
+
+TEST_CASE("CursorTableTest.anArchiveOfVersionTwoThenThreeIsOneDenseFeed")
+{
+    // from the first record, and after a restart on each side of the change of version and of the added market
+    for (std::int64_t cursor : { 0, 3, 5, 7, 8, 10 })
+    {
+        CAPTURE(cursor);
+        Rig rig(1);
+        if (cursor > 0)
+        {
+            boundAt(rig.core, cursor);
+        }
+        appendAcrossTheUpdate(rig.archive(0), rig.archive(0).record());
+        rig.up();
+        REQUIRE(rig.runUntil([&] { return rig.core.cursor == 12; }));
+        const std::vector<std::int64_t> offered = rig.core.offeredSeqs();
+        REQUIRE(offered.size() == static_cast<std::size_t>(12 - cursor));
+        for (std::size_t i = 0; i < offered.size(); ++i)
+        {
+            CHECK(offered[i] == cursor + 1 + static_cast<std::int64_t>(i));
+        }
+        CHECK(rig.metrics.forwardedFrames(FrameKind::K69) == (cursor < 8 ? 1u : 0u));
+        CHECK(BridgeMetrics::get(rig.metrics.skipped[TEMPLATE_MARKET_ADDED - 1]) == (cursor < 8 ? 0u : 1u));
+        CHECK(rig.domain->view().halt == BridgeHalt::NONE);
+    }
+}
+
+TEST_CASE("CursorTableTest.aMarketAddedUnderVersionTwoStopsTheFeed")
+{
+    // no engine that writes version 2 has the record: it is refused like any other foreign frame, never skipped
+    Rig rig(1);
+    appendAcrossTheUpdate(rig.archive(0), rig.archive(0).record(), 2);
+    rig.up();
+    REQUIRE(rig.runUntil([&] { return rig.domain->view().state == State::HALTED; }));
+    CHECK(rig.domain->view().halt == BridgeHalt::SOURCE_SCHEMA);
+    CHECK(rig.core.cursor == 7);
+}
+
+TEST_CASE("CursorTableTest.aMarketAddedIsNeverTheHeadOfAJournal")
+{
+    Direct d;
+    d.start(); // an unbound core: C = 0
+    CHECK(d.rec(TEMPLATE_MARKET_ADDED, 1) == SinkAction::ABORT);
+    d.poll(0);
+    const int feed = d.core.feedOffers();
+    CHECK(feed == 0);
 }
 
 TEST_CASE("CursorTableTest.holeIsNeverForwarded")
@@ -227,6 +291,7 @@ TEST_CASE("CursorTableTest.invalidReportsAreRefused")
         const char *name;
         std::int64_t epoch, cursor;
         std::uint8_t halted, reason;
+        std::int64_t differing = 0, lastDiffering = 0, comparable = 0;
     };
     const Shape shapes[] = {
         { "negative cursor", 5, -1, 0, 0 },
@@ -240,6 +305,12 @@ TEST_CASE("CursorTableTest.invalidReportsAreRefused")
         { "feedHalted raw 2", 5, 3, 2, 1 },
         { "halted without a reason", 5, 3, 1, 0 },
         { "a reason without halted", 5, 3, 0, 3 },
+        { "negative count of differing records", 5, 3, 0, 0, -1, 3 },
+        { "differing records without the last one", 5, 3, 0, 0, 2, 0 },
+        { "a last differing record without a count", 5, 3, 0, 0, 0, 3 },
+        { "a comparable record above the cursor", 5, 3, 0, 0, 0, 0, 4 },
+        { "a comparable record below 0", 5, 3, 0, 0, 0, 0, -1 },
+        { "a comparable record without a cursor", 0, 0, 0, 0, 0, 0, 1 },
     };
     for (const Shape &shape : shapes)
     {
@@ -254,6 +325,9 @@ TEST_CASE("CursorTableTest.invalidReportsAreRefused")
         r.feedHaltedRaw = shape.halted;
         r.feedHalted = shape.halted == 1;
         r.haltReasonRaw = shape.reason;
+        r.differingDuplicates = shape.differing;
+        r.lastDifferingSeq = shape.lastDiffering;
+        r.lastComparableSeq = shape.comparable;
         d.domain->onReport(r, d.now);
         const State state = d.domain->view().state;
         CHECK(state == State::SYNCING);
@@ -264,19 +338,15 @@ TEST_CASE("CursorTableTest.invalidReportsAreRefused")
 
 TEST_CASE("CursorTableTest.staleOldEpochPrefixOnEveryNodeNeverLatchesGenesisOnly")
 {
-    // (amended 2026-10-31): every node kept an unwiped older-epoch recording at its chain head. A cold
-    // read meets that foreign prefix before any frame of the bound epoch: it is a stale prefix (BAD), never a
-    // re-genesis, so the bridge halts SOURCE_SCHEMA (admin class, reach-cleared) instead of EPOCH_MISMATCH, which the
-    // core would latch genesis-only although every node holds the bound epoch's e behind the prefix.
+    // Every node gives an older epoch from its first record on. A cold read meets no frame of the
+    // bound epoch before it: BAD, never a re-genesis, so the bridge halts SOURCE_SCHEMA (admin class, reach-cleared)
+    // instead of EPOCH_MISMATCH, which the core would latch genesis-only.
     Rig rig(2);
     boundAt(rig.core, 5);
     for (std::size_t i = 0; i < 2; ++i)
     {
         SimRecording &old = rig.archive(i).record();
         appendJournal(rig.archive(i), old, 1, 8, 3); // epoch 3, an ME genesis ago
-        rig.archive(i).stop(old);
-        SimRecording &cur = rig.archive(i).record();
-        appendJournal(rig.archive(i), cur, 1, 20, EPOCH);
     }
     rig.up();
     REQUIRE(rig.runUntil([&] { return rig.domain->view().state == State::HALTED; }));
@@ -287,4 +357,22 @@ TEST_CASE("CursorTableTest.staleOldEpochPrefixOnEveryNodeNeverLatchesGenesisOnly
     CHECK(rig.core.feedHalts.front().reason == HaltReason::SOURCE_SCHEMA);
     CHECK(rig.metrics.badCount(BadReason::STALE_EPOCH_PREFIX) == 2);
     CHECK(rig.core.feedOffers() == 0);
+}
+
+TEST_CASE("CursorTableTest.anOlderEpochBehindTheOwnJournalIsNotRead")
+{
+    // the archives were not wiped at the genesis: the recording of the bound epoch starts at 1, so the older one is silent
+    Rig rig(2);
+    boundAt(rig.core, 5);
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        SimRecording &old = rig.archive(i).record();
+        appendJournal(rig.archive(i), old, 1, 8, 3);
+        rig.archive(i).stop(old);
+        appendJournal(rig.archive(i), rig.archive(i).record(), 1, 20, EPOCH);
+    }
+    rig.up();
+    rig.runUntil([&] { return rig.core.cursor == 20; }, 60'000ms);
+    CHECK(rig.core.cursor == 20);
+    CHECK(rig.core.feedHalts.empty());
 }

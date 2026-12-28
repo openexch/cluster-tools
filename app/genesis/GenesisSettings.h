@@ -31,7 +31,8 @@
 //   GENESIS_CORE_ADMIN_CREDENTIAL      required, keyId:ADMIN:secretHex (the core key table)
 //   GENESIS_CORE_TOOL_CREDENTIAL       required for deposits during fund only, keyId:TOOL:secretHex
 //   GENESIS_ME_ADMIN_CREDENTIAL        required, keyId:ADMIN:secretHex (the ME key table)
-//   GENESIS_ACTIVATION_RECORD          required, the activation record file (activate writes it, status and verify read it)
+//   GENESIS_ACTIVATION_RECORD          required, the activation record file (activate writes it, status and verify read
+//                                      it; add-market does not need it)
 //   GENESIS_CONNECT_TIMEOUT_MS         default 60000: one session connect (the fixture drivers' bound)
 //   GENESIS_REPLY_TIMEOUT_MS           default 30000: one reply (AdminAck, DepositAck, a report, a snapshot end)
 //   GENESIS_ME_EPOCH_TIMEOUT_MS        default 30000: the ME epoch on a heartbeat after the FRESH EngineConfig
@@ -108,7 +109,6 @@ struct SettingsResult
 
 using EnvGetter = std::function<const char *(const char *)>;
 
-// requireTool: the verb sends deposits (fund), so the TOOL credential is required.
 // Every environment variable the tool accepts: each GENESIS_* name (the strict-environment list) and AERON_DIR. The
 // package manifest's settings list is read from this table (.github/scripts/package.py), and GenesisPureTest holds it
 // equal to the names parseGenesisSettings reads.
@@ -117,8 +117,10 @@ const std::vector<std::string> &genesisSettingKeys();
 // entry (common/StrictEnvironment.h). main refuses (exit 78) on any.
 std::vector<std::string> unknownGenesisSettings(const std::vector<std::string> &environmentNames);
 
+// requireTool: the verb sends deposits (fund), so the TOOL credential is required. requireRecord false: the verb reads and
+// writes no activation record (add-market), so GENESIS_ACTIVATION_RECORD may be absent and is not checked.
 SettingsResult parseGenesisSettings(const EnvGetter &getenv, bool requireTool,
-    const runtime::DirProbe &probe = runtime::systemDirProbe());
+    const runtime::DirProbe &probe = runtime::systemDirProbe(), bool requireRecord = true);
 
 client::ClientSettings clientSettings(const GenesisSettings &s, const std::string &ingress,
     const client::CoreCredentials &credentials, const char *name);

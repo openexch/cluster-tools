@@ -17,7 +17,8 @@
 # (forwarder.*); its integration run (app/forwarder/it/run-forwarder-it.sh) is local like the other integration runs.
 # The installed package is linked by a separate CMake project (package.consumer, tests/package-consumer), and the
 # test-only session stub (-DCT_SESSION_STUB=ON) runs its unit, negative-control and process tests (session_stub.*).
-# The Aeron C driver keeps a failed setup-eliciting send retryable: aeron_driver.elicit_setup_retry.
+# The Aeron C driver keeps a failed setup-eliciting send retryable (aeron_driver.elicit_setup_retry) and moves on after
+# a batch the network took only part of (aeron_driver.partial_send, with its unpatched control).
 name: aeron
 
 on:

@@ -22,6 +22,7 @@ const char *ruleName(Rule rule) noexcept
         case Rule::PEEK_LENGTH: return "PEEK_LENGTH";
         case Rule::PEEK_SCHEMA: return "PEEK_SCHEMA";
         case Rule::PEEK_TEMPLATE: return "PEEK_TEMPLATE";
+        case Rule::PEEK_TEMPLATE_SINCE: return "PEEK_TEMPLATE_SINCE";
         case Rule::PEEK_BLOCK: return "PEEK_BLOCK";
         case Rule::PEEK_FRAME_LENGTH: return "PEEK_FRAME_LENGTH";
         case Rule::PEEK_HEAD: return "PEEK_HEAD";
@@ -33,6 +34,9 @@ const char *ruleName(Rule rule) noexcept
         case Rule::FOLLOW_ROW5_DRAINED: return "FOLLOW_ROW5_DRAINED";
         case Rule::FOLLOW_ROW6_EARLY_EOF: return "FOLLOW_ROW6_EARLY_EOF";
         case Rule::FOLLOW_ROW7A_IMAGE_END_PROBE: return "FOLLOW_ROW7A_IMAGE_END_PROBE";
+        case Rule::FOLLOW_STALE_PROBE_ANSWER: return "FOLLOW_STALE_PROBE_ANSWER";
+        case Rule::FOLLOW_CONSUMED_PROVES_NOTHING: return "FOLLOW_CONSUMED_PROVES_NOTHING";
+        case Rule::FOLLOW_READ_WHILE_AWAITING: return "FOLLOW_READ_WHILE_AWAITING";
         case Rule::FOLLOW_ROW8_NEVER_CONNECTED: return "FOLLOW_ROW8_NEVER_CONNECTED";
         case Rule::FOLLOW_ROW9_ARCHIVE_GONE: return "FOLLOW_ROW9_ARCHIVE_GONE";
         case Rule::FOLLOW_ROW9A_UNKNOWN_RELIST: return "FOLLOW_ROW9A_UNKNOWN_RELIST";
@@ -70,7 +74,6 @@ const char *ruleName(Rule rule) noexcept
         case Rule::ADAPTER_STOP_REPLAY: return "ADAPTER_STOP_REPLAY";
         case Rule::ADAPTER_STORAGE_PRECHECK: return "ADAPTER_STORAGE_PRECHECK";
         case Rule::ADAPTER_RESOLVE_ENDPOINT: return "ADAPTER_RESOLVE_ENDPOINT";
-        case Rule::ADAPTER_INVOKER: return "ADAPTER_INVOKER";
         case Rule::ADAPTER_CREDENTIALS: return "ADAPTER_CREDENTIALS";
         case Rule::ADAPTER_READER_NO_STOP_REPLAY: return "ADAPTER_READER_NO_STOP_REPLAY";
         case Rule::ADAPTER_REPLAY_IMAGE_FILTER: return "ADAPTER_REPLAY_IMAGE_FILTER";
@@ -82,6 +85,11 @@ const char *ruleName(Rule rule) noexcept
         case Rule::MEMO_SEED_BELT: return "MEMO_SEED_BELT";
         case Rule::MEMO_CHECKPOINT_SOURCE: return "MEMO_CHECKPOINT_SOURCE";
         case Rule::FOLLOW_VERDICT_EVERY_POLL: return "FOLLOW_VERDICT_EVERY_POLL";
+        case Rule::AUTHORITY_NEWEST_MUST_RUN: return "AUTHORITY_NEWEST_MUST_RUN";
+        case Rule::AUTHORITY_END_SEQ: return "AUTHORITY_END_SEQ";
+        case Rule::AUTHORITY_NAME_CHECK: return "AUTHORITY_NAME_CHECK";
+        case Rule::MEMO_COLD_FROM_FIRST: return "MEMO_COLD_FROM_FIRST";
+        case Rule::MEMO_RESUME_AT_FRAME: return "MEMO_RESUME_AT_FRAME";
         case Rule::COUNT: break;
     }
     return "?";

@@ -21,6 +21,8 @@ const char *reportFaultName(ReportFault fault) noexcept
         case ReportFault::HALT_REASON_RANGE: return "halt_reason_range";
         case ReportFault::HALTED_RAW: return "halted_raw";
         case ReportFault::HALTED_MISMATCH: return "halted_mismatch";
+        case ReportFault::DIFFERING_COUNT: return "differing_count";
+        case ReportFault::COMPARABLE_RANGE: return "comparable_range";
     }
     return "?";
 }
@@ -58,6 +60,14 @@ ReportFault validateReport(const FeedPositionReport &r) noexcept
     if ((1 == r.feedHaltedRaw) != (0 != r.haltReasonRaw))
     {
         return ReportFault::HALTED_MISMATCH;
+    }
+    if (r.differingDuplicates < 0 || (0 == r.differingDuplicates) != (0 == r.lastDifferingSeq))
+    {
+        return ReportFault::DIFFERING_COUNT;
+    }
+    if (r.lastComparableSeq < 0 || r.lastComparableSeq > r.lastAppliedJournalSeq)
+    {
+        return ReportFault::COMPARABLE_RANGE;
     }
     return ReportFault::NONE;
 }

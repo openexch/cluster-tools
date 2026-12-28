@@ -9,6 +9,7 @@
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdate.h"
 #include "com_openexchange_core_infrastructure_generated/BalanceUpdateBatch.h"
 #include "com_openexchange_core_infrastructure_generated/ConfigApplied.h"
+#include "com_openexchange_core_infrastructure_generated/ExchangeHoldState.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatch.h"
 #include "com_openexchange_core_infrastructure_generated/MarketTick.h"
 #include "com_openexchange_core_infrastructure_generated/MeDispatchBatch.h"
@@ -18,8 +19,6 @@
 #include "com_openexchange_core_infrastructure_generated/PendingDispatchEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RequestPendingDispatch.h"
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
@@ -29,12 +28,9 @@
 #include "com_match_infrastructure_generated/DurableOrderCommand.h"
 #include "com_match_infrastructure_generated/JournalHead.h"
 #include "com_match_infrastructure_generated/MessageHeader.h"
-#include "com_match_infrastructure_generated/OpenOrdersSnapshot.h"
-#include "com_match_infrastructure_generated/OrderStatusBatch.h"
 #include "com_match_infrastructure_generated/ReleaseCommandIds.h"
 #include "com_match_infrastructure_generated/RequestJournalHead.h"
-#include "com_match_infrastructure_generated/TradeExecutionBatch.h"
-#include "com_match_infrastructure_generated/TradesBatch.h"
+#include "com_match_infrastructure_generated/LastTrade.h"
 
 namespace cluster_tools { namespace sbe_adapter { namespace forwarder_codec {
 
@@ -103,32 +99,36 @@ static_assert(money::MeDispatchBatch::Dispatches::releaseScopeEncodingOffset() =
 static_assert(money::MeDispatchBatch::Dispatches::expectedOldRemainingEncodingOffset() == 81);
 static_assert(money::MeDispatchBatch::Dispatches::executeBeforeUsEncodingOffset() == 89);
 
-// The book egress layouts the raw reads below use. A schema change that moves a field
+constexpr std::size_t MARKET_OFFSET = 16; // of marketId in the root block of 22, 25 and 30
+
+// The market data layouts the raw reads below use. A schema change that moves a field
 // fails the build here, not on the wire. (CodecLayoutTest pins the same numbers from the test side.)
 static_assert(me::BookSnapshot::sbeTemplateId() == T_BOOK_SNAPSHOT);
 static_assert(me::BookDelta::sbeTemplateId() == T_BOOK_DELTA);
-static_assert(me::TradeExecutionBatch::sbeTemplateId() == T_TRADE_EXECUTION_BATCH);
-static_assert(me::TradesBatch::sbeTemplateId() == T_TRADES_BATCH);
-static_assert(me::OrderStatusBatch::sbeTemplateId() == T_ORDER_STATUS_BATCH);
-static_assert(me::OpenOrdersSnapshot::sbeTemplateId() == T_OPEN_ORDERS_SNAPSHOT);
+static_assert(me::LastTrade::sbeTemplateId() == T_LAST_TRADE);
 static_assert(money::MarketTick::sbeTemplateId() == T_MARKET_TICK);
 static_assert(me::BookSnapshot::sbeBlockLength() == domain::forwarder::SNAPSHOT_BLOCK_LENGTH);
 static_assert(me::BookDelta::sbeBlockLength() == domain::forwarder::DELTA_BLOCK_LENGTH);
-// since order schema v13 the book roots end with clusterTimeUs (BookSnapshot 36 -> 44, BookDelta 44 -> 52)
+static_assert(me::LastTrade::sbeBlockLength() == domain::forwarder::LAST_TRADE_BLOCK_LENGTH);
 static_assert(me::BookSnapshot::sbeBlockLength() == 44);
 static_assert(me::BookDelta::sbeBlockLength() == 52);
+static_assert(me::LastTrade::sbeBlockLength() == 44);
+// the same prefix in all three: client/MarketDataStream.h reads it without a codec
+static_assert(me::BookSnapshot::leadershipTermIdEncodingOffset() == 0);
+static_assert(me::BookDelta::leadershipTermIdEncodingOffset() == 0);
+static_assert(me::LastTrade::leadershipTermIdEncodingOffset() == 0);
+static_assert(me::BookSnapshot::meEpochEncodingOffset() == 8);
+static_assert(me::BookDelta::meEpochEncodingOffset() == 8);
+static_assert(me::LastTrade::meEpochEncodingOffset() == 8);
 static_assert(me::BookSnapshot::clusterTimeUsEncodingOffset() == 36);
 static_assert(me::BookDelta::clusterTimeUsEncodingOffset() == 44);
-static_assert(me::TradeExecutionBatch::sbeBlockLength() == domain::forwarder::TRADE_BATCH_BLOCK_LENGTH);
 static_assert(me::BookSnapshot::Bids::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_LENGTH);
 static_assert(me::BookSnapshot::Asks::sbeBlockLength() == domain::forwarder::SNAPSHOT_ENTRY_LENGTH);
 static_assert(me::BookDelta::Changes::sbeBlockLength() == domain::forwarder::DELTA_ENTRY_LENGTH);
-static_assert(me::TradeExecutionBatch::Trades::sbeBlockLength() == domain::forwarder::TRADE_BATCH_ENTRY_LENGTH);
 static_assert(me::BookSnapshot::Bids::sbeHeaderSize() == 4);
 static_assert(me::BookSnapshot::Asks::sbeHeaderSize() == 4);
 static_assert(me::BookDelta::Changes::sbeHeaderSize() == 4);
-static_assert(me::TradeExecutionBatch::Trades::sbeHeaderSize() == 4);
-static_assert(me::BookSnapshot::marketIdEncodingOffset() == 0);
+static_assert(me::BookSnapshot::marketIdEncodingOffset() == MARKET_OFFSET);
 static_assert(me::BookSnapshot::bookVersionEncodingOffset() == 28);
 static_assert(me::BookSnapshot::Bids::priceEncodingOffset() == 0);
 static_assert(me::BookSnapshot::Bids::quantityEncodingOffset() == 8);
@@ -136,17 +136,17 @@ static_assert(me::BookSnapshot::Bids::orderCountEncodingOffset() == 16);
 static_assert(me::BookSnapshot::Asks::priceEncodingOffset() == 0);
 static_assert(me::BookSnapshot::Asks::quantityEncodingOffset() == 8);
 static_assert(me::BookSnapshot::Asks::orderCountEncodingOffset() == 16);
-static_assert(me::BookDelta::marketIdEncodingOffset() == 0);
+static_assert(me::BookDelta::marketIdEncodingOffset() == MARKET_OFFSET);
 static_assert(me::BookDelta::bookVersionEncodingOffset() == 28);
 static_assert(me::BookDelta::fromVersionEncodingOffset() == 36);
+static_assert(me::LastTrade::marketIdEncodingOffset() == MARKET_OFFSET);
+static_assert(me::LastTrade::tradeIdEncodingOffset() == 20);
+static_assert(me::LastTrade::priceEncodingOffset() == 28);
 static_assert(me::BookDelta::Changes::priceEncodingOffset() == 0);
 static_assert(me::BookDelta::Changes::quantityEncodingOffset() == 8);
 static_assert(me::BookDelta::Changes::orderCountEncodingOffset() == 16);
 static_assert(me::BookDelta::Changes::sideEncodingOffset() == 20);
 static_assert(me::BookDelta::Changes::updateTypeEncodingOffset() == 21);
-static_assert(me::TradeExecutionBatch::marketIdEncodingOffset() == 0);
-static_assert(me::TradeExecutionBatch::Trades::tradeIdEncodingOffset() == 0);
-static_assert(me::TradeExecutionBatch::Trades::priceEncodingOffset() == 40);
 static_assert(MESSAGE_HEADER_LENGTH + money::MarketTick::sbeBlockLength() == MARKET_TICK_FRAME_LENGTH);
 static_assert(money::MarketTick::marketIdEncodingOffset() == 0);
 static_assert(money::MarketTick::bookVersionEncodingOffset() == 4);
@@ -156,10 +156,8 @@ static_assert(money::MarketTick::lastTradePriceEncodingOffset() == 28);
 static_assert(money::MarketTick::lastTradeIdEncodingOffset() == 36);
 static_assert(money::MarketTick::meEpochEncodingOffset() == 44);
 static_assert(money::BalanceUpdate::sbeTemplateId() == T_BALANCE_UPDATE);
-static_assert(money::SettlementApplied::sbeTemplateId() == T_SETTLEMENT_APPLIED);
 static_assert(money::SettleFault::sbeTemplateId() == T_SETTLE_FAULT);
 static_assert(money::BalanceUpdateBatch::sbeTemplateId() == T_BALANCE_UPDATE_BATCH);
-static_assert(money::SettlementAppliedBatch::sbeTemplateId() == T_SETTLEMENT_APPLIED_BATCH);
 static_assert(money::ConfigApplied::sbeTemplateId() == T_CONFIG_APPLIED);
 static_assert(money::OrderFault::sbeTemplateId() == T_ORDER_FAULT);
 static_assert(money::AdminAck::sbeTemplateId() == T_ADMIN_ACK);
@@ -215,7 +213,7 @@ void readEntry(const std::uint8_t *b, Dispatch &d) noexcept
     d.executeBeforeUs = read<std::int64_t>(b + 89);
 }
 
-// The exact shapes (money schema v14, order schema v14), from the generated codecs.
+// The exact shapes (money schema v15, order schema v15), from the generated codecs.
 constexpr ExactLayout DISPATCH_LAYOUT{ T_ME_DISPATCH, money::MeDispatch::sbeBlockLength(), 0, { 0, 0 } };
 constexpr ExactLayout DISPATCH_BATCH_LAYOUT{ T_ME_DISPATCH_BATCH, money::MeDispatchBatch::sbeBlockLength(), 1,
     { money::MeDispatchBatch::Dispatches::sbeBlockLength(), 0 } };
@@ -233,30 +231,17 @@ constexpr ExactLayout IGNORED_CORE[] = {
     { T_BALANCE_UPDATE, money::BalanceUpdate::sbeBlockLength(), 0, { 0, 0 } },
     { T_BALANCE_UPDATE_BATCH, money::BalanceUpdateBatch::sbeBlockLength(), 1,
         { money::BalanceUpdateBatch::Updates::sbeBlockLength(), 0 } },
-    { T_SETTLEMENT_APPLIED, money::SettlementApplied::sbeBlockLength(), 0, { 0, 0 } },
-    { T_SETTLEMENT_APPLIED_BATCH, money::SettlementAppliedBatch::sbeBlockLength(), 1,
-        { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 } },
     { T_SETTLE_FAULT, money::SettleFault::sbeBlockLength(), 0, { 0, 0 } },
     { T_CONFIG_APPLIED, money::ConfigApplied::sbeBlockLength(), 0, { 0, 0 } },
     { T_ORDER_FAULT, money::OrderFault::sbeBlockLength(), 0, { 0, 0 } },
     { T_ADMIN_ACK, money::AdminAck::sbeBlockLength(), 0, { 0, 0 } },
     { T_REFERENCE_PRICE_ACK, money::ReferencePriceAck::sbeBlockLength(), 0, { 0, 0 } },
-};
-// IGNORED_ME_TEMPLATES, same order
-constexpr ExactLayout IGNORED_ME[] = {
-    { T_TRADES_BATCH, me::TradesBatch::sbeBlockLength(), 1, { me::TradesBatch::Trades::sbeBlockLength(), 0 } },
-    { T_ORDER_STATUS_BATCH, me::OrderStatusBatch::sbeBlockLength(), 1, { me::OrderStatusBatch::Orders::sbeBlockLength(), 0 } },
-    { T_OPEN_ORDERS_SNAPSHOT, me::OpenOrdersSnapshot::sbeBlockLength(), 1,
-        { me::OpenOrdersSnapshot::Orders::sbeBlockLength(), 0 } },
+    { T_EXCHANGE_HOLD_STATE, money::ExchangeHoldState::sbeBlockLength(), 0, { 0, 0 } },
 };
 static_assert(sizeof(IGNORED_CORE) / sizeof(IGNORED_CORE[0]) == sizeof(IGNORED_CORE_TEMPLATES) / sizeof(IGNORED_CORE_TEMPLATES[0]));
-static_assert(sizeof(IGNORED_ME) / sizeof(IGNORED_ME[0]) == sizeof(IGNORED_ME_TEMPLATES) / sizeof(IGNORED_ME_TEMPLATES[0]));
 static_assert(money::BalanceUpdateBatch::Updates::sbeHeaderSize() == 4);
 static_assert(money::StartCheckState::Checks::sbeHeaderSize() == 4);
-static_assert(money::SettlementAppliedBatch::Settlements::sbeHeaderSize() == 4);
-static_assert(me::TradesBatch::Trades::sbeHeaderSize() == 4);
-static_assert(me::OrderStatusBatch::Orders::sbeHeaderSize() == 4);
-static_assert(me::OpenOrdersSnapshot::Orders::sbeHeaderSize() == 4);
+static_assert(money::ExchangeHoldState::sbeTemplateId() == T_EXCHANGE_HOLD_STATE);
 
 // The caller's header (read from the same frame) and the frame itself both state exactly the layout.
 bool exact(const std::uint8_t *frame, std::size_t length, const Header &header, const ExactLayout &layout) noexcept
@@ -285,11 +270,6 @@ bool isIgnoredCoreTemplate(std::uint16_t templateId) noexcept
     return nullptr != layoutOf(IGNORED_CORE, IGNORED_CORE_TEMPLATES, templateId);
 }
 
-bool isIgnoredMeTemplate(std::uint16_t templateId) noexcept
-{
-    return nullptr != layoutOf(IGNORED_ME, IGNORED_ME_TEMPLATES, templateId);
-}
-
 bool ignoredCoreFrameExact(const std::uint8_t *frame, std::size_t length) noexcept
 {
     if (nullptr == frame || length < MESSAGE_HEADER_LENGTH)
@@ -297,16 +277,6 @@ bool ignoredCoreFrameExact(const std::uint8_t *frame, std::size_t length) noexce
         return false;
     }
     const ExactLayout *layout = layoutOf(IGNORED_CORE, IGNORED_CORE_TEMPLATES, read<std::uint16_t>(frame + 2));
-    return nullptr != layout && exactShape(frame, length, *layout);
-}
-
-bool ignoredMeFrameExact(const std::uint8_t *frame, std::size_t length) noexcept
-{
-    if (nullptr == frame || length < MESSAGE_HEADER_LENGTH)
-    {
-        return false;
-    }
-    const ExactLayout *layout = layoutOf(IGNORED_ME, IGNORED_ME_TEMPLATES, read<std::uint16_t>(frame + 2));
     return nullptr != layout && exactShape(frame, length, *layout);
 }
 
@@ -636,10 +606,10 @@ void resetBook(BookFrame &out, bool snapshot) noexcept
 
 void readMarket(const std::uint8_t *frame, std::size_t length, const Header &header, std::int32_t &market, bool &readable) noexcept
 {
-    // marketId is the first field (offset 0, 4 bytes) of 22, 25 and 26
-    if (header.blockLength >= 4 && length >= MESSAGE_HEADER_LENGTH + 4)
+    // the same place in 22, 25 and 30: after the leadership term and the epoch
+    if (header.blockLength >= MARKET_OFFSET + 4 && length >= MESSAGE_HEADER_LENGTH + MARKET_OFFSET + 4)
     {
-        market = read<std::int32_t>(frame + MESSAGE_HEADER_LENGTH);
+        market = read<std::int32_t>(frame + MESSAGE_HEADER_LENGTH + MARKET_OFFSET);
         readable = true;
     }
 }
@@ -760,57 +730,27 @@ bool decodeBookDelta(const std::uint8_t *frame, std::size_t length, const Header
     return Malformed::NONE == out.malformed;
 }
 
-bool decodeTradeBatch(const std::uint8_t *frame, std::size_t length, const Header &header, TradeFrame &out) noexcept
+bool decodeLastTrade(const std::uint8_t *frame, std::size_t length, const Header &header, TradeFrame &out) noexcept
 {
-    out.marketReadable = false;
-    out.lengthOk = false;
-    out.entryInvalid = false;
-    out.malformed = Malformed::NONE;
-    out.marketId = 0;
+    out = TradeFrame{};
     out.headerBlockLength = header.blockLength;
-    out.entryBlockLength = 0;
-    out.statedCount = 0;
-    out.maxTradeId = 0;
-    out.priceAtMax = 0;
-    if (T_TRADE_EXECUTION_BATCH != header.templateId)
+    if (T_LAST_TRADE != header.templateId)
     {
         out.malformed = Malformed::TEMPLATE;
         return false;
     }
     readMarket(frame, length, header, out.marketId, out.marketReadable);
-    std::size_t at = MESSAGE_HEADER_LENGTH + header.blockLength;
-    bool fits = length >= at && groupHeader(frame, length, at, out.entryBlockLength, out.statedCount);
-    if (fits)
+    out.lengthOk = length == MESSAGE_HEADER_LENGTH + static_cast<std::size_t>(header.blockLength); // exact: no trailing byte
+    if (out.lengthOk && header.blockLength == domain::forwarder::LAST_TRADE_BLOCK_LENGTH)
     {
-        at += 4;
-        fits = entriesFit(length, at, out.entryBlockLength, out.statedCount) &&
-            at + static_cast<std::size_t>(out.entryBlockLength) * out.statedCount == length; // exact: no trailing byte
-        if (fits && header.blockLength == domain::forwarder::TRADE_BATCH_BLOCK_LENGTH &&
-            out.entryBlockLength == domain::forwarder::TRADE_BATCH_ENTRY_LENGTH)
-        {
-            for (std::uint16_t i = 0; i < out.statedCount; i++)
-            {
-                const std::uint8_t *e = frame + at + static_cast<std::size_t>(i) * out.entryBlockLength;
-                const std::int64_t tradeId = read<std::int64_t>(e + 0);
-                const std::int64_t price = read<std::int64_t>(e + 40);
-                if (tradeId <= 0 || price <= 0)
-                {
-                    out.entryInvalid = true;
-                }
-                if (tradeId > out.maxTradeId)
-                {
-                    out.maxTradeId = tradeId;
-                    out.priceAtMax = price;
-                }
-            }
-        }
+        out.tradeId = read<std::int64_t>(frame + MESSAGE_HEADER_LENGTH + 20);
+        out.price = read<std::int64_t>(frame + MESSAGE_HEADER_LENGTH + 28);
     }
-    out.lengthOk = fits;
     out.malformed = domain::forwarder::validateTradeFrame(out);
     if (Malformed::NONE != out.malformed)
     {
-        out.maxTradeId = 0; // dropped whole: nothing of it is used
-        out.priceAtMax = 0;
+        out.tradeId = 0; // dropped whole: nothing of it is used
+        out.price = 0;
         return false;
     }
     return true;

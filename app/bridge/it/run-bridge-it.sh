@@ -5,14 +5,22 @@
 #   - one `t1-journal` JVM (the harness) hosting K scripted ME journal archives, controlled through a fifo that
 #     `t1-core run --journal-ctl` writes to as well,
 #   - `t1-core` one-shots (genesis, run, barrier, report, gate, oracle, latch-clear, open, deposit, withdraw),
+#   - one FORWARDER session (`ItCoreDriver.java forwarder`, app/forwarder/it) in place of ct-forwarder, which needs a match
+#     engine: without a registered forwarder the core closes order entry (NO_MATCHING) after 5 s,
 #   - ct-bridge (or a never-published test build), the media driver per drill: `external` = a runner aeronmd from the
 #     verified tree at a per-drill AERON_DIR on /dev/shm (the prod shape), `embedded` = BRIDGE_DRIVER_DIR on /dev/shm.
+# The journal of a story is written before the run: it answers every order of the story by the order id the model gave it.
+# So every order must be accepted, in order. An order the core refuses leaves a journal about an order this core never
+# gave out, and the core rightly stops with CORE BEHIND: UNKNOWN_ORDER. run_story and story_round wait until the core can
+# match, and common_checks fails a drill whose core is behind. After a leader change the core gives out ids from a new
+# range, so the drills with a leader change end at the round whose orders were all sent before it.
+#
 # Every drill writes evidence/<drill>/ (bridge logs, metrics before/after, oracle and report outputs) and one result
-# line: PASS, FAIL, INCONCLUSIVE (a RED that did not fail, a precondition not met) or NOT RUN (no sudo, no input).
+# line: PASS, FAIL, INCONCLUSIVE (a RED that did not fail, a precondition not met) or NOT RUN (neither root nor sudo, no input).
 #
 # Usage: app/bridge/it/run-bridge-it.sh <cmake-build-dir> <core-cluster.jar> <harness.jar> <drill|all> [drill ...]
 # Drills: rk0-external rk0-embedded tmpfs-min rk1 rk1-embedded rk2-external rk2-embedded rk2-nc rk3 rk4 rk5 rk6
-#         rk8 rk9 rk9-nc rk10 rk11 rk11b rk12 rk12b rk12c rk12c-both rk13c rk13a rk13b rk13d-external rk13d-embedded
+#         rk8 rk9 rk9-nc rk10 rk11 rk11b rk12 rk12b rk12c rk12c-both rk13c rk13a rk13b rk13d-external rk13d-embedded dupid rk15-lost-tail
 #         (`all`: this batch). T1-N2 (`n2`): rk14-smoke-external rk14-smoke-embedded rk14-smoke-red rk14-stop;
 #         Halt (`halt`): rk2-stop-external rk2-stop-embedded rk2-stop-nc.
 #         Three bridge slots: bridge0 key 3:BRIDGE id 1 port 26080, bridge1 10:BRIDGE id 2 26081, bridge_b 11:BRIDGE id 3
@@ -31,13 +39,13 @@ CORE_JAR=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 HARNESS=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 shift 3
 ALL=(rk0-external rk0-embedded rk1 rk1-embedded rk2-external rk2-embedded rk2-nc rk3 rk4 rk5 rk6 rk8 rk9 rk9-nc
-    rk10 rk11 rk11b rk12 rk12b rk12c rk12c-both rk13c rk13a rk13b rk13d-external rk13d-embedded tmpfs-min)
+    rk10 rk11 rk11b rk12 rk12b rk12c rk12c-both rk13c rk13a rk13b rk13d-external rk13d-embedded dupid rk15-lost-tail tmpfs-min)
 # The N = 2 batch and the halt batch, each its own invocation
 N2=(rk14-smoke-external rk14-smoke-embedded rk14-lag-external rk14-cost-one rk14-lag-embedded rk14-restart rk14-replace
     rk14-lanehole-ahead rk14-lanehole-behind rk14-lanehole-behind-dead rk14-lanehole-stale rk14-twoholes rk14-lag-failover
     rk14-stop rk14-smoke-red rk14-lanehole-ahead-nc rk14-lag-failover-nc)
-HALT=(rk10b rk10c rk10-opsuspend rk11-regen rk12 rk10-fill rk10-restart rk10-fill-twice rk12-fill rk2-stop-external
-    rk2-stop-embedded rk2-stop-nc rk11-regen-nc rk10b-negctl rk10-fill-nc rk12-fill-nc)
+HALT=(rk10b rk10c rk10-opsuspend rk11-regen rk12 rk10-restart rk10-twice rk12-fill rk2-stop-external
+    rk2-stop-embedded rk2-stop-nc rk11-regen-nc rk10b-negctl rk12-fill-nc)
 DRILLS=("$@")
 case "${DRILLS[0]}" in
     all) DRILLS=("${ALL[@]}") ;;
@@ -47,11 +55,16 @@ esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=SCRIPTDIR/../../../scripts/engine-env.sh
 . "$HERE/../../../scripts/engine-env.sh"
+# shellcheck source=SCRIPTDIR/../../../scripts/engine-member.sh
+. "$HERE/../../../scripts/engine-member.sh"
 EVID=${IT_EVIDENCE:-$HERE/evidence}
 mkdir -p "$EVID"
 ROUNDS=${IT_ROUNDS:-12}
 LONG=${IT_LONG:-1000000}
 SEED_BASE=${IT_SEED:-9100}
+# After a halt the core lets no stop order fire on a quote alone, only once a trade came. A story is made without halts,
+# so a drill with a halt needs a seed whose story ends the same with one: with another seed the core refuses the trade of a
+# stop that did not fire (INVALID_PARTY, detail 61), rightly, or the final oracle sees that stop's hold.
 bin() { find "$BUILD/app/bridge" -maxdepth 1 -name "$1" -type f -perm -u+x | head -1; }
 BRIDGE=$(bin ct-bridge)
 AERONMD=$(find "$BUILD/aeron" -name aeronmd -type f | head -1)
@@ -81,6 +94,9 @@ RESULTS="$EVID/results.txt"
 } >> "$RESULTS"
 
 # ------------------------------------------------------------------ per-drill topology
+# the tmpfs drills mount: as root, also root of a user and mount namespace of one's own (unshare -Urnm), or with sudo
+as_root() { if [ "$EUID" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+mount_tmpfs() { as_root mount -t tmpfs -o "size=$1" tmpfs "$SHM/tmpfs" && as_root chmod 1777 "$SHM/tmpfs"; } # size
 declare -A PID
 D=""; SHM=""; STORY=""; N=0; NCORE=1; K=1; MODE=external; JOUT=""; TOOLDRV=""; BRDRV=""; JLINES=0
 teardown() {
@@ -94,7 +110,7 @@ teardown() {
     wait 2>/dev/null || true
     PID=()
     if [ -n "$SHM" ]; then
-        if mountpoint -q "$SHM/tmpfs" 2>/dev/null; then sudo umount "$SHM/tmpfs" 2>/dev/null || true; fi
+        if mountpoint -q "$SHM/tmpfs" 2>/dev/null; then as_root umount "$SHM/tmpfs" 2>/dev/null || true; fi
         rm -rf "$SHM"
     fi
     if [ -n "$D" ] && [ "${IT_KEEP:-0}" != "1" ]; then rm -rf "$D"; fi
@@ -133,7 +149,8 @@ metric() { # url name -> value of the first sample line whose name (labels inclu
 SLOTS=(bridge0 bridge1 bridge_b)
 declare -A SLOT_PORT=([bridge0]=26080 [bridge1]=26081 [bridge_b]=26082)
 declare -A SLOT_KEY=([bridge0]="3:BRIDGE:$(hex 33)" [bridge1]="10:BRIDGE:$(hex aa)" [bridge_b]="11:BRIDGE:$(hex bb)")
-declare -A SLOT_ID=([bridge0]=1 [bridge1]=2 [bridge_b]=3)
+# Multiples of 6: a bridge starts at its identity modulo the number of sources, and the drills break source 0 first
+declare -A SLOT_ID=([bridge0]=6 [bridge1]=12 [bridge_b]=18)
 is_slot() { [ -n "${1:-}" ] && [ -n "${SLOT_PORT[$1]:-}" ]; }
 port_of() { echo "${SLOT_PORT[$1]}"; }
 # usage: SL=bridge0; slot_arg "$@" && shift  -> sets SL to the named slot when the first argument is one
@@ -169,17 +186,41 @@ wait_leader() { for _ in $(seq 1 600); do leader_of > /dev/null && return 0; sle
 
 T1ENV=()
 # the oracle replays the story through the real core code in its own JVM: the 10^6 story needs a 4 GB heap
-t1core() { env "${T1ENV[@]}" java "${JAVA_OPTS[@]}" -Xmx4g -jar "$HARNESS" t1-core "$@" | sed '/^feed-harness /d'; }
+t1core_once() { env "${T1ENV[@]}" java "${JAVA_OPTS[@]}" -Xmx4g -jar "$HARNESS" t1-core "$@" | sed '/^feed-harness /d'; }
+# A core that is behind takes nothing more, so what waits for it ends at once and says why.
+t1core() {
+    case "$1" in run|round|barrier) ;; *) t1core_once "$@"; return ;; esac
+    t1core_once "$@" &
+    local p=$! n=0 cause
+    while kill -0 "$p" 2>/dev/null; do
+        sleep 0.2
+        n=$((n + 1)); [ $((n % 5)) -eq 0 ] || continue
+        cause=$(ae_metric core_behind_cause)
+        if [ -n "$cause" ] && [ "$cause" != 0 ]; then
+            pkill -TERM -P "$p"; wait "$p" 2>/dev/null
+            echo "ENDED: the core is behind, cause $cause"
+            return 1
+        fi
+    done
+    wait "$p"
+}
 
 # An operator re-journals source k from scratch (the node's archive replaced: KILL, the catalog wiped, REVIVE, a complete
-# recording 1..upto). The successor-recording shapes (FILL, RESTART) are not reached by the halted walk behind the old
-# recording's hole or refusal (README); a replaced history is (the E3 / property fill).
+# recording 1..upto).
 rejournal() { # k upto
     jctl 30 KILL "$1" >> "$D/ev/jctl.txt"
     rm -rf "$D/journal/src$1"
     jctl 60 REVIVE "$1" >> "$D/ev/jctl.txt"
     jctl 30 RECORD "$1" >> "$D/ev/jctl.txt"
     jctl 300 WRITE "$1" 1 "$2" >> "$D/ev/jctl.txt"
+}
+
+# Source k writes its journal again from record s on, in a new recording that is named by s (a member that starts from a
+# snapshot does): FILL gives the held record back, RESTART goes on to the end of what was written. The new recording is
+# the only true source from s on, so it must hold all of it.
+refill() { # k|all s
+    jctl 60 FILL "$1" "$2" >> "$D/ev/jctl.txt"
+    jctl 60 RESTART "$1" "$2" >> "$D/ev/jctl.txt"
 }
 
 # t1-journal over a fifo; jctl writes a line and waits for its reply in the journal's stdout
@@ -243,7 +284,22 @@ setup() {
     jctl 60 SOURCES "$K" "$J_BASE" > "$D/ev/sources.txt" || return 1
     jctl 120 LOAD "$STORY/journal.fjr" >> "$D/ev/sources.txt" || return 1
     t1core genesis --story "$STORY" > "$D/ev/genesis.txt" 2>&1 || { log "genesis failed: $(tail -3 "$D/ev/genesis.txt")"; return 1; }
+    start_forwarder || { log "no FORWARDER session: $(tail -3 "$D/forwarder.log")"; return 1; }
     log "setup $drill: K=$K core=$NCORE N=$N story $*"
+}
+
+start_forwarder() { # the stand-in, from here to the end of the drill
+    : >> "$D/forwarder.log"
+    local before; before=$(grep -c '^FORWARDER registered' "$D/forwarder.log")
+    env T1_TAP_KEY="6:FORWARDER:$(hex 66)" java "${JAVA_OPTS[@]}" -cp "$CORE_JAR" "$HERE/../../forwarder/it/ItCoreDriver.java" \
+        forwarder "$TOOLDRV" "$(ae_ingress)" >> "$D/forwarder.log" 2>&1 &
+    PID[forwarder]=$!
+    for _ in $(seq 1 600); do
+        [ "$(grep -c '^FORWARDER registered' "$D/forwarder.log")" -gt "$before" ] && return 0
+        alive forwarder || return 1
+        sleep 0.1
+    done
+    return 1
 }
 
 archives() { local s=""; for k in $(seq 0 $((K - 1))); do s="$s${s:+,}localhost:$((J_BASE + 100 * k))"; done; echo "$s"; }
@@ -323,7 +379,23 @@ quiescent() { # seq timeout_ms
     done
     return 1
 }
+NO_MATCHING_BIT=$((1 << 13))
+can_match() { # [bridge]: within 30 s order entry is not closed for NO_MATCHING; with `bridge` a BRIDGE session is there too
+    local v b
+    for _ in $(seq 1 300); do
+        v=$(ae_metric core_order_entry_gate_reasons); b=1
+        [ "${1:-}" = bridge ] && b=$(ae_metric 'core_sessions{class="BRIDGE"}')
+        [ -n "$v" ] && [ $((v & NO_MATCHING_BIT)) -eq 0 ] && [ "${b:-0}" -ge 1 ] && return 0
+        sleep 0.1
+    done
+    echo "NOT SENT: after 30 s the gate reasons are ${v:-unreadable} and the BRIDGE sessions ${b:-unreadable}"
+    return 1
+}
+story_round() { # round: the core block of one round alone, the drill writes the journal itself
+    can_match && t1core round "$STORY" "$1"
+}
 run_story() { # args... (t1-core run with the journal fifo)
+    can_match bridge || return 1
     t1core run "$STORY" --journal-ctl "$D/jctl" "$@"
 }
 barrier_of() { sed -n "$(($1 + 1))p" "$STORY/barriers.txt" | awk '{ print $NF }'; } # the last seq of round r
@@ -351,6 +423,10 @@ common_checks() { # appends to FAILS the shared lines of every drill, per live b
     [ -n "$mm" ] || { wait_leader; mm=$(ae_metric core_feed_duplicate_mismatch_total); }
     if [ -z "$mm" ]; then FAILS+=("core duplicate mismatch counter unreadable (no leader or no sample)")
     elif [ "$mm" != "0" ]; then FAILS+=("core duplicate mismatches $mm"); fi
+    # an order the core never gave out, or a stand-in forwarder that went away, is a fault of its own, whatever the oracle says
+    local cb; cb=$(ae_metric core_behind_cause)
+    [ "$cb" = "0" ] || FAILS+=("CORE BEHIND cause ${cb:-unreadable}: $(grep -hom1 'CORE BEHIND: .*, order [0-9]*' "$D"/ae*.log | head -1)")
+    alive forwarder || FAILS+=("the FORWARDER session's process is gone")
     echo "core feed_duplicate_mismatch ${mm:-?} unverified $(ae_metric core_feed_duplicate_unverified_total)" >> "$D/ev/core.txt"
 }
 FAILS=()
@@ -399,12 +475,12 @@ drill_rk0() { clean_run "rk0-$1" "$1"; finish "rk0-$1" "$(verdict)"; }
 drill_tmpfs_min() {
     # embedded mode on a tmpfs of decreasing size; the journal recorded with the production 64m term (a 192 MB replay
     # image). The smallest passing size is the README number.
-    if ! sudo -n true 2>/dev/null; then echo "tmpfs-min NOT RUN no sudo" >> "$RESULTS"; return; fi
+    if ! as_root true 2>/dev/null; then echo "tmpfs-min NOT RUN neither root nor sudo" | tee -a "$RESULTS"; return; fi
     local sizes=(512 384 320 288 256 240 224 208) last_ok=""
     for mb in "${sizes[@]}"; do
         setup tmpfs-min 1 1 $((SEED_BASE + 1)) 8 || { FAILS+=("setup"); finish "tmpfs-min-$mb" FAIL; continue; }
         mkdir -p "$SHM/tmpfs"
-        sudo mount -t tmpfs -o size=${mb}m tmpfs "$SHM/tmpfs" && sudo chmod 1777 "$SHM/tmpfs"
+        mount_tmpfs "${mb}m" || { FAILS+=("tmpfs mount"); finish "tmpfs-min-$mb" FAIL; break; }
         jctl 60 RECORD 0 term=64m > /dev/null
         BRDRV_OVERRIDE="$SHM/tmpfs" start_bridge bridge embedded || FAILS+=("bridge start")
         if wait_registered 30 && run_story --timeout 60000 > "$D/ev/run.txt" 2>&1 && quiescent "$N" 30000 &&
@@ -419,6 +495,19 @@ drill_tmpfs_min() {
         fi
     done
     echo "tmpfs-min RESULT smallest passing embedded tmpfs ${last_ok:-none} MB (64m-term journal)" >> "$RESULTS"
+}
+
+drill_dupid() { # two live processes with one BRIDGE_INSTANCE_ID: the second must exit 78 after 60 s
+    setup dupid 1 1 $((SEED_BASE + 1)) 8 || { FAILS+=("setup"); finish dupid FAIL; return; }
+    start_bridge bridge0 external || FAILS+=("start 0")
+    wait_registered 30 || FAILS+=("not registered")
+    start_bridge bridge1 external "$BRIDGE" BRIDGE_INSTANCE_ID="${SLOT_ID[bridge0]}" || FAILS+=("start 1")
+    local t0; t0=$(now_s)
+    wait_exit bridge1 150
+    NOTES+=("second bridge exit $WAIT_RC (255 = still running after 150 s) after $(elapsed "$t0" "$(now_s)") s, sessions lost $(grep -c 'core session lost' "$D/ev/bridge1.log")")
+    [ "$WAIT_RC" = 78 ] || FAILS+=("no exit 78")
+    alive bridge0 || FAILS+=("the first bridge died")
+    finish dupid "$(verdict)"
 }
 
 drill_rk1() {
@@ -441,15 +530,25 @@ drill_rk1() {
     local t0; t0=$(now_s)
     sleep 1
     start_bridge bridge2 external || FAILS+=("restart")
-    local reg=no
-    for _ in $(seq 1 100); do [ "$(bm0 bridge_registered)" = "1" ] && [ "$(health | grep -c '"reportThisTerm":true')" = "1" ] && { reg=yes; break; }; sleep 0.1; done
-    [ "$reg" = yes ] || FAILS+=("not registered and reported within 10 s")
-    local walk=""
-    for _ in $(seq 1 300); do
-        [ "$(bm_sum bridge_forwarded_records_total)" != "0" ] && { walk=$(elapsed "$t0" "$(now_s)"); break; }; sleep 0.1
+    # A killed process does not close its session: the core keeps the identity until that session has timed out. Both limits
+    # count from there.
+    local freed="" reg="" walk=""
+    for _ in $(seq 1 600); do
+        [ -z "$freed" ] && [ "$(ae_metric 'core_sessions{class="BRIDGE"}')" = 0 ] && freed=$(now_s)
+        [ "$(bm0 bridge_registered)" = "1" ] && { reg=$(now_s); break; }
+        sleep 0.05
     done
-    NOTES+=("cold walk to the first forward ${walk:-none} s")
-    [ -n "$walk" ] && fle "$walk" 10 || FAILS+=("first forward ${walk:-none} s > 10 s")
+    : "${freed:=$reg}" # taken over between two looks
+    for _ in $(seq 1 600); do
+        [ "$(bm_sum bridge_forwarded_records_total)" != "0" ] && { walk=$(now_s); break; }; sleep 0.05
+    done
+    if [ -z "$reg" ] || [ -z "$walk" ]; then
+        FAILS+=("after the restart: registered ${reg:-no}, first forward ${walk:-no}")
+    else
+        NOTES+=("identity free after $(elapsed "$t0" "$freed") s, registered $(elapsed "$freed" "$reg") s later, first forward $(elapsed "$reg" "$walk") s after that")
+        fle "$(elapsed "$freed" "$reg")" 1.5 || FAILS+=("registered $(elapsed "$freed" "$reg") s after the identity was free (> 1.5 s)")
+        fle "$(elapsed "$reg" "$walk")" 5 || FAILS+=("first forward $(elapsed "$reg" "$walk") s after the registration (> 5 s)")
+    fi
     wait "$runner" || FAILS+=("round 1 run: $(tail -1 "$D/ev/run1.txt")")
     quiescent "$end1" 120000 || FAILS+=("quiescence at $end1")
     [ "$(bm_sum bridge_settle_rejected_total)" = "0" ] || FAILS+=("SettleRejected after the restart")
@@ -467,7 +566,7 @@ drill_rk1() {
     wait_registered 15 || FAILS+=("not registered")
     local gapmax=0
     for _ in $(seq 1 600); do
-        local g; g=$(bm0 bridge_invoker_max_gap_ms); [ "${g:-0}" -gt "$gapmax" ] && gapmax=$g
+        local g; g=$(bm0 bridge_duty_max_cycle_us); [ "${g:-0}" -gt "$gapmax" ] && gapmax=$g
         [ "$(bm_sum bridge_skipped_total)" -ge "$end1" ] && break
         sleep 0.1
     done
@@ -479,8 +578,8 @@ drill_rk1() {
     for _ in $(seq 1 300); do [ "$(bm_sum bridge_forwarded_records_total)" != "0" ] && { first=$(elapsed "$tw" "$(now_s)"); break; }; sleep 0.1; done
     wait "$runner" || FAILS+=("rounds 2..: $(tail -1 "$D/ev/run2.txt")")
     quiescent "$N" 60000 || FAILS+=("quiescence at $N")
-    for _ in 1 2 3; do local g; g=$(bm0 bridge_invoker_max_gap_ms); [ "${g:-0}" -gt "$gapmax" ] && gapmax=$g; sleep 0.5; done
-    [ "$gapmax" -le 1500 ] || FAILS+=("invoker max gap $gapmax ms")
+    for _ in 1 2 3; do local g; g=$(bm0 bridge_duty_max_cycle_us); [ "${g:-0}" -gt "$gapmax" ] && gapmax=$g; sleep 0.5; done
+    [ "$gapmax" -le 1500000 ] || FAILS+=("longest duty iteration $gapmax us")
     [ "$(bm0 bridge_client_keepalive_failures_total)" = "0" ] || FAILS+=("keepalive failures")
     [ "$(bm0 bridge_client_sessions_opened_total)" = "1" ] || FAILS+=("sessions $(bm0 bridge_client_sessions_opened_total)")
     [ -n "$first" ] && fle "$first" 10 || FAILS+=("first new forward ${first:-none} s after the write")
@@ -488,20 +587,20 @@ drill_rk1() {
     [ "$skipped" = "$end1" ] || FAILS+=("skipped $skipped != $end1")
     oracle_ok final || FAILS+=("final oracle")
     common_checks
-    NOTES+=("cold restart: walk over $end1 applied records took $walkdone s, invoker max gap $gapmax ms, first new forward $first s")
+    NOTES+=("cold restart: walk over $end1 applied records took $walkdone s, longest duty iteration $gapmax us, first new forward $first s")
     local rk7=("${FAILS[@]}")
     FAILS=("${rk1fails[@]}")
-    echo "rk7 $([ ${#rk7[@]} -eq 0 ] && echo PASS || echo FAIL) $(IFS='; '; echo "${rk7[*]:-}") walk $walkdone s gap $gapmax ms first $first s N $end1" >> "$RESULTS"
+    echo "rk7 $([ ${#rk7[@]} -eq 0 ] && echo PASS || echo FAIL) $(IFS='; '; echo "${rk7[*]:-}") walk $walkdone s iteration $gapmax us first $first s N $end1" >> "$RESULTS"
     finish rk1 "$(verdict)"
 }
 
 drill_rk1_embedded() {
     # three kill -9 + restart cycles in embedded mode on a tmpfs sized at the minimum plus one replay image:
     # every restart reclaims the per-instance dir, no storage failure
-    if ! sudo -n true 2>/dev/null; then echo "rk1-embedded NOT RUN no sudo" >> "$RESULTS"; return; fi
+    if ! as_root true 2>/dev/null; then echo "rk1-embedded NOT RUN neither root nor sudo" | tee -a "$RESULTS"; return; fi
     local size=${IT_TMPFS_MB:-512}
     setup rk1-embedded 1 1 $((SEED_BASE + 3)) 30 || { FAILS+=("setup"); finish rk1-embedded FAIL; return; }
-    mkdir -p "$SHM/tmpfs"; sudo mount -t tmpfs -o size=${size}m tmpfs "$SHM/tmpfs" && sudo chmod 1777 "$SHM/tmpfs"
+    mkdir -p "$SHM/tmpfs"; mount_tmpfs "${size}m" || FAILS+=("tmpfs mount")
     jctl 60 RECORD 0 term=64m > /dev/null
     BRDRV_OVERRIDE="$SHM/tmpfs" start_bridge bridge embedded || FAILS+=("start")
     wait_registered 30 || FAILS+=("registered")
@@ -531,20 +630,20 @@ kill_leader_under_load() { # drill mode binary -> sets KILLED_INFLIGHT
     wait_registered 30 || FAILS+=("registered")
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
     local end1; end1=$(barrier_of 1)
-    run_story --from 1 --timeout 600000 > "$D/ev/run.txt" 2>&1 &
+    N=$end1 # the last round whose orders have the model's ids (see the top of this file)
+    run_story --from 1 --to 1 --timeout 600000 > "$D/ev/run.txt" 2>&1 &
     local runner=$!
     for _ in $(seq 1 3000); do [ "$(bm0 bridge_core_cursor)" -ge $((end1 / 3)) ] && break; sleep 0.02; done
     local before; before=$(bm0 bridge_client_offers_in_ended_terms_total)
     local fences0; fences0=$(bm0 'bridge_fences_total{trigger="new_leader"}')
     scrape before-kill
     local l; l=$(leader_of)
-    kill -9 "${PID[ae$l]}"; wait_exit "ae$l" 5
+    kill_member "ae$l"
     local tk; tk=$(now_s)
     local fenced=""
     for _ in $(seq 1 100); do [ "$(bm0 'bridge_fences_total{trigger="new_leader"}')" -gt "$fences0" ] && { fenced=$(elapsed "$tk" "$(now_s)"); break; }; sleep 0.1; done
     wait_leader
-    sleep 3
-    start_ae "$l"
+    restart_member ae "$l" "$NCORE" || FAILS+=("$MEMBER_BACK")
     wait "$runner" || NOTES+=("run: $(tail -1 "$D/ev/run.txt")")
     KILLED_INFLIGHT=$(( $(bm0 bridge_client_offers_in_ended_terms_total) - before ))
     FENCED_IN=${fenced:-none}
@@ -562,7 +661,7 @@ drill_rk2() { # mode
         [ "$(bm0 'bridge_settle_rejected_total{reason="6"}')" = "0" ] || FAILS+=("FEED_GAP rejects")
         t1core report > "$D/ev/report.json" 2>&1
         grep -q '"feedHalted":false' "$D/ev/report.json" || FAILS+=("core halted: $(cat "$D/ev/report.json")")
-        oracle_ok final || FAILS+=("oracle")
+        oracle_ok final --upto "$N" || FAILS+=("oracle")
         common_checks
         if [ "$KILLED_INFLIGHT" -gt 0 ] || [ $tries -ge 5 ] || [ ${#FAILS[@]} -gt 0 ]; then break; fi
         finish "$drill-try$tries" "$(verdict)"
@@ -582,7 +681,7 @@ drill_rk2_nc() {
         sleep 10
         local gaps; gaps=$(bm0 'bridge_settle_rejected_total{reason="6"}')
         t1core report > "$D/ev/report.json" 2>&1
-        oracle_ok final; local orc=$?
+        oracle_ok final --upto "$N"; local orc=$?
         NOTES+=("try $tries: in-flight +$KILLED_INFLIGHT, FEED_GAP rejects $gaps, report $(tr -d '\n' < "$D/ev/report.json" | cut -c1-160), oracle rc $orc")
         if [ "$gaps" != "0" ] || grep -- '"haltReason":1' > /dev/null "$D/ev/report.json" || [ $orc -ne 0 ]; then red=yes; fi
         [ $red = no ] && finish "rk2-nc-try$tries" INCONCLUSIVE
@@ -629,9 +728,9 @@ drill_rk4() {
     # WHILE the bridge streams; the journal is recorded with the production 64m term (a 192 MB replay image). The
     # storage precheck refuses each re-open without a request, the memo keeps its proofs (no rescan from the chain
     # start per retry), the process stays alive and not ready; when the room comes back the bridge resumes by itself.
-    if ! sudo -n true 2>/dev/null; then echo "rk4 NOT RUN no sudo" >> "$RESULTS"; return; fi
+    if ! as_root true 2>/dev/null; then echo "rk4 NOT RUN neither root nor sudo" | tee -a "$RESULTS"; return; fi
     setup rk4 1 1 $((SEED_BASE + 40)) "$ROUNDS" || { FAILS+=("setup"); finish rk4 FAIL; return; }
-    mkdir -p "$SHM/tmpfs"; sudo mount -t tmpfs -o size=512m tmpfs "$SHM/tmpfs" && sudo chmod 1777 "$SHM/tmpfs"
+    mkdir -p "$SHM/tmpfs"; mount_tmpfs 512m || FAILS+=("tmpfs mount")
     jctl 60 RECORD 0 term=64m >> "$D/ev/jctl.txt"
     BRDRV_OVERRIDE="$SHM/tmpfs/aeron" start_bridge bridge external || FAILS+=("start")
     wait_registered 30 || FAILS+=("registered")
@@ -681,7 +780,8 @@ drill_rk5() {
     wait_registered 30 || FAILS+=("registered")
     run_story --timeout 120000 > "$D/ev/run.txt" 2>&1 || FAILS+=("run")
     quiescent "$N" 30000 || FAILS+=("quiescence")
-    [ "$(bm0 bridge_empty_recordings_skipped_total)" = "1" ] || FAILS+=("empty skipped $(bm0 bridge_empty_recordings_skipped_total)")
+    # both recordings are named to start at 1: the empty older one has nothing to say and is not opened at all
+    [ "$(bm0 bridge_empty_recordings_skipped_total)" = "0" ] || FAILS+=("empty opened $(bm0 bridge_empty_recordings_skipped_total)")
     [ "$(bm_sum bridge_replay_open_failures_total)" = "0" ] || FAILS+=("replay open failures")
     oracle_ok final || FAILS+=("oracle")
     common_checks
@@ -694,11 +794,11 @@ drill_rk6() { # binary drill
     setup "$drill" 1 1 $((SEED_BASE + 60)) "$ROUNDS" --burst 129 || { FAILS+=("setup"); return 1; }
     local first last; first=$(sed -n 's/^special_first_seq=//p' "$STORY/story.txt"); last=$(sed -n 's/^special_last_seq=//p' "$STORY/story.txt")
     start_bridge bridge1 external || FAILS+=("bridge #1")
-    wait_registered 30 || FAILS+=("registered #1")
+    wait_registered bridge1 30 || FAILS+=("registered #1")
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
-    kill -TERM "${PID[bridge]}"; wait_exit bridge 10
+    kill -TERM "${PID[bridge1]}"; wait_exit bridge1 10
     [ "$WAIT_RC" = "0" ] || FAILS+=("SIGTERM exit $WAIT_RC (expected 0)")
-    t1core round "$STORY" 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block")
+    story_round 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block")
     jctl 120 WRITE all "$first" "$last" > "$D/ev/burst-write.txt"
     grep -q "^OK wrote" "$D/ev/burst-write.txt" || FAILS+=("burst write: $(cat "$D/ev/burst-write.txt")")
     start_bridge bridge2 external "$binary" || FAILS+=("bridge #2")
@@ -737,7 +837,7 @@ drill_rk8() {
     start_bridge bridge external || FAILS+=("start")
     wait_registered 30 || FAILS+=("registered")
     run_story --to 5 --timeout 120000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("rounds 0..5 (fail over to B)")
-    jctl 60 FILL 0 "$s1" >> "$D/ev/jctl.txt"
+    refill 0 "$s1"
     jctl 30 KILL 1 >> "$D/ev/jctl.txt"
     run_story --from 6 --timeout 120000 > "$D/ev/run1.txt" 2>&1 || FAILS+=("rounds 6.. (back to A)")
     jctl 60 REVIVE 1 >> "$D/ev/jctl.txt"
@@ -785,7 +885,7 @@ drill_rk9_nc() {
 }
 
 drill_rk10() {
-    setup rk10 2 1 $((SEED_BASE + 100)) "$ROUNDS" || { FAILS+=("setup"); finish rk10 FAIL; return; }
+    setup rk10 2 1 $((SEED_BASE + 104)) "$ROUNDS" || { FAILS+=("setup"); finish rk10 FAIL; return; }
     local s; s=$(mid_round 4)
     jctl 30 HOLE all "$s" >> "$D/ev/jctl.txt"
     start_bridge bridge external || FAILS+=("start")
@@ -811,7 +911,7 @@ drill_rk10() {
     done
     NOTES+=("treasury: $(tr '\n' ' ' < "$D/ev/treasury.txt")")
     local tf; tf=$(now_s)
-    jctl 60 FILL all "$s" >> "$D/ev/jctl.txt"
+    refill all "$s"
     rejournal 0 "$(barrier_of 4)"
     local resumed=""
     for _ in $(seq 1 1500); do [ "$(bm0 bridge_halted)" = "0" ] && { resumed=$(elapsed "$tf" "$(now_s)"); break; }; sleep 0.1; done
@@ -898,7 +998,7 @@ PY
 drill_rk12() { # variant: all one poison poison-both
     local variant=$1 drill
     case $variant in all) drill=rk12 ;; one) drill=rk12b ;; poison) drill=rk12c ;; poison-both) drill=rk12c-both ;; esac
-    setup "$drill" 2 1 $((SEED_BASE + 120)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
+    setup "$drill" 2 1 $((SEED_BASE + 129)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
     local s; s=$(trade_seq_after "$(mid_round 4)") || { FAILS+=("no trade after round 3"); finish "$drill" FAIL; return; }
     local r=4; while [ "$(barrier_of $r)" -lt "$s" ]; do r=$((r + 1)); done
     case $variant in
@@ -1084,7 +1184,7 @@ round_parts() { # r -> "a_r b_r"
 lag_round() { # r lagsrc entries
     local a b; read -r a b < <(round_parts "$1")
     local lagto=$((b - $3)) k
-    t1core round "$STORY" "$1" > "$D/ev/round$1.txt" 2>&1 || FAILS+=("round $1 core block")
+    story_round "$1" > "$D/ev/round$1.txt" 2>&1 || FAILS+=("round $1 core block")
     for k in $(seq 0 $((K - 1))); do
         if [ "$k" = "$2" ]; then jctl 300 WRITE "$k" "$a" "$lagto" >> "$D/ev/jctl.txt"; else jctl 300 WRITE "$k" "$a" "$b" >> "$D/ev/jctl.txt"; fi
     done
@@ -1115,7 +1215,7 @@ drill_rk14_smoke() { # mode [red]
     wait_registered bridge0 30 || FAILS+=("bridge0 not registered in 30 s")
     alive bridge1 && { wait_registered bridge1 30 || FAILS+=("bridge1 not registered in 30 s"); }
     local ids; ids=$(identities bridge0 bridge1)
-    [[ " $ids " == *" 1 "* ]] && [[ " $ids " == *" 2 "* ]] || FAILS+=("identities $(echo "$ids" | wc -w): '$ids'")
+    [[ " $ids " == *" 6 "* ]] && [[ " $ids " == *" 12 "* ]] || FAILS+=("identities $(echo "$ids" | wc -w): '$ids'")
     local sess; sess=$(need_counter 'core_sessions{class="BRIDGE"}')
     [ "$sess" = absent ] || [ "$sess" = 2 ] || FAILS+=("BRIDGE sessions $sess != 2")
     run_story --timeout 120000 > "$D/ev/run.txt" 2>&1 || FAILS+=("run: $(tail -1 "$D/ev/run.txt")")
@@ -1143,33 +1243,17 @@ drill_rk14_smoke() { # mode [red]
 }
 
 # ----: the loss-producing fault: SIGSTOP the core leader for 15 s under bridge load
-# member_back <node> -> 0 when the old member is a follower again within 60 s; MEMBER_BACK names how
+# member_back <node> -> 0 when the old member follows again; one that exited, or is no follower after 60 s, is restarted
+# once. MEMBER_BACK names how
 member_back() {
-    local l=$1 t0; t0=$(now_s); MEMBER_BACK=""
-    for _ in $(seq 1 600); do
-        if ! alive "ae$l"; then
-            wait_exit "ae$l" 1; local rc=$WAIT_RC
-            start_ae "$l"; tl "ae$l exited $rc after CONT: restarted by the runner"
-            MEMBER_BACK="exited $rc after $(elapsed "$t0" "$(now_s)") s, restarted by the runner"
-            break
-        fi
-        if [ "$(metric "http://127.0.0.1:$(node_port $CORE_BASE $l)/metrics" core_cluster_role)" = "0" ]; then
-            MEMBER_BACK="follower by itself after $(elapsed "$t0" "$(now_s)") s"
-            return 0
-        fi
-        sleep 0.1
-    done
-    if [ -z "$MEMBER_BACK" ]; then
-        kill -9 "${PID[ae$l]}"; wait_exit "ae$l" 5; start_ae "$l"; tl "ae$l wedged 60 s: kill -9 and restart (the 08-12 shape)"
-        MEMBER_BACK="alive but not a follower for 60 s: kill -9 and restarted (the 08-12 shape)"
-    fi
-    local left; left=$(python3 -I -c "import sys; print(max(1, int(60 - float(sys.argv[1]))))" "$(elapsed "$t0" "$(now_s)")")
-    for _ in $(seq 1 $((left * 10 + 300))); do
-        [ "$(metric "http://127.0.0.1:$(node_port $CORE_BASE $l)/metrics" core_cluster_role)" = "0" ] && { MEMBER_BACK="$MEMBER_BACK; follower after $(elapsed "$t0" "$(now_s)") s"; return 0; }
-        sleep 0.1
-    done
-    MEMBER_BACK="$MEMBER_BACK; NOT a follower after $(elapsed "$t0" "$(now_s)") s"
-    return 1
+    local l=$1 t0 how rc; t0=$(now_s)
+    if member_follows ae "$l" "$NCORE"; then MEMBER_BACK="by itself after $(elapsed "$t0" "$(now_s)") s: $MEMBER_BACK"; return 0; fi
+    how=$MEMBER_BACK
+    member_runs "ae$l" && kill_member "ae$l"
+    tl "$how: restarted by the runner"
+    restart_member ae "$l" "$NCORE"; rc=$?
+    MEMBER_BACK="$how; restarted by the runner: $MEMBER_BACK, $(elapsed "$t0" "$(now_s)") s after CONT"
+    return $rc
 }
 # stop_leader_under_load <mode> <binary> <slots...>: the story to a third of round 1, SIGSTOP the leader 15 s, CONT,
 # the member's return. Sets STOP_INFLIGHT (offers in ended terms over the slots), FENCED_IN (s after the new leader
@@ -1178,14 +1262,14 @@ stop_leader_under_load() {
     local mode=$1 binary=$2; shift 2
     local slots=("$@") s
     STOP_INFLIGHT=0; FENCED_IN=none; MEMBER_BACK=""
-    ROUNDS_OF_STORY=$(sed -n 's/^rounds=//p' "$STORY/story.txt")
     for s in "${slots[@]}"; do
         if [ "$s" = bridge0 ]; then start_bridge bridge0 "$mode" "$binary" || FAILS+=("start $s"); else start_bridge "$s" "$mode" || FAILS+=("start $s"); fi
         wait_registered "$s" 30 || FAILS+=("$s registered")
     done
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
     local end1; end1=$(barrier_of 1)
-    run_story --from 1 --timeout 900000 > "$D/ev/run.txt" 2>&1 &
+    N=$end1 # the last round whose orders have the model's ids (see the top of this file)
+    run_story --from 1 --to 1 --timeout 900000 > "$D/ev/run.txt" 2>&1 &
     local runner=$!
     for _ in $(seq 1 3000); do [ "$(core_cursor)" -ge $((end1 / 3)) ] && break; sleep 0.02; done
     declare -A before fences0
@@ -1221,16 +1305,13 @@ stop_leader_under_load() {
     local rest; rest=$(python3 -I -c "import sys; print('%.1f' % max(0.0, 15 - float(sys.argv[1])))" "$(elapsed "$tk" "$(now_s)")")
     sleep "$rest"
     kill -CONT "${PID[ae$l]}"; tl "CONT ae$l"
-    member_back "$l" || FAILS+=("ae$l not back as a follower within 60 s")
+    member_back "$l" || FAILS+=("ae$l not back as a follower")
     NOTES+=("ae$l after CONT: $MEMBER_BACK")
     if ! wait "$runner"; then
-        # the story driver (t1-core run) waits 30 s per reply; a command in flight to the frozen leader is lost with its
-        # reply (T1 finding, not a bridge rule): re-drive from the round it was sending (its applied commands answer
-        # DUPLICATE at the core)
-        local lastr; lastr=$(grep -o '^ROUND [0-9]*' "$D/ev/run.txt" | tail -1 | awk '{print $2}')
-        NOTES+=("story driver: $(grep -m1 -o 'no reply to correlationId [0-9]* within [0-9]* ms' "$D/ev/run.txt"); re-driven from round $((lastr + 1))")
-        [ "$((lastr + 1))" -lt "$ROUNDS_OF_STORY" ] && run_story --from $((lastr + 1)) --timeout 900000 > "$D/ev/run-redrive.txt" 2>&1 ||
-            NOTES+=("re-drive: $(tail -1 "$D/ev/run-redrive.txt" 2>/dev/null)")
+        # the story driver (t1-core run) waits 30 s per reply; a query in flight to the frozen leader is lost with its reply
+        # (not a bridge rule). The round's orders were all answered before its journal was written, so nothing is missing
+        NOTES+=("story driver: $(grep -m1 -o 'no reply to correlationId [0-9]* within [0-9]* ms' "$D/ev/run.txt")")
+        grep -q '^ROUND 1 sent' "$D/ev/run.txt" || FAILS+=("round 1 was not sent whole before the stop: $(tail -1 "$D/ev/run.txt")")
     fi
     for s in "${slots[@]}"; do STOP_INFLIGHT=$((STOP_INFLIGHT + $(bm0 "$s" bridge_client_offers_in_ended_terms_total) - ${before[$s]})); done
 }
@@ -1248,7 +1329,7 @@ drill_rk2_stop() { # mode
         local gr; gr=$(need_counter core_feed_gap_rejects_total); [ "$gr" = absent ] || [ "$gr" = 0 ] || FAILS+=("core gap rejects $gr")
         t1core report > "$D/ev/report.json" 2>&1
         grep -q '"feedHalted":false' "$D/ev/report.json" || FAILS+=("core halted: $(cat "$D/ev/report.json")")
-        oracle_ok final || FAILS+=("oracle")
+        oracle_ok final --upto "$N" || FAILS+=("oracle")
         NOTES+=("duplicates (recorded): forwarded $(bm_sum bridge_forwarded_records_total) - N $N; counter $(core_counter core_feed_duplicate_total)")
         common_checks
         if [ "$STOP_INFLIGHT" -gt 0 ] || [ $tries -ge 5 ] || [ ${#FAILS[@]} -gt 0 ]; then break; fi
@@ -1269,7 +1350,7 @@ drill_rk2_stop_nc() {
         local gaps; gaps=$(bm0 'bridge_settle_rejected_total{reason="6"}')
         local cgr; cgr=$(core_counter core_feed_gap_rejects_total)
         t1core report > "$D/ev/report.json" 2>&1
-        oracle_ok final; local orc=$?
+        oracle_ok final --upto "$N"; local orc=$?
         NOTES+=("try $tries: in-flight +$STOP_INFLIGHT, FEED_GAP rejects bridge $gaps core $cgr, report $(tr -d '\n' < "$D/ev/report.json" | cut -c1-160), oracle rc $orc")
         local named=""
         [ "$gaps" != "0" ] && named="FEED_GAP rejects $gaps"
@@ -1296,7 +1377,7 @@ drill_rk14_stop() {
     done
     t1core report > "$D/ev/report.json" 2>&1
     grep -q '"feedHalted":false' "$D/ev/report.json" || FAILS+=("core halted")
-    oracle_ok final || FAILS+=("oracle")
+    oracle_ok final --upto "$N" || FAILS+=("oracle")
     local fwd; fwd=$(forwarded_sum bridge0 bridge1)
     NOTES+=("offers in ended terms +$STOP_INFLIGHT; duplicates (recorded): forwarded sum - N $((fwd - N)), counter $(core_counter core_feed_duplicate_total)")
     common_checks
@@ -1441,13 +1522,15 @@ drill_rk14_restart() { # restart|replace
     oracle_ok final || FAILS+=("oracle: $(head -1 "$D/ev/oracle-final.txt")")
     local sl; for sl in $(live_slots); do
         [ "$(bm_sum "$sl" bridge_settle_rejected_total)" = 0 ] || FAILS+=("$sl SettleRejected")
-        [ "$(bm0 "$sl" bridge_client_sessions_opened_total)" = 1 ] || FAILS+=("$sl sessions $(bm0 "$sl" bridge_client_sessions_opened_total)")
+        # the core closes the session whose registration it refuses, so each refusal of the killed one's identity costs one more
+        local so du; so=$(bm0 "$sl" bridge_client_sessions_opened_total); du=$(bm0 "$sl" bridge_registration_duplicate_identity_retries_total)
+        [ "$so" = $((1 + ${du:-0})) ] || FAILS+=("$sl sessions $so, refused identities ${du:-0}")
     done
     if [ "$v" = replace ]; then
         gate_watch_stop
         [ -z "$(gate_after "$gmark")" ] || FAILS+=("gate transition during the replace: $(gate_after "$gmark" | head -2 | tr '\n' ';')")
         [ "$(counter_delta core_feed_halt_applied_total "$APPLIED0")" = 0 ] || FAILS+=("halt applied during the replace")
-        NOTES+=("BRIDGE sessions now $(core_counter 'core_sessions{class="BRIDGE"}'); identities seen: 1 2 3 (bridge0 / bridge1 / bridge_b keys)")
+        NOTES+=("BRIDGE sessions now $(core_counter 'core_sessions{class="BRIDGE"}'); identities seen: 6 12 18 (bridge0 / bridge1 / bridge_b keys)")
     fi
     common_checks
     finish "$drill" "$(verdict)"
@@ -1470,7 +1553,7 @@ drill_rk14_lanehole_ahead() { # binary drill
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
     local gmark; gmark=$(mark_after_open) || FAILS+=("$MARK_FAIL") # round 0 opens the gate: only later transitions count
     local tfirst; tfirst=$(date +%s)
-    t1core round "$STORY" 1 > "$D/ev/round1.txt" 2>&1
+    story_round 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block: $(tail -1 "$D/ev/round1.txt")")
     jctl 120 WRITE 1 "$A1" "$B1" >> "$D/ev/jctl.txt"
     t1core barrier "$B1" 60000 > /dev/null 2>&1 || FAILS+=("barrier b_1 by bridge1")
     local la0; la0=$(bm0 bridge0 'bridge_fences_total{trigger="lane_ahead"}')
@@ -1513,7 +1596,7 @@ drill_rk14_lanehole_behind() { # variant behind|dead|stale
     REOPEN0=$(core_counter core_gate_auto_reopen_total | sed 's/absent/0/'); AUTOCLR0=$(core_counter core_feed_latch_auto_clear_total | sed 's/absent/0/')
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
     local gmark; gmark=$(mark_after_open) || FAILS+=("$MARK_FAIL")
-    t1core round "$STORY" 1 > "$D/ev/round1.txt" 2>&1
+    story_round 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block: $(tail -1 "$D/ev/round1.txt")")
     jctl 120 WRITE 1 "$A1" $((S1 + 49)) >> "$D/ev/jctl.txt"
     t1core barrier $((S1 + 49)) 60000 > /dev/null 2>&1 || FAILS+=("barrier s1 + 49")
     jctl 120 WRITE 0 "$A1" "$B1" >> "$D/ev/jctl.txt"
@@ -1575,6 +1658,39 @@ drill_rk14_lanehole_behind() { # variant behind|dead|stale
     common_checks
     finish "$drill" "$(verdict)"
 }
+# The ME lost the end of its log and goes on: every member's old recording holds records the ME takes back, and Core has
+# not read them yet. Nothing may be read before a member's new recording says where it starts, and the old recordings
+# are read below that number only.
+drill_rk15_lost_tail() {
+    local drill=rk15-lost-tail
+    setup "$drill" 2 1 $((SEED_BASE + 1500)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
+    start_bridge bridge0 external || FAILS+=("start"); wait_registered bridge0 30 || FAILS+=("registered")
+    run_story --to 2 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("rounds 0..2")
+    kill -TERM "${PID[bridge0]}"; wait_exit bridge0 10
+    local c a b h; c=$(barrier_of 2); a=$((c + 1)); b=$(barrier_of 3); h=$(mid_round 3)
+    story_round 3 > "$D/ev/round3.txt" 2>&1 || FAILS+=("round 3 core block: $(tail -1 "$D/ev/round3.txt")")
+    jctl 60 WRITE all "$a" "$b" >> "$D/ev/jctl.txt"
+    jctl 60 KILL all >> "$D/ev/jctl.txt"; jctl 60 REVIVE all >> "$D/ev/jctl.txt"
+    start_bridge bridge0 external || FAILS+=("second start"); wait_registered bridge0 30 || FAILS+=("registered again")
+    sleep 8
+    [ "$(core_cursor)" = "$c" ] || FAILS+=("cursor $(core_cursor) before any member named its start (want $c)")
+    health > "$D/ev/health-waiting.json"
+    grep -q '"waitingArchives":\[' "$D/ev/health-waiting.json" || FAILS+=("/health does not name the waiting members")
+    [ "$(bm_sum bridge_feed_halts_sent_total)" = 0 ] || FAILS+=("a FeedHalt while waiting")
+    jctl 60 RECORD all "start=$h" >> "$D/ev/jctl.txt"
+    for _ in $(seq 1 300); do [ "$(core_cursor)" -ge $((h - 1)) ] && break; sleep 0.1; done
+    sleep 8
+    NOTES+=("Core at $c, new recordings start at $h, the old ones end at $b: cursor $(core_cursor)")
+    [ "$(core_cursor)" = $((h - 1)) ] || FAILS+=("cursor $(core_cursor) (want $((h - 1)))")
+    jctl 60 WRITE all "$h" "$b" >> "$D/ev/jctl.txt"
+    t1core barrier "$b" 60000 > /dev/null 2>&1 || FAILS+=("barrier $b")
+    run_story --from 4 --timeout 120000 > "$D/ev/run4.txt" 2>&1 || FAILS+=("rounds 4..")
+    quiescent "$N" 60000 || FAILS+=("quiescence")
+    [ "$(bm_sum bridge_feed_halts_sent_total)" = 0 ] || FAILS+=("a FeedHalt")
+    oracle_ok final || FAILS+=("oracle: $(head -1 "$D/ev/oracle-final.txt")")
+    common_checks
+    finish "$drill" "$(verdict)"
+}
 drill_rk14_twoholes() {
     local drill=rk14-twoholes
     lh_base "$drill" 1450 || { FAILS+=("setup"); finish "$drill" FAIL; return; }
@@ -1588,7 +1704,7 @@ drill_rk14_twoholes() {
     AUTOCLR0=$(core_counter core_feed_latch_auto_clear_total | sed 's/absent/0/')
     run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
     GMARK=$(mark_after_open) || FAILS+=("$MARK_FAIL")
-    t1core round "$STORY" 1 > "$D/ev/round1.txt" 2>&1
+    story_round 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block: $(tail -1 "$D/ev/round1.txt")")
     jctl 60 WRITE 0 "$A1" "$B1" >> "$D/ev/jctl.txt"; jctl 60 WRITE 1 "$A1" $((S1 - 1)) >> "$D/ev/jctl.txt"
     for _ in $(seq 1 300); do [ "$(bm0 bridge0 bridge_halted)" = 1 ] && break; sleep 0.1; done
     sleep 2
@@ -1600,11 +1716,11 @@ drill_rk14_twoholes() {
     sleep 2
     [ "$(core_counter core_feed_lane_halts)" = 2 ] || FAILS+=("step 2: lane halts $(core_counter core_feed_lane_halts) (want 2)")
     [ "$(counter_delta core_feed_halt_applied_total "$APPLIED0")" = 2 ] || FAILS+=("step 2: halt applied +$(counter_delta core_feed_halt_applied_total "$APPLIED0") (want +2)")
-    # step 3: FILL 1 s2, WRITE 1 s2+1 s2+2: record B clears, record A stays; NO transition for at least 5 s
+    # step 3: a new recording from s2 on, WRITE 1 s2+2: record B clears, record A stays; NO transition for at least 5 s
     local tB; tB=$(gate_transitions | tail -1 | awk '{print $1}')
-    jctl 30 FILL 1 "$s2" >> "$D/ev/jctl.txt"; jctl 30 WRITE 1 $((s2 + 1)) $((s2 + 2)) >> "$D/ev/jctl.txt"
+    refill 1 "$s2"; jctl 30 WRITE 1 $((s2 + 2)) $((s2 + 2)) >> "$D/ev/jctl.txt"
     for _ in $(seq 1 1200); do [ "$(core_cursor)" -ge $((s2 + 2)) ] && break; sleep 0.1; done
-    [ "$(core_cursor)" -ge $((s2 + 2)) ] || FAILS+=("step 3: cursor $(core_cursor) < s2 + 2 (bridge1 never reached the FILL successor)")
+    [ "$(core_cursor)" -ge $((s2 + 2)) ] || FAILS+=("step 3: cursor $(core_cursor) < s2 + 2 (bridge1 never reached the new recording)")
     sleep 5
     [ "$(core_counter core_feed_lane_halts)" = 1 ] || FAILS+=("step 3: lane halts $(core_counter core_feed_lane_halts) (want 1)")
     local after3; after3=$(gate_transitions | awk -v a="${tB:-0}" '$1 > a')
@@ -1636,7 +1752,7 @@ drill_rk14_lag_failover() { # binary drill
         wait_registered bridge0 30 || FAILS+=("bridge0 registered"); wait_registered bridge1 30 || FAILS+=("bridge1 registered")
         cost_start
         run_story --to 0 --timeout 60000 > "$D/ev/run0.txt" 2>&1 || FAILS+=("round 0")
-        t1core round "$STORY" 1 > "$D/ev/round1.txt" 2>&1
+        story_round 1 > "$D/ev/round1.txt" 2>&1 || FAILS+=("round 1 core block: $(tail -1 "$D/ev/round1.txt")")
         local fo0 la0 cold0 sk0; fo0=$(bm0 bridge0 bridge_source_failovers_total); la0=$(bm0 bridge0 'bridge_fences_total{trigger="lane_ahead"}')
         cold0=$(bm0 bridge0 'bridge_memo_resumes_total{kind="cold"}'); sk0=$(bm_sum bridge0 bridge_skipped_total)
         # Setup: source 1 first only to s + 20000. With the whole round on source 1, bridge1
@@ -1796,7 +1912,7 @@ reopen_check() { # 4R: OPEN by itself within 1 s of the bridge's "halt left", no
 
 drill_rk10b() { # variant: b (-2, -4) | c (rule 4, withdraw between two engine events) | negctl (RED)
     local v=$1 drill=rk10${1}; [ "$v" = negctl ] && drill=rk10b-negctl
-    halt_setup "$drill" 1500 "$([ "$v" = c ] && echo yes || echo no)" || { finish "$drill" FAIL; return; }
+    halt_setup "$drill" 1507 "$([ "$v" = c ] && echo yes || echo no)" || { finish "$drill" FAIL; return; }
     [ "$v" = negctl ] && { kill -9 "${PID[bridge0]}"; wait_exit bridge0 5; }
     halt_bound_check
     inv_ok halted-before-probes
@@ -1835,7 +1951,7 @@ drill_rk10b() { # variant: b (-2, -4) | c (rule 4, withdraw between two engine e
     if [ "$v" = negctl ]; then
         start_bridge bridge0 external "$(bin ct_bridge_negctl)" || FAILS+=("negctl start")
     fi
-    jctl 60 FILL all "$S" >> "$D/ev/jctl.txt"
+    refill all "$S"
     rejournal 0 "$(barrier_of "$HR")"
     local tf; tf=$(now_s) resumed=""
     for _ in $(seq 1 1500); do [ "$(bm0 bridge_halted)" = "0" ] && { resumed=$(elapsed "$tf" "$(now_s)"); break; }; sleep 0.1; done
@@ -1869,12 +1985,12 @@ drill_rk10b() { # variant: b (-2, -4) | c (rule 4, withdraw between two engine e
 
 drill_rk10_opsuspend() {
     local drill=rk10-opsuspend
-    halt_setup "$drill" 1510 no || { finish "$drill" FAIL; return; }
+    halt_setup "$drill" 1511 no || { finish "$drill" FAIL; return; }
     t1core suspend > "$D/ev/suspend.txt" 2>&1
     grep -q 'result=ACCEPTED' "$D/ev/suspend.txt" || FAILS+=("suspend: $(cat "$D/ev/suspend.txt")")
     sleep 1
     local t0; t0=$(gate_transitions | tail -1 | awk '{print $1}')
-    jctl 60 FILL all "$S" >> "$D/ev/jctl.txt"; rejournal 0 "$(barrier_of "$HR")"
+    refill all "$S"; rejournal 0 "$(barrier_of "$HR")"
     for _ in $(seq 1 1500); do [ "$(bm0 bridge_halted)" = "0" ] && break; sleep 0.1; done
     t1core barrier "$(barrier_of "$HR")" 60000 > /dev/null 2>&1
     sleep 2
@@ -1922,9 +2038,11 @@ drill_rk11_regen() { # binary drill
     jctl 30 LIST all > "$D/ev/list-after-regen.txt"
     NOTES+=("LIST after the fresh-only re-genesis: $(cat "$D/ev/list-after-regen.txt")")
     # then the core
+    kill -9 "${PID[forwarder]}"; wait_exit forwarder 5 # its session ends with the old cluster
     kill -TERM "${PID[ae0]}"; wait_exit ae0 30; rm -rf "$D/ae0" "$SHM/ae0"; start_ae 0; wait_leader || FAILS+=("no leader")
     local tl0; tl0=$(now_s)
     t1core genesis --story "$STORY" --genesis-id 777001 > "$D/ev/genesis2.txt" 2>&1 || FAILS+=("genesis 2: $(tail -1 "$D/ev/genesis2.txt")")
+    start_forwarder || FAILS+=("genesis 2: no FORWARDER session")
     t1core await-bound 30000 --genesis-id 777001 > "$D/ev/await-bound.txt" 2>&1 || FAILS+=("await-bound: $(cat "$D/ev/await-bound.txt")")
     NOTES+=("bound $(elapsed "$tl0" "$(now_s)") s after the core genesis")
     sleep 2
@@ -1977,11 +2095,11 @@ drill_rk11_regen() { # binary drill
 # (STORAGE_STARVED_EXIT_OFF) and must FAIL the rule's line "alive 45 s after the storage_starved onset".
 drill_tmpfs_starved() { # drill binary want(exit70|alive)
     local drill=$1 binary=$2 want=$3
-    if ! sudo -n true 2>/dev/null; then echo "$drill NOT RUN no sudo" >> "$RESULTS"; return; fi
+    if ! as_root true 2>/dev/null; then echo "$drill NOT RUN neither root nor sudo" | tee -a "$RESULTS"; return; fi
     [ -x "$binary" ] || { echo "$drill NOT RUN binary missing" >> "$RESULTS"; return; }
     setup "$drill" 1 1 $((SEED_BASE + 1)) 8 || { FAILS+=("setup"); finish "$drill" FAIL; return; }
     mkdir -p "$SHM/tmpfs"
-    sudo mount -t tmpfs -o size=240m tmpfs "$SHM/tmpfs" && sudo chmod 1777 "$SHM/tmpfs"
+    mount_tmpfs 240m || FAILS+=("tmpfs mount")
     jctl 60 RECORD 0 term=64m > /dev/null
     BRDRV_OVERRIDE="$SHM/tmpfs" start_bridge bridge embedded "$binary" || FAILS+=("bridge start")
     local onset="" seconds="" i
@@ -2014,14 +2132,14 @@ drill_tmpfs_starved() { # drill binary want(exit70|alive)
     finish "$drill" "$(verdict)"
 }
 
-drill_rk10_fill() { # variant fill|restart|twice ; binary
-    local v=$1 binary=${2:-$BRIDGE} drill=rk10-$1; [ "$binary" != "$BRIDGE" ] && drill=rk10-$1-nc
-    setup "$drill" 2 1 $((SEED_BASE + 1530)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
+drill_rk10_fill() { # variant restart|twice
+    local v=$1 drill=rk10-$1
+    setup "$drill" 2 1 $((SEED_BASE + 1537)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
     local s1; s1=$(mid_round 4); local s2=0; S=$s1
     [ "$v" = twice ] && s2=$(mid_round 7)
     HR=4
     jctl 30 HOLE all "$s1" >> "$D/ev/jctl.txt"; [ "$s2" -gt 0 ] && jctl 30 HOLE all "$s2" >> "$D/ev/jctl.txt"
-    start_bridge bridge0 external "$binary" || FAILS+=("start"); wait_registered bridge0 30 || FAILS+=("registered")
+    start_bridge bridge0 external || FAILS+=("start"); wait_registered bridge0 30 || FAILS+=("registered")
     gate_watch_start 1800 || { finish "$drill" FAIL; return; }
     REOPEN0=$(core_counter core_gate_auto_reopen_total | sed 's/absent/0/')
     run_story --to 4 --timeout 20000 > "$D/ev/run-halt.txt" 2>&1
@@ -2029,42 +2147,27 @@ drill_rk10_fill() { # variant fill|restart|twice ; binary
     GMARK=$(mono_ms)
     sleep 20 # C2: the successor comes 20 s after the halt
     local cold0; cold0=$(bm0 'bridge_memo_resumes_total{kind="cold"}')
-    case $v in
-        fill|twice) jctl 30 FILL 0 "$s1" >> "$D/ev/jctl.txt" ;;
-        restart) jctl 30 FILL 0 "$s1" >> "$D/ev/jctl.txt"; jctl 30 RESTART 0 "$s1" >> "$D/ev/jctl.txt" ;; # RESTART skips held seqs
-    esac
+    refill 0 "$s1"
     local tf; tf=$(now_s) resumed=""
     for _ in $(seq 1 1200); do [ "$(bm0 bridge_halted)" = "0" ] && { resumed=$(elapsed "$tf" "$(now_s)"); break; }; sleep 0.1; done
     NOTES+=("resumed ${resumed:-NOT within 120 s} after the successor; chain recordings src0 $(bm 'bridge_chain_recordings{source="0"}')")
-    if [ "$binary" != "$BRIDGE" ]; then
-        # RED ct_bridge_nc_nosuccessor: not resumed within 90 s, the old recording only; --upto still PASSes
-        ORACLE_LATCH="L true 1" oracle_ok upto --upto $((s1 - 1)); local up=$?
-        gate_watch_stop
-        NOTES+=("RED: halted $(bm0 bridge_halted), --upto rc $up")
-        FAILS=(); if [ -z "$resumed" ] && [ "$(bm0 bridge_halted)" = 1 ] && [ $up -eq 0 ]; then finish "$drill" PASS; else finish "$drill" INCONCLUSIVE; fi
-        return
-    fi
     [ -n "$resumed" ] && fle "$resumed" 90 || FAILS+=("not resumed within 90 s")
     [ "$(bm0 'bridge_halt_recovered_total{reason="GAP"}')" -ge 1 ] || FAILS+=("recovered GAP 0")
-    [ "$(bm0 bridge_halt_successor_attaches_total)" -ge 1 ] || FAILS+=("no successor attach")
     run_story --from 5 --to $([ "$v" = twice ] && echo 7 || echo $((ROUNDS - 1))) --timeout 120000 > "$D/ev/run-5.txt" 2>&1
     if [ "$v" = twice ]; then
         for _ in $(seq 1 900); do [ "$(bm0 bridge_halted)" = "1" ] && break; sleep 0.1; done
-        sleep 20; jctl 30 FILL 1 "$s2" >> "$D/ev/jctl.txt"
+        sleep 20; refill 1 "$s2"
         for _ in $(seq 1 1200); do [ "$(bm0 bridge_halted)" = "0" ] && break; sleep 0.1; done
         run_story --from 8 --timeout 120000 > "$D/ev/run-8.txt" 2>&1
     fi
     quiescent "$N" 60000 || FAILS+=("quiescence")
     gate_watch_stop
-    local stepbacks; stepbacks=$(bm0 bridge_halt_stepbacks_total)
     local cold; cold=$(( $(bm0 'bridge_memo_resumes_total{kind="cold"}') - cold0 ))
-    NOTES+=("stepbacks $stepbacks, cold +$cold, relists src0 $(bm 'bridge_halt_relists_total{source="0"}'), opens $(counter_delta core_gate_auto_reopen_total "$REOPEN0"), duplicates $(core_counter core_feed_duplicate_total)")
-    case $v in
-        fill) [ "$stepbacks" = 1 ] || FAILS+=("stepbacks $stepbacks (want 1)") ;;
-        restart) [ "$stepbacks" = 0 ] || FAILS+=("stepbacks $stepbacks (want 0)") ;;
-        twice) [ "$(bm0 'bridge_halt_recovered_total{reason="GAP"}')" = 2 ] || FAILS+=("recovered GAP $(bm0 'bridge_halt_recovered_total{reason="GAP"}') (want 2)")
-               [ "$(bm0 'bridge_feed_halts_sent_total{reason="1"}')" -ge 2 ] || FAILS+=("FeedHalts GAP < 2") ;;
-    esac
+    NOTES+=("cold +$cold, opens $(counter_delta core_gate_auto_reopen_total "$REOPEN0"), duplicates $(core_counter core_feed_duplicate_total)")
+    if [ "$v" = twice ]; then
+        [ "$(bm0 'bridge_halt_recovered_total{reason="GAP"}')" = 2 ] || FAILS+=("recovered GAP $(bm0 'bridge_halt_recovered_total{reason="GAP"}') (want 2)")
+        [ "$(bm0 'bridge_feed_halts_sent_total{reason="1"}')" -ge 2 ] || FAILS+=("FeedHalts GAP < 2")
+    fi
     local opens; opens=$(gate_after "$GMARK" | awk '$2=="OPEN"' | wc -l)
     [ "$opens" = "$([ "$v" = twice ] && echo 2 || echo 1)" ] || FAILS+=("automatic OPEN lines $opens")
     [ "$(counter_delta core_gate_auto_reopen_total "$REOPEN0")" = "$([ "$v" = twice ] && echo 2 || echo 1)" ] || FAILS+=("auto reopen counter +$(counter_delta core_gate_auto_reopen_total "$REOPEN0")")
@@ -2075,7 +2178,7 @@ drill_rk10_fill() { # variant fill|restart|twice ; binary
 
 drill_rk12_fill() { # binary
     local binary=${1:-$BRIDGE} drill=rk12-fill; [ "$binary" != "$BRIDGE" ] && drill=rk12-fill-nc
-    setup "$drill" 2 1 $((SEED_BASE + 1540)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
+    setup "$drill" 2 1 $((SEED_BASE + 1572)) "$ROUNDS" || { FAILS+=("setup"); finish "$drill" FAIL; return; }
     local s; s=$(trade_seq_after "$(mid_round 4)") || { FAILS+=("no trade"); finish "$drill" FAIL; return; }
     local r=4; while [ "$(barrier_of $r)" -lt "$s" ]; do r=$((r + 1)); done
     jctl 30 CORRUPT all "$s" schema3 >> "$D/ev/jctl.txt"
@@ -2124,6 +2227,7 @@ for drill in "${DRILLS[@]}"; do
         tmpfs-min) drill_tmpfs_min ;;
         tmpfs-starved) drill_tmpfs_starved tmpfs-starved "$BRIDGE" exit70 ;;
         tmpfs-starved-nc) drill_tmpfs_starved tmpfs-starved-nc "$(bin ct_bridge_nc_storagekeep)" alive ;;
+        dupid) drill_dupid ;;
         rk1) drill_rk1 ;;
         rk1-embedded) drill_rk1_embedded ;;
         rk2-external) drill_rk2 external ;;
@@ -2169,16 +2273,15 @@ for drill in "${DRILLS[@]}"; do
         rk14-twoholes) drill_rk14_twoholes ;;
         rk14-lag-failover) drill_rk14_lag_failover "$BRIDGE" rk14-lag-failover ;;
         rk14-lag-failover-nc) drill_rk14_lag_failover "$(bin ct_bridge_nc_rotatepast)" rk14-lag-failover-nc ;;
+        rk15-lost-tail) drill_rk15_lost_tail ;;
         rk10b) drill_rk10b b ;;
         rk10c) drill_rk10b c ;;
         rk10b-negctl) drill_rk10b negctl ;;
         rk10-opsuspend) drill_rk10_opsuspend ;;
         rk11-regen) drill_rk11_regen "$BRIDGE" rk11-regen ;;
         rk11-regen-nc) drill_rk11_regen "$(bin ct_bridge_nc_haltkeep)" rk11-regen-nc ;;
-        rk10-fill) drill_rk10_fill fill ;;
         rk10-restart) drill_rk10_fill restart ;;
-        rk10-fill-twice) drill_rk10_fill twice ;;
-        rk10-fill-nc) drill_rk10_fill fill "$(bin ct_bridge_nc_nosuccessor)" ;;
+        rk10-twice) drill_rk10_fill twice ;;
         rk12-fill) drill_rk12_fill ;;
         rk12-fill-nc) drill_rk12_fill "$(bin ct_bridge_nc_noschemarescan)" ;;
         *) echo "unknown drill $drill" >&2; exit 64 ;;

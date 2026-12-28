@@ -1,6 +1,20 @@
 # ct-genesis negative controls (run-negative-controls.sh): test | rule | why | expected text in the failure output
 second genesis on a live cluster is refused|EMPTINESS_CHECK|me_genesis runs on a cluster with history|genesis ran on a cluster with history
-full genesis sets the request cap|LIMITS_STEP|configure_risk without CoreLimitsSet leaves the genesis record (cap 256)|genesis left the request cap unset
+full genesis records the planned limits|LIMITS_STEP|core_genesis without CoreLimitsSet leaves the core without bounds|genesis left the limits unset
 a partial fund refuses the rerun|PREFIX_CHECK|a phase verb runs from a partial state|genesis continued from an unknown state
+a row the match engine would refuse never reaches the core|LISTING_JUDGEMENT|the core takes a row the ME refuses, and the market id is held for good|the core was sent a row the ME refuses
+add-market sends nothing while the ME members report different configs|LISTING_CONFIG|the ME is sent a configVersion that not every member has recorded|add-market sent over different ME configs
+add-market sends nothing unless the market fits the heap of every ME member|LISTING_ROOM|the row stops every ME member at the same log entry, and again at each restart|add-market sent a market that does not fit an ME member
+only a member that has not prepared the row needs room for it|LISTING_ROOM|a member that restarted gets a row that does not fit its heap|add-market sent to a member without the row and without room
+add-market core sends nothing unless every ME member has prepared exactly this row|LISTING_PREPARED|the core records a market before the ME members have it ready|the core was sent a market that is not prepared
+add-market sends nothing to members of another build|LISTING_BUILD|a member without the command gets it|add-market sent to another build
+add-market open names the one market and never the whole exchange|OPEN_ONE_MARKET|the OPEN names market 0 and opens the whole exchange|add-market open named market 0
+status: a changed genesis row beside a listing stays foreign|GENESIS_ROWS|status takes any first rows for the genesis ones|status took a changed genesis row for the genesis
 a phase refuses members of more than one build before it sends anything|BUILD_CHECK|me_genesis runs on members of more than one build|genesis ran on members of more than one build
 services: a genesis is not called open while the core has no forwarder|SERVICES_CHECK|core_genesis does not look for the forwarder and the bridge|genesis called the gate open without a forwarder
+add-market writes nothing to an ME that is older than the core|LISTING_PROOF|one new record lifts the head of an older ME to the core's cursor and hides the loss|add-market wrote to an ME that is older than the core
+add-market asks the ME again after a leader change and writes only to the leader that answered|LISTING_PROOF_LEADER|the proof of one leader is used for the next one|add-market wrote to a leader that did not prove itself
+a paused or closed core: the OPEN is not repeated and the refusal says why|PAUSE_CHECK|the OPEN is sent again up to the retry bound|CHECK( askedOnce )
+an account that changes while pages are read is read again and no money is counted twice|LEDGER_ONE_MOMENT|the pages of one round are taken for one moment: money that moved between two of them is counted twice or not at all|money of two moments was added up
+a page with its end or any one frame lost is not taken|LEDGER_PAGE_COUNTS|a page with rows missing is taken for whole|was taken
+status: money that moves while the pages are read is shown as it was at one moment|LEDGER_ONE_MOMENT|status adds up balances of two moments|two moments

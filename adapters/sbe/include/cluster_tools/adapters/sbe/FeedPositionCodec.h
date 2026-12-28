@@ -14,7 +14,10 @@ namespace cluster_tools { namespace sbe_adapter { namespace forwarder_codec {
 
 inline constexpr std::uint16_t T_QUERY_FEED_POSITION = 7;
 inline constexpr std::uint16_t T_FEED_POSITION_REPORT = 17;
-inline constexpr std::size_t QUERY_FEED_POSITION_FRAME_LENGTH = 16; // 8 + block 8
+inline constexpr std::size_t QUERY_FEED_POSITION_FRAME_LENGTH = 24; // 8 + block 16
+
+// QueryFeedPosition.differingDuplicatesSeen of a sender that states nothing.
+inline constexpr std::int64_t DIFFERING_SEEN_STATES_NOTHING = -1;
 
 struct FeedPositionView
 {
@@ -23,7 +26,8 @@ struct FeedPositionView
     std::int64_t lastAppliedJournalSeq = 0; // the cursor
 };
 
-// The frame length, 0 when it does not fit.
+// The frame length, 0 when it does not fit. differingDuplicatesSeen is DIFFERING_SEEN_STATES_NOTHING: the core reads the
+// field as the word of a bridge on its own source, and the forwarder has none.
 std::size_t encodeQueryFeedPosition(std::uint8_t *out, std::size_t capacity, std::int64_t correlationId,
     domain::MoneyWire version) noexcept;
 

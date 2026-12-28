@@ -2,7 +2,8 @@
 // Test harness only: an ME-journal-shaped archive for the C++ archive
 // integration run. A MediaDriver and an Archive on control stream 4010 (local 4011), 1 MiB segment
 // files, and a stdin control protocol, one command per line, one answer line per command:
-//   RECORD [channel]         recorded exclusive publication on stream 4001 (default aeron:ipc?term-length=64k)
+//   RECORD [channel]         recorded exclusive publication on stream 4001 (default aeron:ipc?term-length=64k; the
+//                            ME writer names its recordings: |alias=mej.v1.s<first journalSeq>.g<genesis id>)
 //                            -> RECORDING <id>
 //   APPEND <file>...         each file offered as ONE message -> APPENDED <count> <position>
 //   HEX <bytes>              one message from hex -> APPENDED 1 <position>

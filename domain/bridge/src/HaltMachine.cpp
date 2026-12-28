@@ -16,6 +16,7 @@ HaltReason wireReasonOf(BridgeHalt halt) noexcept
         case BridgeHalt::SOURCE_SCHEMA: return HaltReason::SOURCE_SCHEMA;
         case BridgeHalt::CORE_REFUSED:
         case BridgeHalt::CORE_BEHIND: // the core's own halt: no FeedHalt
+        case BridgeHalt::CORE_COMPARES_NOTHING:
         case BridgeHalt::NONE: break;
     }
     return HaltReason::NONE;
@@ -43,6 +44,7 @@ FeedHaltFields feedHaltFor(BridgeHalt halt, std::int64_t e, std::int64_t seen, s
             break;
         case BridgeHalt::CORE_REFUSED:
         case BridgeHalt::CORE_BEHIND: // the core's own halt: no FeedHalt
+        case BridgeHalt::CORE_COMPARES_NOTHING:
         case BridgeHalt::NONE:
             break;
     }

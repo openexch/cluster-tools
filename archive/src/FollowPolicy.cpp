@@ -135,6 +135,10 @@ FollowPolicy::FollowPolicy(std::size_t sourceIndex, FollowSettings settings, Res
         }
         m_expectedEpoch = m_settings.expectedEpoch;
     }
+    if (m_settings.authoritative && m_settings.relistInterval.count() > 0)
+    {
+        throw std::invalid_argument("authoritative recordings are judged when a read starts, not by a timed re-list");
+    }
 }
 
 void FollowPolicy::expectEpoch(std::int64_t epoch, TimePoint now)
@@ -335,6 +339,10 @@ ControlStep FollowPolicy::nextControl(TimePoint now)
                 return ControlStep::START_REPLAY;
             case Phase::FOLLOWING:
             {
+                if (ControlStep::NONE != m_awaited)
+                {
+                    return m_awaited;
+                }
                 const Recording *r = currentRecording();
                 if (nullptr != r && r->active() && (m_probeNow || now >= m_nextProbeAt))
                 {
@@ -404,6 +412,15 @@ void FollowPolicy::beginAttach(TimePoint)
 
 void FollowPolicy::onListed(const ListResult &result, TimePoint now)
 {
+    if (result.pending)
+    {
+        if (Phase::FOLLOWING == m_phase)
+        {
+            m_awaited = ControlStep::LIST;
+        }
+        return;
+    }
+    m_awaited = ControlStep::NONE;
     if (Phase::FOLLOWING == m_phase)
     {
         onListedWhileFollowing(result, now);
@@ -439,6 +456,31 @@ void FollowPolicy::onListed(const ListResult &result, TimePoint now)
         }
     }
     const ListingOutcome outcome = m_memo.onListing(m_source, listing.recordings);
+    if (m_settings.authoritative)
+    {
+        AuthoritativeChain speaking = authoritativeChain(listing.recordings, m_contradicted);
+        setWait(speaking.wait, speaking.key);
+        if (ArchiveWait::NONE != speaking.wait)
+        {
+            // Nothing is read and nothing is concluded; the continuation point stays, so a read that ended with its
+            // recording goes on when the next one is there.
+            m_chain.clear();
+            m_index = 0;
+            m_relistForInvalidPosition = false;
+            if (outcome.historyChanged)
+            {
+                m_continueAfter.reset();
+            }
+            if (nullptr != m_observer)
+            {
+                m_observer->onChainExhausted(m_source);
+            }
+            backoff(now, Phase::LIST_DUE);
+            return;
+        }
+        listing.recordings = std::move(speaking.recordings);
+        m_memo.setReadable(m_source, listing.recordings);
+    }
     m_chain = std::move(listing.recordings);
 
     if (!m_refusedChain.empty())
@@ -564,15 +606,70 @@ void FollowPolicy::onListedWhileFollowing(const ListResult &result, TimePoint no
     }
 }
 
+void FollowPolicy::setWait(ArchiveWait wait, const RecordingKey &key)
+{
+    if (wait == m_wait)
+    {
+        return;
+    }
+    m_wait = wait;
+    if (nullptr != m_metrics && m_source < MAX_SOURCES)
+    {
+        m_metrics->archiveWait[m_source].store(static_cast<std::uint64_t>(wait), std::memory_order_relaxed);
+    }
+    if (nullptr != m_observer)
+    {
+        m_observer->onArchiveWait(m_source, wait, key);
+    }
+}
+
+FollowPolicy::Authority FollowPolicy::authorityOf(std::int64_t seq) const noexcept
+{
+    const Recording *r = currentRecording();
+    if (!m_settings.authoritative || nullptr == r)
+    {
+        return Authority::OK;
+    }
+    if (!disabled(Rule::AUTHORITY_NAME_CHECK))
+    {
+        // A publication starts at position 0: the first frame there is the record the name promises.
+        const bool first = !m_havePrevSeq && 0 == m_from;
+        if (seq < r->name.start || (first && seq != r->name.start))
+        {
+            return Authority::CONTRADICTED;
+        }
+    }
+    return seq >= r->endSeq ? Authority::ENDED : Authority::OK;
+}
+
+void FollowPolicy::onAuthorityEnded(TimePoint now)
+{
+    (void)now;
+    beginDetach(AfterDetach::NEXT_RECORDING, true);
+}
+
+void FollowPolicy::onNameContradicted(std::int64_t seq, TimePoint now)
+{
+    (void)seq;
+    (void)now;
+    if (const Recording *r = currentRecording(); nullptr != r)
+    {
+        m_contradicted.push_back(r->key);
+        setWait(ArchiveWait::NAME_CONTRADICTED, r->key);
+    }
+    m_continueAfter.reset();
+    beginDetach(AfterDetach::RELIST, true); // the listing now says wait
+}
+
 void FollowPolicy::resumeAndWalk(TimePoint now)
 {
     const ResumePoint point = m_memo.resume(m_source);
     m_readMemoFree = point.memoFree;
     m_resumeSeeded = point.seeded;
-    walk(point.index, point.position, point.fromProof, point.proofSeq, now);
+    walk(point.index, point.position, point.fromProof, point.nextSeq, now);
 }
 
-void FollowPolicy::walk(std::size_t index, std::int64_t from, bool fromProof, std::int64_t proofSeq, TimePoint now)
+void FollowPolicy::walk(std::size_t index, std::int64_t from, bool fromProof, std::int64_t nextSeq, TimePoint now)
 {
     for (;;)
     {
@@ -616,7 +713,7 @@ void FollowPolicy::walk(std::size_t index, std::int64_t from, bool fromProof, st
             ++index;
             from = index < m_chain.size() ? m_chain[index].startPosition : 0;
             fromProof = false;
-            proofSeq = 0;
+            nextSeq = 0;
             continue;
         }
         const RecordingVerdict verdict = classifyRecording(r, from, m_settings.journalMtu);
@@ -636,7 +733,7 @@ void FollowPolicy::walk(std::size_t index, std::int64_t from, bool fromProof, st
                 ++index;
                 from = index < m_chain.size() ? m_chain[index].startPosition : 0;
                 fromProof = false;
-                proofSeq = 0;
+                nextSeq = 0;
                 continue;
             case RecordingVerdict::MTU_MISMATCH:
                 m_refusedChain = m_chain;
@@ -672,7 +769,7 @@ void FollowPolicy::walk(std::size_t index, std::int64_t from, bool fromProof, st
                 m_from = from;
                 m_fromProof = fromProof;
                 m_fromSeed = fromProof && m_resumeSeeded;
-                m_proofSeq = proofSeq;
+                m_nextSeq = nextSeq;
                 m_request = ReplayRequest{};
                 m_request.recordingId = r.key.recordingId;
                 m_request.from = from;
@@ -752,6 +849,10 @@ void FollowPolicy::onEndpoint(const EndpointPoll &result, TimePoint now)
 
 void FollowPolicy::onReplayStarted(const StartResult &result, TimePoint now)
 {
+    if (result.pending)
+    {
+        return; // START_DUE asks again
+    }
     const Recording *r = currentRecording();
     if (result.ok && nullptr != r)
     {
@@ -774,6 +875,7 @@ void FollowPolicy::onReplayStarted(const StartResult &result, TimePoint now)
         m_successorRecorded.reset();
         m_probeNow = false;
         m_probeIsImageEnd = false;
+        m_awaited = ControlStep::NONE;
         m_probeBaseline.reset();
         m_nextBoundedCheckAt = now + m_settings.probeInterval;
         m_boundedBaseline.reset();
@@ -781,8 +883,8 @@ void FollowPolicy::onReplayStarted(const StartResult &result, TimePoint now)
         setAttachedGauge(true);
         if (nullptr != m_metrics)
         {
-            m_metrics->replayConsumedPosition.store(m_consumed, std::memory_order_relaxed);
-            m_metrics->replayRecordingPosition.store(r->active() ? m_consumed : r->stopPosition, std::memory_order_relaxed);
+            m_metrics->replayConsumedPosition[m_source].store(m_consumed, std::memory_order_relaxed);
+            m_metrics->replayRecordingPosition[m_source].store(r->active() ? m_consumed : r->stopPosition, std::memory_order_relaxed);
         }
         if (nullptr != m_observer)
         {
@@ -877,6 +979,7 @@ void FollowPolicy::onReplayStarted(const StartResult &result, TimePoint now)
 void FollowPolicy::onDetached(TimePoint now)
 {
     m_replayStarted = false;
+    m_awaited = ControlStep::NONE;
     m_probeNow = false;
     m_probeIsImageEnd = false;
     m_successorSeen = false;
@@ -925,18 +1028,18 @@ FrameCheck FollowPolicy::checkFrame(const Peek &peek, TimePoint now)
         return FrameCheck::FAULTED;
     }
     // Row 4: the first frame after a memo resume at (K, p) must be proof[K].seq + 1.
-    if (m_beltPending && peek.journalSeq != m_proofSeq + 1 && !disabled(Rule::FOLLOW_ROW4_BELT))
+    if (m_beltPending && peek.journalSeq != m_nextSeq && !disabled(Rule::FOLLOW_ROW4_BELT))
     {
         fault(FaultKind::RESUME_BELT, now,
-            "first frame after a resume at proof seq " + std::to_string(m_proofSeq) + " carries journalSeq " +
-                std::to_string(peek.journalSeq));
+            "first frame after a resume carries journalSeq " + std::to_string(peek.journalSeq) + ", the proof says " +
+                std::to_string(m_nextSeq));
         beginDetach(AfterDetach::BACKOFF, true);
         return FrameCheck::FAULTED;
     }
     return FrameCheck::OK;
 }
 
-void FollowPolicy::onAccepted(const Peek &peek, std::int64_t endPosition)
+void FollowPolicy::onAccepted(const Peek &peek, std::int64_t startPosition, std::int64_t endPosition, bool proves)
 {
     m_prevSeq = peek.journalSeq;
     m_havePrevSeq = true;
@@ -944,33 +1047,24 @@ void FollowPolicy::onAccepted(const Peek &peek, std::int64_t endPosition)
     m_consumed = endPosition;
     if (nullptr != m_metrics)
     {
-        m_metrics->replayConsumedPosition.store(endPosition, std::memory_order_relaxed);
-        if (m_metrics->replayRecordingPosition.load(std::memory_order_relaxed) < endPosition)
+        m_metrics->replayConsumedPosition[m_source].store(endPosition, std::memory_order_relaxed);
+        if (m_metrics->replayRecordingPosition[m_source].load(std::memory_order_relaxed) < endPosition)
         {
-            m_metrics->replayRecordingPosition.store(endPosition, std::memory_order_relaxed);
+            m_metrics->replayRecordingPosition[m_source].store(endPosition, std::memory_order_relaxed);
         }
     }
     if (const Recording *r = currentRecording(); nullptr != r)
     {
-        m_memo.proveFromSkip(m_source, r->key, peek, endPosition);
-    }
-    m_memo.onFrameRead(m_source, peek.journalSeq, m_readMemoFree);
-}
-
-void FollowPolicy::onConsumed(const Peek &peek, std::int64_t endPosition)
-{
-    m_prevSeq = peek.journalSeq;
-    m_havePrevSeq = true;
-    m_beltPending = false;
-    m_consumed = endPosition;
-    if (nullptr != m_metrics)
-    {
-        m_metrics->replayConsumedPosition.store(endPosition, std::memory_order_relaxed);
-        if (m_metrics->replayRecordingPosition.load(std::memory_order_relaxed) < endPosition)
+        if (proves)
         {
-            m_metrics->replayRecordingPosition.store(endPosition, std::memory_order_relaxed);
+            m_memo.proveFromSkip(m_source, r->key, peek, endPosition, startPosition);
+        }
+        if (m_settings.authoritative && NO_END_SEQ != r->endSeq && peek.journalSeq + 1 >= r->endSeq)
+        {
+            beginDetach(AfterDetach::NEXT_RECORDING, true); // not one frame further, readable or not
         }
     }
+    m_memo.onFrameRead(m_source, peek.journalSeq, m_readMemoFree);
 }
 
 void FollowPolicy::onRefused(Refusal reason, std::int64_t endPosition, TimePoint now)
@@ -1016,7 +1110,7 @@ void FollowPolicy::afterPoll(const ImageObservation &image, const AsyncErrorPoll
     const bool ended = m_imageSeen && (image.endOfStream || image.imageClosed || gone);
     if (bounded && nullptr != m_metrics)
     {
-        m_metrics->sourceBacklogBytes.store(std::max<std::int64_t>(0, r->stopPosition - m_consumed), std::memory_order_relaxed);
+        m_metrics->sourceBacklogBytes[m_source].store(std::max<std::int64_t>(0, r->stopPosition - m_consumed), std::memory_order_relaxed);
     }
     // Row 5: a bounded replay consumed to its stop -> the next recording.
     if (bounded && reached >= r->stopPosition && !disabled(Rule::FOLLOW_ROW5_DRAINED))
@@ -1140,6 +1234,22 @@ void FollowPolicy::onProbe(const ProbeResult &result, TimePoint now)
     {
         return;
     }
+    if (ProbeResult::State::PENDING == result.state)
+    {
+        if (ControlStep::PROBE != m_awaited)
+        {
+            m_awaited = ControlStep::PROBE;
+            m_awaitedForImageEnd = m_probeIsImageEnd;
+        }
+        return;
+    }
+    const bool waited = ControlStep::PROBE == m_awaited;
+    m_awaited = ControlStep::NONE;
+    if (waited && m_probeIsImageEnd && !m_awaitedForImageEnd && ProbeResult::State::FAILED != result.state &&
+        !disabled(Rule::FOLLOW_STALE_PROBE_ANSWER))
+    {
+        return; // row 7a: the image ended after this probe was sent, so its answer may be from before: probe again
+    }
     const bool imageEnd = m_probeIsImageEnd;
     m_probeNow = false;
     m_probeIsImageEnd = false;
@@ -1178,8 +1288,8 @@ void FollowPolicy::onProbe(const ProbeResult &result, TimePoint now)
         const std::int64_t stop = result.position;
         if (nullptr != m_metrics)
         {
-            m_metrics->replayRecordingPosition.store(stop, std::memory_order_relaxed);
-            m_metrics->sourceBacklogBytes.store(std::max<std::int64_t>(0, stop - m_consumed), std::memory_order_relaxed);
+            m_metrics->replayRecordingPosition[m_source].store(stop, std::memory_order_relaxed);
+            m_metrics->sourceBacklogBytes[m_source].store(std::max<std::int64_t>(0, stop - m_consumed), std::memory_order_relaxed);
         }
         if (std::max(m_consumed, m_imagePosition) >= stop && disabled(Rule::FOLLOW_RELIST_ON_STOP))
         {
@@ -1233,8 +1343,8 @@ void FollowPolicy::onProbe(const ProbeResult &result, TimePoint now)
     const std::int64_t recorded = result.position;
     if (nullptr != m_metrics)
     {
-        m_metrics->replayRecordingPosition.store(std::max(recorded, m_consumed), std::memory_order_relaxed);
-        m_metrics->sourceBacklogBytes.store(std::max<std::int64_t>(0, recorded - m_consumed), std::memory_order_relaxed);
+        m_metrics->replayRecordingPosition[m_source].store(std::max(recorded, m_consumed), std::memory_order_relaxed);
+        m_metrics->sourceBacklogBytes[m_source].store(std::max<std::int64_t>(0, recorded - m_consumed), std::memory_order_relaxed);
     }
     // A successor exists while this recording still reads ACTIVE (the timed re-list): drained when the read
     // reached the recorded position and that position did not move between two probes.

@@ -35,8 +35,8 @@ using MoneyWire = WireVersion<2>;
 using OrderWire = WireVersion<1>;
 
 // The lowest version of this generation. An engine accepts it in every state, also before its genesis.
-inline constexpr MoneyWire MONEY_WIRE_LOWEST{ 14 };
-inline constexpr OrderWire ORDER_WIRE_LOWEST{ 14 };
+inline constexpr MoneyWire MONEY_WIRE_LOWEST{ 15 };
+inline constexpr OrderWire ORDER_WIRE_LOWEST{ 15 };
 
 template<typename Version>
 class LinkWire

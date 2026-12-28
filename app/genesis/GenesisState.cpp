@@ -4,8 +4,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
 
 #include "common/Sha256.h"
+#include "genesis/AddMarket.h"
+#include "genesis/GenesisSeams.h"
+#include "genesis/MemberHealth.h"
 
 namespace cluster_tools { namespace app { namespace genesis {
 
@@ -110,7 +114,11 @@ std::string activationModeRule(const GenesisPlan &plan, const ActivationSeen &ac
 
 std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
 {
-    if (core.maxWireVersion != CORE_MAX_WIRE_VERSION)
+    if (coreGrowthIssue(plan, core).empty())
+    {
+        return changedAfterGenesis(plan, core);
+    }
+    if (core.maxWireVersion != plan.versions.coreMaxWire)
     {
         return "the recorded CoreConfig wire ceiling differs from the plan";
     }
@@ -123,6 +131,213 @@ std::string catalogMismatch(const GenesisPlan &plan, const CoreObserved &core)
         return "the recorded CoreConfig assets differ from the plan";
     }
     return {};
+}
+
+namespace {
+
+template <typename Row>
+bool startsWith(const std::vector<Row> &rows, const std::vector<Row> &first)
+{
+    return seams::disabled(seams::Rule::GENESIS_ROWS) ? rows.size() >= first.size() :
+        rows.size() >= first.size() && std::equal(first.begin(), first.end(), rows.begin());
+}
+
+std::string marketName(const CoreMarket &m)
+{
+    return std::to_string(m.marketId) + " " + m.symbol;
+}
+
+// "3 X2-USD, 4 X3-USD": `count` rows from the first one after the plan's
+std::string listedNames(const GenesisPlan &plan, const CoreObserved &core, std::size_t count)
+{
+    std::string names;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        names += (names.empty() ? "" : ", ") + marketName(core.marketDefs[plan.markets.size() + i]);
+    }
+    return names;
+}
+
+}
+
+std::string coreGrowthIssue(const GenesisPlan &plan, const CoreObserved &core)
+{
+    if (core.behaviorVersion < plan.versions.coreBehavior)
+    {
+        return "the core records behaviour " + std::to_string(core.behaviorVersion) + ", below the genesis one, " +
+            std::to_string(plan.versions.coreBehavior);
+    }
+    if (core.maxWireVersion < plan.versions.coreMaxWire)
+    {
+        return "the recorded CoreConfig wire ceiling " + std::to_string(core.maxWireVersion) +
+            " is below the genesis one, " + std::to_string(plan.versions.coreMaxWire);
+    }
+    if (!startsWith(core.marketDefs, plan.markets))
+    {
+        return "the recorded CoreConfig market definitions differ from the plan: its markets are not the first ones, "
+               "unchanged";
+    }
+    if (!startsWith(core.assets, plan.assets))
+    {
+        return "the recorded CoreConfig assets differ from the plan: its assets are not the first ones, unchanged";
+    }
+    std::set<std::int32_t> traded;
+    for (std::size_t i = plan.markets.size(); i < core.marketDefs.size(); ++i)
+    {
+        const CoreMarket &m = core.marketDefs[i];
+        if (m.marketId != static_cast<std::int32_t>(i) + 1)
+        {
+            return "listed market " + marketName(m) + " does not have the next market id, " + std::to_string(i + 1);
+        }
+        traded.insert({ m.baseAssetId, m.quoteAssetId });
+    }
+    for (std::size_t i = plan.assets.size(); i < core.assets.size(); ++i)
+    {
+        const CoreAsset &a = core.assets[i];
+        if (a.assetId != static_cast<std::int32_t>(i))
+        {
+            return "new asset " + std::to_string(a.assetId) + " " + a.code + " does not have the next asset id, " +
+                std::to_string(i);
+        }
+        if (0 == traded.count(a.assetId))
+        {
+            return "new asset " + std::to_string(a.assetId) + " " + a.code + " belongs to no listed market";
+        }
+    }
+    const std::size_t listed = core.marketDefs.size() - plan.markets.size();
+    if (core.configVersion < CORE_GENESIS_CONFIG_VERSION + listed)
+    {
+        return "the core records config version " + std::to_string(core.configVersion) + ", below " +
+            std::to_string(CORE_GENESIS_CONFIG_VERSION + listed) + ": the genesis one and one for each of " +
+            std::to_string(listed) + " listed market(s)";
+    }
+    return {};
+}
+
+std::string changedAfterGenesis(const GenesisPlan &plan, const CoreObserved &core)
+{
+    if (core.marketDefs.size() > plan.markets.size())
+    {
+        return "markets were added after the genesis: " +
+            listedNames(plan, core, core.marketDefs.size() - plan.markets.size());
+    }
+    if (core.configVersion != CORE_GENESIS_CONFIG_VERSION || core.behaviorVersion != plan.versions.coreBehavior ||
+        core.maxWireVersion != plan.versions.coreMaxWire)
+    {
+        return "the core's config was raised after the genesis: CoreConfig " + std::to_string(core.configVersion) +
+            " at behaviour " + std::to_string(core.behaviorVersion) + ", wire ceiling " +
+            std::to_string(core.maxWireVersion);
+    }
+    return {};
+}
+
+std::string matchGrowthIssue(const GenesisPlan &plan, const Observed &o)
+{
+    const std::vector<CoreMarket> &rows = o.core.marketDefs;
+    if (rows.size() < plan.markets.size())
+    {
+        return {}; // coreGrowthIssue names it
+    }
+    const std::size_t listed = rows.size() - plan.markets.size();
+    // hashes[n]: the genesis rows and the core's first n listed ones
+    std::vector<std::string> hashes;
+    domain::EngineConfig config = plan.me;
+    hashes.push_back(engineConfigHash(config, plan.versions.meImpl));
+    for (std::size_t i = plan.markets.size(); i < rows.size(); ++i)
+    {
+        config.markets.push_back({ rows[i].marketId, rows[i].symbol, rows[i].minPrice, rows[i].maxPrice, rows[i].tickSize });
+        hashes.push_back(engineConfigHash(config, plan.versions.meImpl));
+    }
+    const std::int64_t genesis = plan.me.configVersion;
+    bool allRead = !o.match.empty();
+    std::size_t mostHeld = 0;
+    for (const MatchObserved &m : o.match)
+    {
+        if (!m.problem.empty())
+        {
+            allRead = false;
+            continue;
+        }
+        const std::string who = "ME member " + std::to_string(m.memberId);
+        const auto at = std::find(hashes.begin(), hashes.end(), m.configHash);
+        if (hashes.end() != at)
+        {
+            const std::size_t held = static_cast<std::size_t>(at - hashes.begin());
+            mostHeld = std::max(mostHeld, held);
+            if (m.configVersion < genesis + static_cast<std::int64_t>(held))
+            {
+                return who + " records config version " + std::to_string(m.configVersion) + ", below " +
+                    std::to_string(genesis + static_cast<std::int64_t>(held)) + ": the genesis one and one for each of " +
+                    std::to_string(held) + " listed market(s)";
+            }
+            continue;
+        }
+        // The hash says that a row differs, not which one: the version says how many rows can have come after the genesis.
+        const std::int64_t raised = m.configVersion - genesis;
+        if (raised <= 0)
+        {
+            return who + " does not hold the genesis rows (config version " + std::to_string(m.configVersion) +
+                ", config hash " + m.configHash + ")";
+        }
+        const std::string unknown = "market " + std::to_string(rows.size() + 1) + ", which the core does not have";
+        const std::size_t both = std::min(listed, static_cast<std::size_t>(raised));
+        std::string why = 0 == both ? " holds " + unknown :
+            " and the core hold different values for market " + listedNames(plan, o.core, both);
+        if (0 != both && raised > static_cast<std::int64_t>(listed))
+        {
+            why += ", or the ME holds " + unknown;
+        }
+        return who + why + ", or its genesis rows changed (config version " + std::to_string(m.configVersion) +
+            ", config hash " + m.configHash + ")";
+    }
+    for (std::size_t i = mostHeld; allRead && i < listed; ++i)
+    {
+        const CoreMarket &row = rows[plan.markets.size() + i];
+        for (const MarketReport &m : o.core.markets)
+        {
+            if (m.marketId == row.marketId && 0 == (m.gateReasons & GATE_REASON_BOOK_PENDING_BIT))
+            {
+                return "the core has the book of market " + marketName(row) + " and no ME member holds the market";
+            }
+        }
+    }
+    return {};
+}
+
+bool activatedGenesis(const GenesisPlan &plan, const Observed &o)
+{
+    return o.core.configVersion >= CORE_GENESIS_CONFIG_VERSION && o.core.behaviorVersion >= plan.versions.coreBehavior &&
+        o.core.genesisId == plan.genesisId && o.activation.present && o.activation.genesisId == plan.genesisId &&
+        o.meEpoch == plan.genesisId;
+}
+
+bool openedBefore(const GenesisPlan &plan, const CoreObserved &core)
+{
+    return openedGate(core) || core.marketDefs.size() > plan.markets.size();
+}
+
+std::string listedMarketsJson(const GenesisPlan &plan, const CoreObserved &core)
+{
+    std::string out = "[";
+    if (startsWith(core.marketDefs, plan.markets))
+    {
+        for (std::size_t i = plan.markets.size(); i < core.marketDefs.size(); ++i)
+        {
+            const CoreMarket &row = core.marketDefs[i];
+            const char *state = "closed";
+            for (const MarketReport &m : core.markets)
+            {
+                if (m.marketId == row.marketId)
+                {
+                    state = 0 != (m.gateReasons & GATE_REASON_BOOK_PENDING_BIT) ? "pending" :
+                        GATE_OPEN == m.gateState && 0 == m.gateReasons && 0 == m.haltedBy ? "open" : "closed";
+                }
+            }
+            out += std::string(1 == out.size() ? "" : ",") + "{\"marketId\":" + std::to_string(row.marketId) +
+                ",\"symbol\":" + jsonText(row.symbol) + ",\"state\":\"" + state + "\"}";
+        }
+    }
+    return out + "]";
 }
 
 bool heldGate(const CoreObserved &c)
@@ -204,7 +419,7 @@ std::vector<std::string> emptinessFacts(const Observed &o)
     if (0 != c.configVersion) facts.push_back("the core records config version " + str(c.configVersion));
     if (0 != c.genesisId) facts.push_back("the core records genesisId " + str(c.genesisId));
     if (!genesisGate(c)) facts.push_back("the global gate is " + gateNamed(c) + ", not SUSPENDED/GENESIS");
-    if (0 != c.limitsVersion) facts.push_back("the core records limits version " + str(c.limitsVersion));
+    if (0 != c.limits.configVersion) facts.push_back("the core records limits version " + str(c.limits.configVersion));
     for (const MarketReport &m : c.markets)
     {
         if (0 != m.riskConfigVersion)
@@ -237,11 +452,15 @@ std::string foreignFact(const GenesisPlan &plan, const Observed &o)
     return {};
 }
 
-PhaseLine meLine(const GenesisPlan &plan, const Observed &o)
+PhaseLine meLine(const GenesisPlan &plan, const Observed &o, bool activated)
 {
     PhaseLine l{ Phase::ME_GENESIS, PhaseStatus::NOT_STARTED, "ME epoch 0" };
     if (o.meEpoch == plan.genesisId)
     {
+        if (const std::string why = activated ? matchGrowthIssue(plan, o) : std::string(); !why.empty())
+        {
+            return { Phase::ME_GENESIS, PhaseStatus::FOREIGN, why };
+        }
         l.status = PhaseStatus::DONE;
         l.detail = "ME epoch " + str(o.meEpoch);
     }
@@ -282,22 +501,51 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
         l.detail = "the core records genesisId " + str(c.genesisId) + ", the plan names " + str(plan.genesisId);
         return l;
     }
-    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != CORE_BEHAVIOR)
+    if (activated)
+    {
+        if (const std::string why = coreGrowthIssue(plan, c); !why.empty())
+        {
+            return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, why };
+        }
+        // Before the opening the core holds the planned limits or a raise of them; once open an operator may set others.
+        const bool laterLimits = openedBefore(plan, c) && c.limits.configVersion > plan.limits.configVersion;
+        if (const std::string limits = limitsRule(c.limits, plan); !laterLimits && !limits.empty())
+        {
+            return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, limits };
+        }
+        return { Phase::CORE_GENESIS, PhaseStatus::DONE, "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c) };
+    }
+    if (c.marketDefs.size() > plan.markets.size() && coreGrowthIssue(plan, c).empty())
+    {
+        return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, changedAfterGenesis(plan, c) };
+    }
+    if (c.configVersion != CORE_GENESIS_CONFIG_VERSION || c.behaviorVersion != plan.versions.coreBehavior)
     {
         // a genesis records exactly one CoreConfig; anything else is a later config or another tool's
         l.status = PhaseStatus::FOREIGN;
         l.detail = "the core records CoreConfig " + str(c.configVersion) + " at behaviour " + str(c.behaviorVersion) +
             ", the genesis record is CoreConfig " + str(CORE_GENESIS_CONFIG_VERSION) + " at behaviour " +
-            str(CORE_BEHAVIOR);
+            str(plan.versions.coreBehavior);
         return l;
     }
     if (const std::string why = catalogMismatch(plan, c); !why.empty())
     {
         return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, why };
     }
+    const std::string limits = limitsRule(c.limits, plan);
+    if (0 == c.limits.configVersion && !limits.empty())
+    {
+        l.status = PhaseStatus::PARTIAL;
+        l.detail = "CoreConfig " + str(c.configVersion) + " recorded, the global gate is " + gateText(c) +
+            ", no limits record";
+        return l;
+    }
+    if (!limits.empty())
+    {
+        return { Phase::CORE_GENESIS, PhaseStatus::FOREIGN, limits };
+    }
     // A held catalog may open only after its activation was recorded.
-    const bool awaitingActivation = GateMode::HELD_FOR_GO_LIVE == plan.gate && !activated;
-    if (activated || (!awaitingActivation && openedGate(c)))
+    if (GateMode::HELD_FOR_GO_LIVE != plan.gate && openedGate(c))
     {
         l.status = PhaseStatus::DONE;
         l.detail = "CoreConfig " + str(c.configVersion) + ", gate " + gateText(c);
@@ -323,8 +571,8 @@ PhaseLine coreLine(const GenesisPlan &plan, const Observed &o, bool activated)
 PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
 {
     const CoreObserved &c = o.core;
-    // A held catalog must still have exactly the planned risk rows and limits when it goes live.
-    const bool allowNewer = activated && openedGate(c);
+    // A held catalog must still have exactly the planned risk rows when it goes live.
+    const bool allowNewer = activated && openedBefore(plan, c);
     PhaseLine l{ Phase::CONFIGURE_RISK, PhaseStatus::NOT_STARTED, "" };
     std::size_t touched = 0;
     std::size_t matching = 0;
@@ -350,19 +598,12 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
                 str(plan.riskConfigVersion) + ")";
         }
     }
-    const Limits &want = plan.limits;
-    const bool limitsTouched = 0 != c.limitsVersion;
-    const bool limitsEqual = allowNewer ? (c.limitsVersion >= want.configVersion) :
-        (c.limitsVersion == want.configVersion && c.requestTtlMs == want.requestTtlMs &&
-            c.requestPerUserCap == want.requestPerUserCap && c.orderEventRingCapacity == want.orderEventRingCapacity);
-    const std::string limitsText = "limits version " + str(c.limitsVersion) + " requestPerUserCap " +
-        str(c.requestPerUserCap) + " (plan " + str(want.configVersion) + ", " + str(want.requestPerUserCap) + ")";
-    if (0 == touched && !limitsTouched)
+    if (0 == touched)
     {
-        l.detail = "no risk row and no limits record; " + limitsText;
+        l.detail = "no risk row";
         return l;
     }
-    if (matching == plan.risk.size() && limitsEqual)
+    if (matching == plan.risk.size())
     {
         if (!allowNewer && c.riskDigest != catalogRiskDigest(plan))
         {
@@ -371,12 +612,12 @@ PhaseLine riskLine(const GenesisPlan &plan, const Observed &o, bool activated)
             return l;
         }
         l.status = PhaseStatus::DONE;
-        l.detail = str(static_cast<std::int64_t>(matching)) + " risk row(s); " + limitsText;
+        l.detail = str(static_cast<std::int64_t>(matching)) + " risk row(s)";
         return l;
     }
     l.status = PhaseStatus::PARTIAL;
     l.detail = str(static_cast<std::int64_t>(matching)) + " of " + str(static_cast<std::int64_t>(plan.risk.size())) +
-        " risk row(s) as planned" + (firstMismatch.empty() ? "" : " (" + firstMismatch + ")") + "; " + limitsText;
+        " risk row(s) as planned" + (firstMismatch.empty() ? "" : " (" + firstMismatch + ")");
     return l;
 }
 
@@ -391,7 +632,7 @@ PhaseLine fundLine(const GenesisPlan &plan, const Observed &o, bool activated)
     if (c.balances.empty() && 0 == c.holds)
     {
         // A catalog can deliberately start unfunded. No deposit marks this phase, so the replicated
-        // risk and limits records must be complete before an empty balance snapshot can count.
+        // risk rows must be complete before an empty balance snapshot can count.
         if (want.empty() && PhaseStatus::DONE == riskLine(plan, o, false).status)
         {
             return { Phase::FUND, PhaseStatus::DONE, "no deposits planned, no balances or holds" };
@@ -467,6 +708,49 @@ std::size_t indexOf(Phase p)
 
 }
 
+std::string limitsText(const Limits &l)
+{
+    return "version " + str(l.configVersion) + " orderRequestTtlMs " + str(l.orderRequestTtlMs) + " moneyRequestTtlMs " +
+        str(l.moneyRequestTtlMs) + " orderEventRingCapacity " + str(l.orderEventRingCapacity) + " maxRememberedRequests " +
+        str(l.maxRememberedRequests) + " maxUsers " + str(l.maxUsers) + " maxOpenOrders " + str(l.maxOpenOrders);
+}
+
+std::string limitsDifference(const Limits &recorded, const Limits &planned)
+{
+    std::string text;
+    const auto compare = [&](const char *name, std::int64_t core, std::int64_t plan) {
+        if (core != plan)
+        {
+            text += (text.empty() ? "" : ", ") + std::string(name) + " " + str(core) + " (plan " + str(plan) + ")";
+        }
+    };
+    compare("version", recorded.configVersion, planned.configVersion);
+    compare("orderRequestTtlMs", recorded.orderRequestTtlMs, planned.orderRequestTtlMs);
+    compare("moneyRequestTtlMs", recorded.moneyRequestTtlMs, planned.moneyRequestTtlMs);
+    compare("orderEventRingCapacity", recorded.orderEventRingCapacity, planned.orderEventRingCapacity);
+    compare("maxRememberedRequests", recorded.maxRememberedRequests, planned.maxRememberedRequests);
+    compare("maxUsers", recorded.maxUsers, planned.maxUsers);
+    compare("maxOpenOrders", recorded.maxOpenOrders, planned.maxOpenOrders);
+    return text;
+}
+
+std::string limitsRule(const Limits &recorded, const GenesisPlan &plan)
+{
+    const Limits &planned = plan.limits;
+    const bool raised = recorded.configVersion > planned.configVersion &&
+        recorded.orderRequestTtlMs == planned.orderRequestTtlMs && recorded.moneyRequestTtlMs == planned.moneyRequestTtlMs &&
+        recorded.orderEventRingCapacity == planned.orderEventRingCapacity &&
+        recorded.maxRememberedRequests >= planned.maxRememberedRequests && recorded.maxUsers >= planned.maxUsers &&
+        recorded.maxOpenOrders >= planned.maxOpenOrders;
+    if (!raised)
+    {
+        const std::string difference = limitsDifference(recorded, planned);
+        return difference.empty() ? difference : "the core's limits record is not the planned one: " + difference;
+    }
+    const std::string why = openOrdersRule(recorded.maxOpenOrders, plan.me.commandLedgerCapacity);
+    return why.empty() ? why : "the core's limits record: " + why + "; it cannot be lowered, start a new genesis";
+}
+
 std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
 {
     const CoreObserved &c = o.core;
@@ -479,8 +763,10 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
     if (const std::string gate = gateRule(plan, c); !gate.empty()) return gate;
     if (0 != c.holds) return str(static_cast<std::int64_t>(c.holds)) + " hold(s)";
     if (0 != c.orders) return str(static_cast<std::int64_t>(c.orders)) + " order(s)";
+    if (const std::string limits = limitsRule(c.limits, plan); !limits.empty())
+        return limits;
     const PhaseLine risk = riskLine(plan, o, false);
-    if (PhaseStatus::DONE != risk.status) return "the risk rows or limits differ from the plan: " + risk.detail;
+    if (PhaseStatus::DONE != risk.status) return "the risk rows differ from the plan: " + risk.detail;
     const PhaseLine fund = fundLine(plan, o, false);
     if (PhaseStatus::DONE != fund.status) return "the balances are not the funding table: " + fund.detail;
     return {};
@@ -489,12 +775,9 @@ std::string fundedCheck(const GenesisPlan &plan, const Observed &o)
 Assessment assess(const GenesisPlan &plan, const Observed &o)
 {
     Assessment a;
-    const CoreObserved &c = o.core;
-    const bool activated = c.configVersion == CORE_GENESIS_CONFIG_VERSION && c.behaviorVersion == CORE_BEHAVIOR &&
-        c.genesisId == plan.genesisId && o.activation.present && o.activation.genesisId == plan.genesisId &&
-        o.meEpoch == plan.genesisId;
+    const bool activated = activatedGenesis(plan, o);
 
-    a.lines.push_back(meLine(plan, o));
+    a.lines.push_back(meLine(plan, o, activated));
     a.lines.push_back(armLine(o));
     a.lines.push_back(coreLine(plan, o, activated));
     a.lines.push_back(riskLine(plan, o, activated));

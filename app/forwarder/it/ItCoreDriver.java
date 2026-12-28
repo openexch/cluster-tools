@@ -4,10 +4,11 @@
 // and never share one classpath, so the driver is split into this core driver and
 // ItMeDriver.java.
 //
-//   genesis <aeronDir> <ingress> <genesisId> <users>
-//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); ADMIN OPEN GLOBAL, retried for up to 60 s until
-//       ct-bridge has fed the ME's FRESH record; TOOL deposits (USD) for users 1..N. A forwarder and the bridge must be
-//       running: the core refuses the OPEN with NO_MATCHING while one of them is not registered.
+//   genesis <aeronDir> <ingress> <genesisId> <users> <meLedger>
+//       ADMIN CoreConfig 1 at behaviour 5 (the genesis ADOPT, genesisId); CoreLimitsSet, as many open orders as an ME
+//       with <meLedger> allows; ADMIN OPEN GLOBAL, retried for up to 60 s until ct-bridge has fed the ME's FRESH record;
+//       TOOL deposits (USD) for users 1..N. A forwarder and the bridge must be running: the core refuses the OPEN with
+//       NO_MATCHING while one of them is not registered.
 //   load <aeronDir> <ingress> <seconds> <perSecond> <users> <orderTag>
 //       GATEWAY RegisterSession, then non-crossing LIMIT GTC BUY CreateOrders (they all rest at the ME) at the rate;
 //       prints "LOAD sent=N rejects=R".
@@ -28,8 +29,18 @@
 //       channel) records every BROADCAST OrderEvent for <seconds> (0 = until SIGTERM), one flushed line
 //       "orderId userId eventKind status reason meReason receiveMs" (enum names, UNKNOWN_<raw> for a value the schema
 //       does not name). Prints "EVENTS armed" once registered, "EVENTS count=N" at the end.
-//   place <aeronDir> <ingress> <user> <tag>
-//       one resting LIMIT GTC BUY of <user> (GATEWAY session; <tag> makes its ids unique); prints "ORDER <orderId>".
+//   place <aeronDir> <ingress> <user> <tag> [market [price [side [nowait]]]]
+//       one LIMIT GTC order of <user>, BUY when no side is given (GATEWAY session; <tag> makes its ids unique); prints
+//       "ORDER <orderId>". With "nowait" it does not wait for an ack: prints "SENT" unless the core refused at once.
+//   hold <aeronDir> <ingress> <id>
+//       ADMIN ExchangeHold; prints "HOLD state=... pendingCommands=... moneySeq=..." (ExchangeHoldState).
+//   seal <aeronDir> <ingress> <id> <branch> <seconds>
+//       waits until the paused core misses nothing ("DRAINED ..."), then ADMIN ExchangeSeal ("SEAL ...").
+//   forwarder <aeronDir> <ingress>
+//       a stand-in for ct-forwarder where no match engine runs (app/bridge/it): one registered FORWARDER session
+//       (T1_TAP_KEY) that drains its egress and sends nothing, until it is killed. Without a registered forwarder the core
+//       closes order entry with NO_MATCHING after 5 s. Prints "FORWARDER registered"; after a lost session
+//       "FORWARDER lost" and it registers again.
 //   shell <aeronDir> <ingress> <genesisId>
 //       one GATEWAY session (acks, orders) that stays open and reads commands from stdin, one per line, prices and
 //       quantities in 8 decimals fixed point:
@@ -55,10 +66,15 @@ import com.openexchange.core.domain.Market;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
+import com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder;
 import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.EventKind;
+import com.openexchange.core.infrastructure.generated.ExchangeHoldAction;
+import com.openexchange.core.infrastructure.generated.ExchangeHoldEncoder;
+import com.openexchange.core.infrastructure.generated.ExchangeHoldStateDecoder;
+import com.openexchange.core.infrastructure.generated.ExchangeSealEncoder;
 import com.openexchange.core.infrastructure.generated.GateReason;
 import com.openexchange.core.infrastructure.generated.GateState;
 import com.openexchange.core.infrastructure.generated.MarketTickEncoder;
@@ -75,6 +91,7 @@ import com.openexchange.core.infrastructure.generated.OrderRejectDecoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.PendingDispatchEndDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
+import com.openexchange.core.infrastructure.generated.RequestExchangeHoldEncoder;
 import com.openexchange.core.infrastructure.generated.RequestPendingDispatchEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.Side;
@@ -215,14 +232,14 @@ public final class ItCoreDriver {
     }
 
     private static void genesis(final String aeronDir, final String ingress, final long genesisId,
-                                final int users) throws Exception {
+                                final int users, final long meLedger) throws Exception {
         try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
             { // the genesis record: behaviour 5 ADOPTed directly on the virgin ledger
                 final long v = 1;
                 final long corr = 0x7000 + v;
                 final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
                         .correlationId(corr).configVersion(v).behaviorVersion(5).genesisId(genesisId)
-                        .maxWireVersion(14); // money v14: the wire ceiling of this build
+                        .maxWireVersion(15); // money v15: the wire ceiling of this build
                 final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
                 for (final Market d : Market.ALL) {
                     m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
@@ -238,6 +255,19 @@ public final class ItCoreDriver {
                 System.out.println("CoreConfig " + v + " result " + result);
                 if (result != 3) { // ADOPTED
                     throw new IllegalStateException("CoreConfig " + v + " refused");
+                }
+            }
+            { // the core takes no OPEN and no deposit before its limits are recorded, and no OPEN with room for as many open
+                // orders as 80 % of the ME's command ledger: its gate closes at that mark
+                final long corr = 0x7100;
+                final CoreLimitsSetEncoder e = new CoreLimitsSetEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                        .correlationId(corr).configVersion(1).orderRequestTtlMs(60_000L).moneyRequestTtlMs(900_000L)
+                        .orderEventRingCapacity(65_536).maxRememberedRequests(1_000_000).maxUsers(20_000)
+                        .maxOpenOrders((int) ((4 * meLedger - 1) / 5));
+                admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                final int result = admin.awaitAck(77, corr).result();
+                if (result != 0) {
+                    throw new IllegalStateException("CoreLimitsSet refused (result " + result + ")");
                 }
             }
             boolean opened = false;
@@ -323,17 +353,25 @@ public final class ItCoreDriver {
         }
     }
 
-    private static void place(final String aeronDir, final String ingress, final long user, final long tag) throws Exception {
+    private static void place(final String aeronDir, final String ingress, final long user, final long tag, final int market,
+                              final long price, final Side side, final boolean wait) throws Exception {
         try (Session gw = new Session(aeronDir, ingress, "T1_GATEWAY_KEY")) {
             gw.register(0x8500 + tag, SessionClass.GATEWAY, false, 0);
             gw.frames.clear();
             final long corr = 0x51AC0000L + tag;
             final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(gw.out, 0, gw.header)
                     .correlationId(corr).userId(user).clientOrderIdHigh(0x51AC).clientOrderIdLow(tag)
-                    .requestIdHigh(0x51AC).requestIdLow(tag).marketId(1).side(Side.BUY)
-                    .orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(10 * ONE).quantity(ONE).budget(0)
+                    .requestIdHigh(0x51AC).requestIdLow(tag).marketId(market).side(side)
+                    .orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(price).quantity(ONE).budget(0)
                     .stopPrice(0).trailingDelta(0).displayQty(0).expiresAtUs(0);
             gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+            if (!wait) { // the match engine is not asked yet: only the core's own refusal would come now
+                final long until = System.currentTimeMillis() + 500;
+                while (System.currentTimeMillis() < until) {
+                    gw.poll();
+                    Thread.sleep(2);
+                }
+            }
             final MessageHeaderDecoder h = new MessageHeaderDecoder();
             final OrderAckDecoder ack = new OrderAckDecoder();
             final OrderRejectDecoder reject = new OrderRejectDecoder();
@@ -352,9 +390,83 @@ public final class ItCoreDriver {
                         throw new IllegalStateException("the order was refused: reason " + reject.reasonRaw());
                     }
                 }
+                if (!wait) {
+                    System.out.println("SENT");
+                    return;
+                }
                 Thread.sleep(2);
             }
             throw new IllegalStateException("no answer to the order");
+        }
+    }
+
+    private static ExchangeHoldStateDecoder holdState(final Session admin, final long correlationId) throws Exception {
+        final RequestExchangeHoldEncoder q = new RequestExchangeHoldEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                .correlationId(correlationId);
+        admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + q.encodedLength());
+        final MessageHeaderDecoder h = new MessageHeaderDecoder();
+        final ExchangeHoldStateDecoder state = new ExchangeHoldStateDecoder();
+        final long deadline = System.currentTimeMillis() + TIMEOUT_MS;
+        int seen = 0;
+        while (System.currentTimeMillis() < deadline) {
+            admin.poll();
+            for (; seen < admin.frames.size(); seen++) {
+                final UnsafeBuffer b = new UnsafeBuffer(admin.frames.get(seen));
+                h.wrap(b, 0);
+                if (h.templateId() == ExchangeHoldStateDecoder.TEMPLATE_ID
+                        && state.wrapAndApplyHeader(b, 0, h).correlationId() == correlationId) {
+                    return state;
+                }
+            }
+            Thread.sleep(2);
+        }
+        throw new IllegalStateException("no ExchangeHoldState");
+    }
+
+    private static void print(final String what, final ExchangeHoldStateDecoder s) {
+        System.out.println(what + " state=" + s.state() + " pendingCommands=" + s.pendingCommands() + " pendingReleases="
+                + s.pendingReleases() + " missing=" + s.missing().getRaw() + " heldMoneySeq=" + s.heldMoneySeq() + " moneySeq="
+                + s.moneySeq() + " feedCursor=" + s.feedCursor());
+    }
+
+    /** Pauses the core, then prints its state. */
+    private static void hold(final String aeronDir, final String ingress, final String id) throws Exception {
+        try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
+            final ExchangeHoldEncoder e = new ExchangeHoldEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                    .correlationId(0xB001).action(ExchangeHoldAction.HOLD).restoreId(id);
+            admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+            final Ack ack = admin.awaitAck(ExchangeHoldEncoder.TEMPLATE_ID, 0xB001);
+            if (ack.result() != 0) {
+                throw new IllegalStateException("the hold was refused: " + adminReasonName(ack.reason()));
+            }
+            print("HOLD", holdState(admin, 0xB100));
+        }
+    }
+
+    /** Waits until nothing is missing in the paused core (at most `seconds`), then closes it for good. */
+    private static void seal(final String aeronDir, final String ingress, final String id, final String branch,
+                             final int seconds) throws Exception {
+        try (Session admin = new Session(aeronDir, ingress, "T1_ADMIN_KEY")) {
+            final long until = System.currentTimeMillis() + 1000L * seconds;
+            long corr = 0xB200;
+            ExchangeHoldStateDecoder s = holdState(admin, corr);
+            while (s.missing().getRaw() != 0 && System.currentTimeMillis() < until) {
+                Thread.sleep(100);
+                s = holdState(admin, ++corr);
+            }
+            print("DRAINED", s);
+            if (s.missing().getRaw() != 0) {
+                throw new IllegalStateException("the paused core still misses " + s.missing().getRaw());
+            }
+            final ExchangeSealEncoder e = new ExchangeSealEncoder().wrapAndApplyHeader(admin.out, 0, admin.header)
+                    .correlationId(0xB002).restoreId(id).successorBranch(branch).expectedMoneySeq(s.moneySeq());
+            e.acceptedMissing().clear();
+            admin.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+            final Ack ack = admin.awaitAck(ExchangeSealEncoder.TEMPLATE_ID, 0xB002);
+            if (ack.result() != 0) {
+                throw new IllegalStateException("the seal was refused: " + adminReasonName(ack.reason()));
+            }
+            print("SEAL", holdState(admin, ++corr));
         }
     }
 
@@ -526,6 +638,23 @@ public final class ItCoreDriver {
         return e == null || "NULL_VAL".equals(e.name()) ? "UNKNOWN_" + raw : e.name();
     }
 
+    private static void forwarder(final String aeronDir, final String ingress) throws Exception {
+        for (long n = 0; ; n++) {
+            try (Session s = new Session(aeronDir, ingress, "T1_TAP_KEY")) {
+                s.register(0x8800 + n, SessionClass.FORWARDER, true, 0);
+                System.out.println("FORWARDER registered");
+                while (!s.client.isClosed()) {
+                    s.poll();
+                    if (s.frames.isEmpty()) {
+                        Thread.sleep(1);
+                    }
+                    s.frames.clear();
+                }
+            }
+            System.out.println("FORWARDER lost");
+        }
+    }
+
     private static void names() {
         final short[] raws = {200, 255};
         boolean ok = true;
@@ -694,7 +823,7 @@ public final class ItCoreDriver {
         try {
             switch (args[0]) {
                 case "genesis":
-                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]));
+                    genesis(args[1], args[2], Long.decode(args[3]), Integer.parseInt(args[4]), Long.parseLong(args[5]));
                     break;
                 case "load":
                     load(args[1], args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
@@ -716,10 +845,22 @@ public final class ItCoreDriver {
                     events(args[1], args[2], Path.of(args[3]), Integer.parseInt(args[4]));
                     break;
                 case "place":
-                    if (args.length != 5) {
-                        throw new IllegalArgumentException("place <aeronDir> <ingress> <user> <tag>");
+                    if (args.length < 5 || args.length > 9) {
+                        throw new IllegalArgumentException("place <aeronDir> <ingress> <user> <tag> [market [price [side [nowait]]]]");
                     }
-                    place(args[1], args[2], Long.parseLong(args[3]), Long.parseLong(args[4]));
+                    place(args[1], args[2], Long.parseLong(args[3]), Long.parseLong(args[4]),
+                            args.length > 5 ? Integer.parseInt(args[5]) : 1,
+                            args.length > 6 ? Long.parseLong(args[6]) : 10 * ONE,
+                            args.length > 7 ? Side.valueOf(args[7]) : Side.BUY, args.length < 9);
+                    break;
+                case "hold":
+                    hold(args[1], args[2], args[3]);
+                    break;
+                case "seal":
+                    seal(args[1], args[2], args[3], args[4], Integer.parseInt(args[5]));
+                    break;
+                case "forwarder":
+                    forwarder(args[1], args[2]);
                     break;
                 case "shell":
                     shell(args[1], args[2], Long.decode(args[3]));
