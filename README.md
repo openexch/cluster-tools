@@ -2,7 +2,7 @@
 
 C++20 processes and tools that speak the Aeron Cluster protocol of the Open Exchange engines.
 
-Status: nightly prerelease (v1.0.0-nightly.20261105). Not for production.
+Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
@@ -24,6 +24,7 @@ v1 is two Java Aeron clusters plus the processes around them:
   ledger). Called "the core" below.
 - [cluster-kit](https://github.com/openexch/cluster-kit): cluster machinery shared by both engines.
 - cluster-tools (this repo): the C++ cluster client and the processes that connect the two clusters.
+- [gateway](https://github.com/openexch/gateway): the user-facing gateway, built on this repo's client library.
 - [tools](https://github.com/openexch/tools): probe and test tooling.
 
 Aeron ships a cluster client only for Java. The cluster session protocol is SBE-defined, so this repo
@@ -122,8 +123,8 @@ driver settings; the key a member presents to its peers; the CPU of its HTTP end
 for them and refuse the start of a member that leaves one unset, or serve no `/ready`. That file is the one place their
 values live.
 
-The Java settlement bridge is gone from core at the pinned money schema (its jar keeps only the `dump` and
-`set-money-journal` commands), so the `bridge.parity` check that mapped every Java bridge test to a C++ test, and
+The Java settlement bridge is gone from core at the pinned money schema (its `core-bridge` jar keeps only operator
+commands, such as `dump` and `set-money-journal`), so the `bridge.parity` check that mapped every Java bridge test to a C++ test, and
 its two `PARITY.md` tables, are retired. The tables are in this repository's history.
 
 ## Using the client library from another repository
@@ -756,7 +757,7 @@ commit, never from a hand-kept list:
 - `settings`: every environment variable `ct-forwarder`, `ct-bridge` and `ct-genesis` accept, read from their strict
   settings tables; each process's config test holds its table equal to the names its reader accepts.
 
-`publish.yml` builds on arm64 Linux, runs the tests, and publishes `ct-forwarder`,
+`publish.yml` builds and tests natively on amd64 and arm64 (Ubuntu 24.04), and publishes for both `ct-forwarder`,
 `ct-bridge`, `ct-genesis`, `aeronmd`, `libaeron_driver.so`, `libaeron.so`, the external media driver's `driver.properties`,
 `driver-dev.properties`, `driver-prod.properties`, the idle overlays `driver-idle-busy_spin.properties`,
 `driver-idle-backoff.properties` and `driver-idle-sleep.properties`, and a `manifest.json` with per-file sha256 under
