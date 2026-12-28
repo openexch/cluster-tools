@@ -68,6 +68,9 @@
 #                   subscription and both sessions of fwdA stay, ticks stay ready, and the oracles hold
 #   late-orders     (late-orders.sh) orders accepted just before the forwarders, then the match engine, stop for 15 to 22 s: a
 #                   MARKET, an IOC and a FOK never execute late, a fired stop order and a LIMIT GTC do
+#   ended-orders    many orders end while the bridge and the forwarder are away; the match engine forgets them, but the bridge
+#                   is dead, and then the match engine's leader is killed before the core has heard of it. Each ended order
+#                   keeps its place at the core until the bridge is back, and then every place is free again
 #   t1-names, no cluster: ItCoreDriver names (events prints UNKNOWN_<raw> for an unnamed enum value)
 set -uo pipefail
 
@@ -298,9 +301,9 @@ result() { # name ok detail
 }
 
 LOAD_TAG=0
-load_bg() { # seconds -> starts the load in the background (LOAD_PID)
+load_bg() { # seconds [time in force] -> starts the load in the background (LOAD_PID)
     LOAD_TAG=$((LOAD_TAG + 1))
-    core_driver load "$DRIVER_DIR" "$CORE_INGRESS" "$1" "$RATE" "$USERS" "$LOAD_TAG" > "$W/load$LOAD_TAG.log" 2>&1 &
+    core_driver load "$DRIVER_DIR" "$CORE_INGRESS" "$1" "$RATE" "$USERS" "$LOAD_TAG" "${2:-GTC}" > "$W/load$LOAD_TAG.log" 2>&1 &
     LOAD_PID=$!
 }
 
@@ -576,6 +579,41 @@ run_scenario() {
             local t2b; t2b=$(fwd_metric 24001 'forwarder_resync_total{reason="T2"}')
             [ "$t2b" -gt "$t2a" ] && result me-leader ok "T2 $t2a -> $t2b; $MEMBER_BACK; $ORACLE_DETAIL" || result me-leader fail "no T2 ($t2a -> $t2b)"
         else result me-leader fail "$MEMBER_BACK; $ORACLE_DETAIL"; fi ;;
+    ended-orders) # the places of ended orders come back when the match engine's answers were late (README of the core, maxOpenOrders)
+        local places0 parked0 sent ended held applied0 applied l t0 took="" left bad=""
+        places0=$(ae_counter core_open_orders); parked0=$(ae_counter core_open_orders_parked)
+        # 1. the orders end at the match engine, and nobody tells the core
+        kill -9 "${PID[bridge]}"; wait_exit bridge 5
+        load_bg 4 IOC; wait "$LOAD_PID"; grep -E "LOAD|REJECT" "$W/load$LOAD_TAG.log"
+        sent=$(sed -n 's/^LOAD .*accepted=//p' "$W/load$LOAD_TAG.log")
+        for _ in $(seq 1 40); do [ "$(me_counter match_command_ledger_size)" -ge $((places0 + sent)) ] && break; sleep 0.25; done
+        # 2. the core hears of the ends, and its releases find no forwarder
+        kill -9 "${PID[fwdA]}"; wait_exit fwdA 5
+        start_bridge
+        for _ in $(seq 1 120); do ended=$(ae_counter core_release_backlog); [ "${ended:-0}" -ge "$sent" ] && break; sleep 0.25; done
+        sleep 10; held=$(($(ae_counter core_open_orders) - places0))
+        # 3. the match engine forgets the orders, the bridge is dead, and the leader that answered is killed
+        kill -9 "${PID[bridge]}"; wait_exit bridge 5
+        applied0=$(me_counter match_release_applied_total)
+        start_fwd fwdA "$FWD" "$FWDA_CORE" "$FWDA_ME" 24001
+        for _ in $(seq 1 120); do applied=$(($(me_counter match_release_applied_total) - applied0)); [ "$applied" -ge "$sent" ] && break; sleep 0.25; done
+        left=$(($(ae_counter core_open_orders) - places0))
+        l=$(leader_of me); log "SIGKILL ME leader $l"; kill_member "me$l"
+        for _ in $(seq 1 60); do nl=$(leader_of me) && [ "$nl" != "$l" ] && break; sleep 0.5; done
+        # 4. the bridge is back
+        start_bridge; t0=$(now_s)
+        for _ in $(seq 1 240); do
+            [ "$(ae_counter core_open_orders)" = "$places0" ] && { took=$(elapsed "$t0" "$(now_s)"); break; }; sleep 0.25
+        done
+        restart_member me "$l" 3 || bad="$MEMBER_BACK; "
+        ORACLE_DETAIL=""; bridge_rows || bad="${bad}the bridge rows; "
+        [ "${sent:-0}" -ge 300 ] || bad="${bad}only ${sent:-0} orders; "
+        [ "$held" = "$sent" ] && [ "$left" = "$sent" ] || bad="${bad}the places were not held; "
+        [ "$applied" -ge "$sent" ] || bad="${bad}the match engine forgot $applied; "
+        [ -n "$took" ] || bad="${bad}places $(ae_counter core_open_orders), before $places0; "
+        [ "$(ae_counter core_open_orders_parked)" = "$parked0" ] || bad="${bad}parked $(ae_counter core_open_orders_parked); "
+        local detail="$sent orders ended; places held without a forwarder $held, with the answers unread $left; all free ${took:-never} s after the bridge started$ORACLE_DETAIL"
+        [ -z "$bad" ] && result ended-orders ok "$detail" || result ended-orders fail "$bad$detail" ;;
     rolling) # T1-E: N = 2; SIGKILL fwdA at 3 s, restart; SIGTERM fwdB at 7 s, restart
         start_fwd fwdB "$FWD" "$FWDB_CORE" "$FWDB_ME" 24002; wait_ready 24002 60 || log "fwdB not ready"
         local d0; d0=$(me_counter match_durable_duplicates_suppressed_total)

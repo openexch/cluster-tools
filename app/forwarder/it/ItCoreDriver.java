@@ -307,7 +307,7 @@ public final class ItCoreDriver {
     }
 
     private static void load(final String aeronDir, final String ingress, final int seconds, final int perSecond,
-                             final int users, final long tag) throws Exception {
+                             final int users, final long tag, final TimeInForce tif) throws Exception {
         try (Session gw = new Session(aeronDir, ingress, "T1_GATEWAY_KEY")) {
             gw.register(0x8100 + tag, SessionClass.GATEWAY, false, 0);
             final long total = (long) seconds * perSecond;
@@ -323,7 +323,7 @@ public final class ItCoreDriver {
                 final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(gw.out, 0, gw.header)
                         .correlationId(i).userId(user).clientOrderIdHigh(tag).clientOrderIdLow(i + 1)
                         .requestIdHigh(0xC000 + tag).requestIdLow(i + 1).marketId(1).side(Side.BUY)
-                        .orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(price).quantity(ONE).budget(0)
+                        .orderType(OrderType.LIMIT).timeInForce(tif).price(price).quantity(ONE).budget(0)
                         .stopPrice(0).trailingDelta(0).displayQty(0).expiresAtUs(0);
                 gw.offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
             }
@@ -827,7 +827,7 @@ public final class ItCoreDriver {
                     break;
                 case "load":
                     load(args[1], args[2], Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]),
-                            Long.parseLong(args[6]));
+                            Long.parseLong(args[6]), args.length > 7 ? TimeInForce.valueOf(args[7]) : TimeInForce.GTC);
                     break;
                 case "pending":
                     pending(args[1], args[2], Path.of(args[3]), Long.decode(args[4]));
