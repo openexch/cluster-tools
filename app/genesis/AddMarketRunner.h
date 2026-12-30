@@ -14,6 +14,7 @@
 #include "genesis/GenesisRunner.h"
 #include "genesis/GenesisState.h"
 #include "genesis/GenesisWire.h"
+#include "genesis/SwitchBehaviour.h"
 
 // AddMarketRunner - the five steps of ct-genesis add-market over the core and ME ADMIN sessions.
 //
@@ -73,6 +74,11 @@ public:
     // `listing` for the prepare and core steps only. Returns the exit code.
     int run(const AddMarketCommand &command, const MarketListing &listing);
 
+    // ct-genesis switch-behaviour (SwitchBehaviour.h), over the same sessions, answers and proof of the ME. For it both
+    // member readers of the options must bring /metrics. ACCEPTED: every member was read and follows the new behaviour.
+    AddMarketReport switchBehaviour(const SwitchCommand &command);
+    int run(const SwitchCommand &command);
+
 private:
     bool readCore(CoreObserved &core, std::string &error);
     bool readMeEpoch(std::int64_t &meEpoch, std::string &error);
@@ -97,11 +103,13 @@ private:
         const char *name);
     AddMarketReport awaitMatch(const std::vector<MatchMember> &before, const std::vector<domain::MarketDef> &catalog,
         std::int32_t marketId);
+    AddMarketReport awaitSwitch(const SwitchCommand &command, const std::vector<MemberBuild> &before);
     void sending(const char *what);
 
     LinkFactory &m_links;
     AddMarketOptions m_options;
     std::ostream &m_out;
+    const char *m_name = "add-market"; // the verb, before each line it prints
     std::unique_ptr<Link> m_core;
     std::unique_ptr<Link> m_me;
     domain::LinkWire<domain::MoneyWire> m_coreWire;

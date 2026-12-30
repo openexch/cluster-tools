@@ -61,6 +61,10 @@ using genesis::CORE_MAX_WIRE_VERSION;
 Bytes setMoneyJournal(std::int64_t correlationId, bool enabled, domain::MoneyWire version);
 Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
     const GenesisPlan &plan, domain::MoneyWire version);
+// The same command for a running core: the recorded genesis and tables again, with other versions.
+Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
+    std::int64_t genesisId, std::uint16_t maxWireVersion, const std::vector<CoreMarket> &markets,
+    const std::vector<CoreAsset> &assets, domain::MoneyWire version);
 Bytes orderEntryGateOpen(std::int64_t correlationId, std::int32_t marketId, domain::MoneyWire version);
 Bytes riskConfigSet(std::int64_t correlationId, std::uint32_t configVersion, const RiskRow &row, domain::MoneyWire version);
 Bytes coreLimitsSet(std::int64_t correlationId, const Limits &limits, domain::MoneyWire version);
@@ -74,6 +78,7 @@ Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId,
 // ---- encode (ME) ----
 // The EngineConfig of the plan (match template 8, wire v15), or an empty vector with `error`.
 Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error);
+Bytes engineConfig(const domain::EngineConfig &config, domain::OrderWire version, std::string &error);
 
 // One market for the running ME (match template 12).
 Bytes meAddMarket(std::int64_t genesisId, std::uint32_t expectedConfigVersion, const domain::MarketDef &row,

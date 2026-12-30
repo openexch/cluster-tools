@@ -95,7 +95,9 @@ int usage()
         "       ct-genesis add-market core <add-market.json> --core-build B --match-build B\n"
         "       ct-genesis add-market match --market-id N --core-build B --match-build B\n"
         "       ct-genesis add-market open --market-id N --core-build B --match-build B\n"
-        "       ct-genesis add-market status --market-id N\n");
+        "       ct-genesis add-market status --market-id N\n"
+        "usage: ct-genesis switch-behaviour core --to N --build B [--max-wire W]\n"
+        "       ct-genesis switch-behaviour match --to N --build B [--max-wire W]\n");
     return EXIT_USAGE;
 }
 
@@ -139,7 +141,9 @@ int main(int argc, char **argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
     const bool addMarket = !args.empty() && "add-market" == args[0];
-    if (!addMarket && 2 != args.size())
+    const bool switches = !args.empty() && "switch-behaviour" == args[0];
+    const bool running = addMarket || switches; // a verb for a running pair: no genesis input, no activation record
+    if (!running && 2 != args.size())
     {
         return usage();
     }
@@ -153,9 +157,19 @@ int main(int argc, char **argv)
             return usage();
         }
     }
+    gn::SwitchCommandResult change;
+    if (switches)
+    {
+        change = gn::parseSwitch({ args.begin() + 1, args.end() });
+        if (!change.error.empty())
+        {
+            std::fprintf(stderr, "ct-genesis: %s\n", change.error.c_str());
+            return usage();
+        }
+    }
     const std::string verb = args[0];
     const auto phase = gn::phaseByName(verb);
-    if (!addMarket && !phase && "validate" != verb && "status" != verb && "verify" != verb && "open_gate" != verb)
+    if (!running && !phase && "validate" != verb && "status" != verb && "verify" != verb && "open_gate" != verb)
     {
         std::fprintf(stderr, "ct-genesis: unknown verb '%s'\n", verb.c_str());
         return usage();
@@ -164,8 +178,8 @@ int main(int argc, char **argv)
     std::vector<std::string> problems;
     gn::PlanResult plan;
     gn::ListingResult listing;
-    const std::string file = addMarket ? add.command.file : args[1];
-    if (!addMarket || !file.empty())
+    const std::string file = addMarket ? add.command.file : switches ? std::string() : args[1];
+    if (!running || !file.empty())
     {
         std::ifstream in(file, std::ios::binary);
         std::stringstream text;
@@ -217,7 +231,7 @@ int main(int argc, char **argv)
     }
     const bool requireTool = phase && gn::Phase::FUND == *phase && !plan.plan.funding.empty();
     const gn::SettingsResult settings = gn::parseGenesisSettings(
-        [](const char *key) { return std::getenv(key); }, requireTool, runtime::systemDirProbe(), !addMarket);
+        [](const char *key) { return std::getenv(key); }, requireTool, runtime::systemDirProbe(), !running);
     problems.insert(problems.end(), settings.errors.begin(), settings.errors.end());
     const std::vector<std::string> unknownSettings =
         gn::unknownGenesisSettings(cluster_tools::app::common::environmentNames(environ));
@@ -256,6 +270,7 @@ int main(int argc, char **argv)
         aeronDir = dir;
     }
     const std::string subject = addMarket ? std::string(gn::stepName(add.command.step)) :
+        switches ? std::string(change.command.match ? "match" : "core") + " to " + std::to_string(change.command.to) :
         "genesis " + std::to_string(plan.plan.genesisId);
     std::printf("ct-genesis %s: %s, driver %s at %s, source %s\n", verb.c_str(), subject.c_str(), gn::driverModeName(s.driverMode), aeronDir.c_str(),
         CT_BUILD_SOURCE_SHA);
@@ -287,8 +302,8 @@ int main(int argc, char **argv)
             }
         };
         AeronLinks links(aeron, s, stale);
-        const auto coreMembers = [&s] {
-            return gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs);
+        const auto coreMembers = [&s, switches] {
+            return gn::readMemberBuilds("core", s.coreNodeEndpoints, s.nodeEndpointTimeoutMs, switches);
         };
         const auto meMembers = [&s] {
             return gn::readMemberBuilds("ME", s.meNodeEndpoints, s.nodeEndpointTimeoutMs, true);
@@ -324,14 +339,15 @@ int main(int argc, char **argv)
         };
         options.afterSend = afterSend;
         gn::GenesisRunner runner(plan.plan, links, store, std::move(options), std::cout);
-        if (addMarket)
+        if (running)
         {
             gn::AddMarketOptions addOptions;
             addOptions.timeouts = s.timeouts;
             addOptions.coreMembers = coreMembers;
             addOptions.meMembers = meMembers;
             addOptions.afterSend = afterSend;
-            rc = gn::AddMarketRunner(links, std::move(addOptions), std::cout).run(add.command, listing.listing);
+            gn::AddMarketRunner runs(links, std::move(addOptions), std::cout);
+            rc = switches ? runs.run(change.command) : runs.run(add.command, listing.listing);
         }
         else if (phase)
         {

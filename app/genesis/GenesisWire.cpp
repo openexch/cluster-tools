@@ -155,12 +155,20 @@ Bytes setMoneyJournal(std::int64_t correlationId, bool enabled, domain::MoneyWir
 Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
     const GenesisPlan &plan, domain::MoneyWire version)
 {
+    return coreConfig(correlationId, configVersion, behaviorVersion, plan.genesisId, CORE_MAX_WIRE_VERSION, plan.markets,
+        plan.assets, version);
+}
+
+Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::uint32_t behaviorVersion,
+    std::int64_t genesisId, std::uint16_t maxWireVersion, const std::vector<CoreMarket> &marketRows,
+    const std::vector<CoreAsset> &assetRows, domain::MoneyWire version)
+{
     Bytes b;
-    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * plan.markets.size() + 32 * plan.assets.size(), version);
-    m.correlationId(correlationId).configVersion(configVersion).behaviorVersion(behaviorVersion).genesisId(plan.genesisId)
-        .maxWireVersion(CORE_MAX_WIRE_VERSION);
-    auto &markets = m.marketsCount(static_cast<std::uint16_t>(plan.markets.size()));
-    for (const CoreMarket &row : plan.markets)
+    auto m = wrapOut<money::CoreConfig>(b, 256 + 64 * marketRows.size() + 32 * assetRows.size(), version);
+    m.correlationId(correlationId).configVersion(configVersion).behaviorVersion(behaviorVersion).genesisId(genesisId)
+        .maxWireVersion(maxWireVersion);
+    auto &markets = m.marketsCount(static_cast<std::uint16_t>(marketRows.size()));
+    for (const CoreMarket &row : marketRows)
     {
         markets.next()
             .marketId(row.marketId)
@@ -172,8 +180,8 @@ Bytes coreConfig(std::int64_t correlationId, std::uint32_t configVersion, std::u
             .maxPrice(row.maxPrice)
             .lotSize(row.lotSize);
     }
-    auto &assets = m.assetsCount(static_cast<std::uint16_t>(plan.assets.size()));
-    for (const CoreAsset &row : plan.assets)
+    auto &assets = m.assetsCount(static_cast<std::uint16_t>(assetRows.size()));
+    for (const CoreAsset &row : assetRows)
     {
         assets.next().assetId(row.assetId).putCode(std::string_view(row.code)).scale(row.scale);
     }
@@ -308,7 +316,12 @@ Bytes requestOrderSnapshot(std::int64_t correlationId, std::int64_t fromOrderId,
 
 Bytes engineConfig(const GenesisPlan &plan, domain::OrderWire version, std::string &error)
 {
-    auto encoded = sbe_adapter::encodeEngineConfig(plan.me, version);
+    return engineConfig(plan.me, version, error);
+}
+
+Bytes engineConfig(const domain::EngineConfig &config, domain::OrderWire version, std::string &error)
+{
+    auto encoded = sbe_adapter::encodeEngineConfig(config, version);
     if (!encoded.ok())
     {
         error = encoded.error();

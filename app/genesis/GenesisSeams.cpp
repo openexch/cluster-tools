@@ -30,6 +30,8 @@ const char *ruleName(Rule rule) noexcept
         case Rule::PAUSE_CHECK: return "PAUSE_CHECK";
         case Rule::LEDGER_PAGE_COUNTS: return "LEDGER_PAGE_COUNTS";
         case Rule::LEDGER_ONE_MOMENT: return "LEDGER_ONE_MOMENT";
+        case Rule::SWITCH_MEMBERS: return "SWITCH_MEMBERS";
+        case Rule::SWITCH_FOLLOWED: return "SWITCH_FOLLOWED";
         case Rule::COUNT: break;
     }
     return "?";

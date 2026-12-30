@@ -16,7 +16,7 @@
 #   a 3-node core, a 3-node ME with its journal, ct-bridge, the tool in both driver modes, the engines on their embedded
 #   driver and, in one leg, on external aeronmd; CT_IT_DRIVER_PROPERTIES names the pinned driver.properties)
 
-set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp MemberHealth.cpp AddMarket.cpp LedgerRead.cpp)
+set(CT_GENESIS_PURE_SOURCES Json.cpp GenesisPlan.cpp GenesisState.cpp GenesisSettings.cpp GenesisSeams.cpp MemberHealth.cpp AddMarket.cpp LedgerRead.cpp SwitchBehaviour.cpp)
 
 add_library(ct_genesis_pure STATIC ${CT_GENESIS_PURE_SOURCES})
 target_link_libraries(ct_genesis_pure PUBLIC ct_app_common ct_client_core ct_domain)
@@ -51,14 +51,14 @@ if(WITH_CODECS)
             set(pure ct_genesis_pure_seamed)
             set(proof ct_forwarder_domain_seamed)
         endif()
-        add_library(${name} STATIC GenesisWire.cpp GenesisRunner.cpp AddMarketRunner.cpp)
+        add_library(${name} STATIC GenesisWire.cpp GenesisRunner.cpp AddMarketRunner.cpp SwitchBehaviourRunner.cpp)
         add_dependencies(${name} ct_sbe_generate)
         target_link_libraries(${name} PUBLIC ${pure} ${proof} ct_adapter_sbe PRIVATE ct_sbe_codecs)
         target_compile_options(${name} PRIVATE -Wall -Wextra)
     endforeach()
 
     if(BUILD_TESTING)
-        add_executable(ct_genesis_runner_tests tests/GenesisRunnerTest.cpp tests/AddMarketRunnerTest.cpp tests/LedgerReadTest.cpp)
+        add_executable(ct_genesis_runner_tests tests/GenesisRunnerTest.cpp tests/AddMarketRunnerTest.cpp tests/SwitchBehaviourTest.cpp tests/LedgerReadTest.cpp)
         target_link_libraries(ct_genesis_runner_tests PRIVATE ct_genesis_core_seamed ct_sbe_codecs)
         target_include_directories(ct_genesis_runner_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party"
             "${PROJECT_SOURCE_DIR}/adapters/sbe/tests"
