@@ -31,6 +31,7 @@
 #include "genesis/GenesisPlan.h"
 #include "genesis/GenesisRunner.h"
 #include "genesis/GenesisWire.h"
+#include "genesis/MemberHealth.h"
 
 #include "com_openexchange_core_infrastructure_generated/AddMarket.h"
 #include "com_openexchange_core_infrastructure_generated/AdminAck.h"
@@ -174,6 +175,14 @@ struct Clusters
     bool listingAckLost = false;                // the core applies it, its AdminAck never arrives
     std::vector<std::int32_t> openedMarkets;    // the marketId of every OrderEntryGate, as sent
     std::vector<Bytes> listingFrames;           // every AddMarket, as sent
+
+    // ---- a behaviour switch of the running pair: what each engine's build runs, and what goes wrong
+    std::uint32_t coreKnows = 5;
+    std::int64_t meKnows = 2;
+    std::vector<Bytes> switchFrames;            // every CoreConfig or EngineConfig to an engine with a genesis, as sent
+    bool switchLost = false;                    // the command dies with the leader
+    std::int64_t meConfigStale = 0;
+    std::int64_t meConfigRejected = 0;
 
     int nextDelay()
     {
@@ -377,6 +386,41 @@ private:
         return b;
     }
 
+    // match EngineConfigStateMachine's table for an EngineConfig after the genesis
+    void switchAtMe(mewire::EngineConfig &m)
+    {
+        domain::EngineConfig next = m_c.me;
+        next.configVersion = m.configVersion();
+        next.behaviorVersion = m.behaviorVersion();
+        next.maxWireVersion = m.maxWireVersion();
+        next.bookCapacity = m.bookCapacity();
+        next.maxMatchesPerOrder = m.maxMatchesPerOrder();
+        next.maxOrdersPerLevel = m.maxOrdersPerLevel();
+        next.commandLedgerCapacity = m.commandLedgerCapacity();
+        next.markets.clear();
+        auto &rows = m.markets();
+        while (rows.hasNext())
+        {
+            rows.next();
+            next.markets.push_back({ rows.marketId(), rows.getSymbolAsString(), rows.minPrice(), rows.maxPrice(), rows.tickSize() });
+        }
+        if (next.configVersion <= m_c.me.configVersion)
+        {
+            m_c.meConfigStale++;
+        }
+        else if (next.behaviorVersion != m_c.me.behaviorVersion + 1 || next.behaviorVersion > m_c.meKnows ||
+            m.genesisId() != m_c.me.genesisId || engineConfigHash(next) != engineConfigHash(m_c.me) ||
+            next.commandLedgerCapacity != m_c.me.commandLedgerCapacity || next.maxWireVersion < m_c.me.maxWireVersion ||
+            next.maxWireVersion > m_c.me.maxWireVersion + 1)
+        {
+            m_c.meConfigRejected++;
+        }
+        else
+        {
+            m_c.me = next;
+        }
+    }
+
     // match EngineConfigStateMachine's table for AddMarket; an accepted one reaches the core through the bridge
     void listAtMe(std::int64_t genesisId, std::uint32_t expected, const domain::MarketDef &row)
     {
@@ -522,6 +566,14 @@ private:
                 {
                     m_c.meEpoch = m.genesisId();
                 }
+                else if (0 != m_c.me.configVersion)
+                {
+                    m_c.switchFrames.push_back(frame);
+                    if (!m_c.switchLost)
+                    {
+                        switchAtMe(m);
+                    }
+                }
             }
             else if (mewire::PrepareMarket::sbeTemplateId() == t)
             {
@@ -612,6 +664,16 @@ private:
                 }
                 std::uint8_t result = 4; // STALE
                 const bool virgin = 0 == m_c.configVersion;
+                if (!virgin && 0 != m_c.me.configVersion)
+                {
+                    m_c.switchFrames.push_back(frame);
+                    if (m_c.switchLost)
+                    {
+                        return;
+                    }
+                }
+                const bool next = !virgin && m.behaviorVersion() == m_c.behaviorVersion + 1 &&
+                    m.behaviorVersion() <= m_c.coreKnows;
                 const bool supported = CORE_BEHAVIOR == m.behaviorVersion();
                 if (virgin && (!supported || m.genesisId() < 1))
                 {
@@ -623,7 +685,8 @@ private:
                     m_inbox.push_back(adminAck(m.correlationId(), t, 2, 15, m_c.configVersion));
                     return;
                 }
-                if (virgin || (m.configVersion() > m_c.configVersion && m.behaviorVersion() == m_c.behaviorVersion))
+                if (virgin || (m.configVersion() > m_c.configVersion &&
+                    (next || m.behaviorVersion() == m_c.behaviorVersion)))
                 {
                     result = virgin ? 3 : 0; // ADOPTED : ACCEPTED
                     if (virgin && m_c.afterConfig)

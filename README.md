@@ -697,6 +697,37 @@ Read any other end (70, a signal) as `NO_ANSWER`.
 The ME answers no session, so `match` infers 11 and 12 from the members' counters, which another sender's command raises
 too. After either, run the step or `status` again; never take them to mean that the market is not recorded.
 
+#### Switch the behaviour of a running core or ME
+
+A build can hold more than one behaviour version. After a rolling update every member still follows the recorded one;
+one command then raises it by one, and from that log entry on every member follows the new one. Nothing is wiped and no
+member restarts. There is no way back: afterwards a build without the new behaviour does not start.
+
+```bash
+ct-genesis switch-behaviour core --to 6 --build <sha>
+ct-genesis switch-behaviour match --to 3 --build <sha>
+```
+
+The versions here are examples. `--build` is the build that every member of that engine must run. The tool sends the recorded configuration again, unchanged,
+with the next `configVersion` and the new behaviour. `--max-wire W` also raises the recorded wire ceiling, by one; without it the ceiling stays.
+
+It refuses, and sends nothing, unless every member of the engine
+
+* answers on `/health` and names `--build`;
+* has the behaviour in `core_supported_behavior_versions` or `match_supported_behavior_versions` (bit n-1 for behaviour n);
+* decodes the ceiling, by `core_supported_max_wire_version` or `match_supported_max_wire_version`;
+* has recorded the behaviour just below it, and the same ceiling as the others.
+
+It reads all of this again right before the command. For `match` every core member must also follow the new behaviour
+(`core_followed_match_behaviors`, the same bits), because a core that does not would close its feed. A core that lacks that
+gauge is refused too. So when an ME release brings a behaviour, update the core first.
+
+`ACCEPTED` means that every member was read afterwards and shows the new behaviour. When all of them show it before, the
+outcome is `DUPLICATE` and nothing is sent. The settings, outcomes and exit codes are those of `add-market`; `NO_ANSWER`
+can also mean that one member did not show it in time, which `detail` names: run the command again. The last line is
+`{"schema":"ct-genesis-switch-behaviour/1","engine":...,"behaviour":...,"outcome":...}`, with `reason`, `configVersion` and
+`detail` when there is one.
+
 ## Aeron patches
 
 The Aeron C tree is built from the pinned tarball plus the patches `dependencies.lock` lists under `aeron_patches`, each pinned by sha256. Configure applies them in order and refuses a patch that is missing, edited without a lock change, or no longer applies exactly. The applied list is printed (`Aeron patches:`) and compiled into `build_info::AERON_PATCHES`.

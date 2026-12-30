@@ -18,3 +18,5 @@ a paused or closed core: the OPEN is not repeated and the refusal says why|PAUSE
 an account that changes while pages are read is read again and no money is counted twice|LEDGER_ONE_MOMENT|the pages of one round are taken for one moment: money that moved between two of them is counted twice or not at all|money of two moments was added up
 a page with its end or any one frame lost is not taken|LEDGER_PAGE_COUNTS|a page with rows missing is taken for whole|was taken
 status: money that moves while the pages are read is shown as it was at one moment|LEDGER_ONE_MOMENT|status adds up balances of two moments|two moments
+switch-behaviour sends nothing while one member runs the earlier build|SWITCH_MEMBERS|the switch is sent while a member does not have the behaviour|switch-behaviour sent with a member of the earlier build
+switch-behaviour match waits for a core that follows the new behaviour|SWITCH_FOLLOWED|the ME switches to a behaviour that stops the core's feed|the ME was switched under a core that does not follow

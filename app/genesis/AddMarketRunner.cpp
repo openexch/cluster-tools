@@ -273,7 +273,7 @@ std::string AddMarketRunner::changedRefusal(const AddMarketCommand &command, std
 
 void AddMarketRunner::sending(const char *what)
 {
-    m_out << "add-market: sending " << what << std::endl; // flushed: a process that dies after this line may have sent it
+    m_out << m_name << ": sending " << what << std::endl; // flushed: a process that dies after this line may have sent it
 }
 
 AddMarketReport AddMarketRunner::commandCore(const wire::Bytes &frame, std::int64_t correlationId,
@@ -509,7 +509,7 @@ std::optional<AddMarketReport> AddMarketRunner::commandMatch(const wire::Bytes &
             return ended(Outcome::FAILED, std::string(name) + " was not sent: " + error);
         }
         // another leader: the proof was not for it, and nothing was sent
-        m_out << "add-market: " << name << " was not sent: " << error << "; the ME is asked again" << std::endl;
+        m_out << m_name << ": " << name << " was not sent: " << error << "; the ME is asked again" << std::endl;
     }
 }
 

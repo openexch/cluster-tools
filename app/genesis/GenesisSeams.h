@@ -30,6 +30,8 @@ enum class Rule : unsigned
     PAUSE_CHECK,     // a refusal of a paused core is retried like any other
     LEDGER_PAGE_COUNTS, // a ledger page is taken with rows missing
     LEDGER_ONE_MOMENT,  // a ledger read over more than one page counts as one moment
+    SWITCH_MEMBERS,  // switch-behaviour sends whatever the members run and have recorded
+    SWITCH_FOLLOWED, // switch-behaviour match sends without asking whether the core follows the new behaviour
     COUNT
 };
 
